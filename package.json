@@ -1,0 +1,43 @@
+{
+  "name": "wememo",
+  "version": "0.0.1",
+  "description": "WeMemo (企微拾光) — 本地离线只读消息浏览与年度洞察桌面端（仅供学习研究使用，严禁作为商业用途）",
+  "author": "Quant <pengzhia@gmail.com>",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Quantatirsk/WeMemo.git"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "MYGO_GENERATE=src/mygo.ts go run .",
+    "dev": "go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13 dev .",
+    "dev:web": "vite",
+    "build:web": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run generate && bun run build:web && go build -trimpath -ldflags=\"-s -w\" -o wememo .",
+    "bundle": "bash scripts/build-all.sh",
+    "bundle:all": "bash scripts/build-all.sh",
+    "build:linux-arm64": "bash scripts/build-all.sh linux/arm64"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "marked": "^15.0.12",
+    "motion": "^15.0.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-resizable-panels": "^3.0.3",
+    "react-virtuoso": "^4.12.3",
+    "silk-wasm": "^3.7.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.8",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.2",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

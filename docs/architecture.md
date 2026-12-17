@@ -1,0 +1,49 @@
+# WeMemo（企微拾光）架构说明
+
+WeMemo 基于 **纯 Go（零 cgo）+ MyGo + React 19 + Tailwind CSS v4 + Motion** 构建，核心目标是在严格只读（`O_RDONLY`、零写锁、不修改原客户端数据）的前提下，提供秒开级聊天检索、媒体预览、「拾光」统计视图与跨平台便携离线副本导出能力。
+
+## 后端分层（Go `internal/`）
+
+```text
+.
+├── main.go                    # 单一入口：桌面 GUI / CLI 子命令 / 旧版 Linux 自动降级调度
+├── service.go                 # MyGo RPC 与原生窗口 adapter（委托至 internal/session）
+├── cli_offline.go             # 终端 CLI 与交互式 TTY 向导 adapter
+├── fallback_web.go            # 旧版 Linux 无 TTY 时的本地令牌鉴权浏览器采集引导 adapter
+└── internal/
+    ├── platform/              # 叶子包：路径规范、客户端探活、AppConfig、11 库 Canonical DB Catalog
+    ├── storage/               # 存储原语：APFS clonefile(2) 原子拷贝、符号链接校验、RO SQLite 与可淘汰表结构缓存
+    ├── crypto/                # SM4-CBC / AES-128-CBC 页解密、WAL 补丁、macOS/Linux/Windows 进程密钥匹配、keys.json 兼容读取
+    ├── mirror/                # 只读热镜像管理器（冷启并行解密 + 增量 WAL 刷新 + 离线副本挂载）
+    ├── protobuf/              # 45 种企微消息体解码、嵌套合并转发媒体引用抽取（ExtractMediaRefs / DecodeAppInfoKey）
+    ├── media/                 # 容器内沙箱路径校验、媒体解析器、回环 MediaServer、进程内远程头像抓取（FetchRemoteAvatar）
+    ├── analytics/             # 强类型「拾光」引擎（v4 YearGlimmer 协议、词频、热力图）与统一 insights.json 缓存管理
+    ├── offline/               # 便携离线副本打包与自检（通过 AvatarFetcher 接口解耦网络与回环 HTTP）
+    ├── engine/                # 只读查询引擎（会话/消息窗口/搜索/通讯录/收藏/洞察/离线导出外观）
+    └── session/               # 运行时会话控制器（数据源生命周期、后台 watcher、环境诊断、单飞可取消导出 ExportRunner）
+```
+
+### 关键设计约束
+
+1. **叶子包无环依赖**：`internal/platform` 不依赖任何其他 `internal/*` 包；底层磁盘与 SQLite 能力沉淀在 `internal/storage`。
+2. **单一数据库目录真相**：11 个企微本地数据库定义集中在 `internal/platform/catalog.go`，镜像、引擎、离线打包与诊断全部复用 `(*WeComLayout).DBDescriptors()`。
+3. **单一运行时会话与导出入口**：桌面端 `NativeService`、终端 CLI 与降级 Web 引导页共同委托给 `internal/session`，避免状态机和导出流程分叉。
+4. **严格安全沙箱**：
+   - 本地文件打开/预览/ZIP 检查均经过 `storage.ResolvePathWithSymlinks` 与容器目录包含校验。
+   - 离线副本导出禁止写入企微数据目录内部，目录打开操作显式拒绝 `.app` 包路径。
+   - 严禁在 CLI 输出或日志中泄漏明文十六进制密钥。
+
+## 前端分层（React 19 `src/`）
+
+- `src/mygo.ts`：由 `MYGO_GENERATE=src/mygo.ts go run .` 自动生成的强类型 RPC 与事件绑定（含强类型 `YearGlimmer` / `GlimmerPayload`）。
+- `src/components/message/`：
+  - `richText.tsx`：统一 URL 识别、企微 `[表情]`、可点击 `@提及` 与搜索高亮渲染（由 `ChatStage` 与 `ForwardRecordView` 共享）。
+  - `MessageCards.tsx`：统一名片、位置与富文本卡片标记渲染（由 `ChatStage`、`ForwardRecordView` 与 `FavoritesView` 共享）。
+- `src/components/AboutModal.tsx`：应用关于弹窗（作者信息、联系邮箱与非商用声明）。
+- `src/lib/messageWindow.ts`：纯函数虚拟窗口状态机（初始窗口、实时尾部合并、向前翻页与 `MAX_DOM_MESSAGES` 裁剪、向后翻页去重），可脱离 DOM 直接通过 `bun test` 单元测试。
+- `src/lib/useDataSourceActions.ts`：统一的「实时模式 / 离线副本」选择、校验与切换 Hook，供主界面与 `OfflineBundleModal` 共享。
+- `src/glimmer/`：直接消费强类型 `YearGlimmer` 的「拾光」工作台与单元测试（`data.test.ts`）。
+
+## 密钥缓存路径规范
+
+密钥缓存统一使用当前产品标准路径（`企微拾光/keys.json`），不保留旧版历史路径兼容；上游第三方客户端标识符（`三峡行云`、`UniWeCom`、`WXWorkLocal`、`com.tencent.*`）保持原样以保证进程与数据目录定位准确。

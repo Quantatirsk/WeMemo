@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  color: #1f2329;
+  background: #ffffff;
+}
+
+.drag-region {
+  --app-region: drag;
+}
+.no-drag {
+  --app-region: no-drag;
+}
+
+/* Auto-hiding thin macOS-style scrollbars (hidden at rest, visible only while scrolling) */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.thin-scroll.is-scrolling {
+  scrollbar-color: rgba(143, 149, 158, 0.36) transparent;
+}
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+.thin-scroll.is-scrolling::-webkit-scrollbar-thumb {
+  background: rgba(143, 149, 158, 0.34);
+}
+.thin-scroll.is-scrolling::-webkit-scrollbar-thumb:hover {
+  background: rgba(143, 149, 158, 0.54);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Inactive window subtle dimming (MyGo native macOS convention) */
+:root[data-mygo-window-inactive] .conv-active {
+  background: #98bceb !important;
+}
+:root[data-mygo-window-inactive] .tl-group:not(:hover) .tl-dot {
+  background: #cfd5de !important;
+  border-color: rgba(0, 0, 0, 0.08) !important;
+}
+
+/* Markdown preview typography */
+.md-prose h1 { font-size: 1.45em; font-weight: 700; margin: 0.7em 0 0.4em; border-bottom: 1px solid #eaecef; padding-bottom: 0.25em; }
+.md-prose h2 { font-size: 1.25em; font-weight: 600; margin: 0.8em 0 0.35em; }
+.md-prose h3 { font-size: 1.08em; font-weight: 600; margin: 0.7em 0 0.3em; }
+.md-prose p { margin: 0.5em 0; line-height: 1.7; }
+.md-prose ul, .md-prose ol { margin: 0.5em 0; padding-left: 1.5em; }
+.md-prose ul { list-style: disc; }
+.md-prose ol { list-style: decimal; }
+.md-prose pre { background: #f5f7fa; border: 1px solid #e6e9ef; border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: 12px; margin: 0.6em 0; }
+.md-prose code { background: #f2f4f7; padding: 1px 4px; border-radius: 4px; font-size: 0.9em; }
+.md-prose pre code { background: transparent; padding: 0; }
+.md-prose table { border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 12.5px; }
+.md-prose th, .md-prose td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; }
+.md-prose th { background: #f8f9fb; font-weight: 600; }
+.md-prose blockquote { border-left: 3px solid #2683f5; padding-left: 10px; color: #646a73; margin: 0.6em 0; }

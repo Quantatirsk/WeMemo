@@ -1,0 +1,64 @@
+WeMemo Non-Commercial Learning & Research License
+
+Copyright (c) 2026 Quant <pengzhia@gmail.com>
+
+================================================================================
+中文声明（非商业学习研究许可协议）
+================================================================================
+
+本项目（WeMemo / 企微拾光）开源仅供个人学习、学术交流与技术研究使用，严禁作为任何商业用途。
+
+1. 允许范围
+   在遵守本协议的前提下，允许任何个人或教育科研机构出于非商业性的学习、研究与个人本地数据归档目的，免费获取、阅读、编译、运行及修改本项目的源代码。
+
+2. 严禁商业用途
+   未经作者（Quant <pengzhia@gmail.com>）书面授权，严禁将本项目（包括但不限于源代码、编译产物、二次修改或衍生作品）用于任何形式的商业用途，包括但不限于：
+   - 直接或间接售卖、出租、转授权或捆绑销售；
+   - 提供基于本项目的付费服务、代导出服务、商业技术支持或商业 SaaS/托管服务；
+   - 集成至任何商业软件、企业内部商业产品或以营利为目的的项目中；
+   - 去除或篡改原作者信息及本声明后进行二次分发。
+
+3. 署名与声明保留
+   任何复制、分发或基于本项目的非商业衍生版本，均须完整保留本许可协议文件（LICENSE）以及原作者信息（Quant <pengzhia@gmail.com>）。
+
+4. 合规与免责声明
+   本软件按“现状”（AS IS）提供，不附带任何明示或暗示的担保。使用者须自行确保仅对本人拥有合法访问权限的本地数据进行学习、研究或备份，严格遵守所在国家或地区的法律法规及所属组织的数据安全规定。因违反本声明或不当使用本软件所产生的一切法律责任与后果，均由使用者自行承担，作者不承担任何直接或间接责任。
+
+================================================================================
+English Notice (Non-Commercial Learning & Research License)
+================================================================================
+
+This project (WeMemo) is made publicly available strictly for personal learning,
+academic exchange, and technical research purposes. Commercial use is strictly
+prohibited.
+
+1. Permitted Use
+   Permission is hereby granted, free of charge, to any individual or academic
+   researcher to view, copy, compile, run, and modify this software and its
+   associated documentation files solely for non-commercial learning, research,
+   and personal local data archival purposes.
+
+2. Commercial Use Prohibited
+   Without prior written permission from the author (Quant <pengzhia@gmail.com>),
+   you may NOT use this software, its binaries, or any derivative works for any
+   commercial purpose, including but not limited to:
+   - Selling, reselling, licensing, renting, or commercially distributing the
+     software or any derivative work;
+   - Offering paid services, paid data extraction/archiving services, commercial
+     support, or hosted/SaaS offerings powered by this software;
+   - Incorporating this software into any commercial product or revenue-generating
+     service;
+   - Removing or altering author attribution or this license notice.
+
+3. Attribution
+   The above copyright notice, author attribution (Quant <pengzhia@gmail.com>),
+   and this license notice shall be included in all copies or substantial portions
+   of the software.
+
+4. Disclaimer of Warranty & Compliance
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. Users are solely
+   responsible for ensuring they only inspect local data they are legally
+   authorized to access. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM,
+   DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.

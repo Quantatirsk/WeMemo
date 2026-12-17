@@ -1,0 +1,19 @@
+# Binaries & build outputs
+/wememo
+/wememo.exe
+/build/
+/.mygo/
+*.exe
+*.app
+*.dmg
+*.test
+
+# Frontend dependencies & build artifacts
+node_modules/
+dist/
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
+*.log
