@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -160,52 +161,74 @@ func findSameUserWindowsClients() []winClientProc {
 	return fallbacks
 }
 
+type winLoginProbeState struct {
+	pids           map[uint32]struct{}
+	hasMainWindow  bool
+	hasLoginWindow bool
+}
+
+var (
+	winLoginKeywords = []string{"登录", "登陆", "扫码", "登录验证", "sign in", "log in"}
+	winLoginProbeMu  sync.Mutex
+	activeLoginProbe *winLoginProbeState
+	enumWindowsCB    = syscall.NewCallback(enumWindowsLoginProc)
+)
+
+func enumWindowsLoginProc(hwnd uintptr, _ uintptr) uintptr {
+	st := activeLoginProbe
+	if st == nil {
+		return 0
+	}
+	var pid uint32
+	_, _, _ = procGetWindowThreadID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if _, ok := st.pids[pid]; !ok {
+		return 1
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	var rect winRect
+	ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+	if ok == 0 {
+		return 1
+	}
+	w := rect.Right - rect.Left
+	h := rect.Bottom - rect.Top
+	if w < 180 || h < 120 {
+		return 1
+	}
+	var titleBuf [141]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
+	title := ""
+	if n > 0 {
+		title = strings.ToLower(windows.UTF16ToString(titleBuf[:n]))
+	}
+	for _, kw := range winLoginKeywords {
+		if strings.Contains(title, kw) {
+			st.hasLoginWindow = true
+			return 1
+		}
+	}
+	owner, _, _ := procGetWindow.Call(hwnd, winGWOwner)
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if owner == 0 && w >= 540 && h >= 340 && iconic == 0 {
+		st.hasMainWindow = true
+	}
+	return 1
+}
+
 func probeWindowsLoginState(pids map[uint32]struct{}) (hasMainWindow bool, hasLoginWindow bool) {
 	if len(pids) == 0 {
 		return false, false
 	}
-	loginKeywords := []string{"登录", "登陆", "扫码", "登录验证", "sign in", "log in"}
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		var pid uint32
-		_, _, _ = procGetWindowThreadID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		if _, ok := pids[pid]; !ok {
-			return 1
-		}
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		var rect winRect
-		ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
-		if ok == 0 {
-			return 1
-		}
-		w := rect.Right - rect.Left
-		h := rect.Bottom - rect.Top
-		if w < 180 || h < 120 {
-			return 1
-		}
-		var titleBuf [141]uint16
-		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
-		title := ""
-		if n > 0 {
-			title = strings.ToLower(windows.UTF16ToString(titleBuf[:n]))
-		}
-		for _, kw := range loginKeywords {
-			if strings.Contains(title, kw) {
-				hasLoginWindow = true
-				return 1
-			}
-		}
-		owner, _, _ := procGetWindow.Call(hwnd, winGWOwner)
-		iconic, _, _ := procIsIconic.Call(hwnd)
-		if owner == 0 && w >= 540 && h >= 340 && iconic == 0 {
-			hasMainWindow = true
-		}
-		return 1
-	})
-	_, _, _ = procEnumWindows.Call(cb, 0)
-	return hasMainWindow, hasLoginWindow
+	st := &winLoginProbeState{pids: pids}
+	winLoginProbeMu.Lock()
+	activeLoginProbe = st
+	_, _, _ = procEnumWindows.Call(enumWindowsCB, 0)
+	activeLoginProbe = nil
+	winLoginProbeMu.Unlock()
+	return st.hasMainWindow, st.hasLoginWindow
 }
 
 // DetectXingyunClient non-invasively inspects whether Windows 三峡行云 is installed,

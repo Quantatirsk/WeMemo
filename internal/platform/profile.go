@@ -303,12 +303,10 @@ func isBetterProfileCandidate(a, b ProfileCandidate) bool {
 	if aLive != bLive {
 		return aLive
 	}
-	diff := a.ModTimeUnix - b.ModTimeUnix
-	if diff > profileRecencyTieWindowSec {
-		return true
-	}
-	if diff < -profileRecencyTieWindowSec {
-		return false
+	aBucket := a.ModTimeUnix / profileRecencyTieWindowSec
+	bBucket := b.ModTimeUnix / profileRecencyTieWindowSec
+	if aBucket != bBucket {
+		return aBucket > bBucket
 	}
 	if a.LiveScore != b.LiveScore {
 		return a.LiveScore > b.LiveScore

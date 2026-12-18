@@ -464,7 +464,7 @@ func runLinuxDoctor(procRoot string, dbPaths []string, explicitPID int) DoctorRe
 			advice = fmt.Sprintf("即便在 root 权限下仍无法读取 /proc/%d/mem（%v）。如在统信 UOS 上，请检查系统安全中心/开发者模式是否限制了 ptrace/proc 访问。", pid, memErr)
 		}
 	default:
-		advice = fmt.Sprintf("进程内存读取已就绪（PID=%d），可执行 `--key-extract` 或 `--export-offline <目录>` 导出完整离线副本。", pid)
+		advice = fmt.Sprintf("进程内存读取已就绪（PID=%d），可执行 `--key-extract` 或 `--export-html <目录>` 导出离线 HTML 查看器。", pid)
 	}
 
 	return DoctorReport{
