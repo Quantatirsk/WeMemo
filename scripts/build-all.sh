@@ -33,6 +33,37 @@ if [[ ",${PLATFORMS}," == *",windows/"* ]] && ! command -v makensis >/dev/null 2
   exit 1
 fi
 
+# 校验每个目标平台内置的 RelateDB 与 wememo-anydoc（含内置 hayro PDF 渲染器）是否就绪
+ensure_bundled_engines() {
+  local missing_relate=0
+  local missing_anydoc=()
+  IFS=',' read -r -a _plats <<< "${PLATFORMS}"
+  for plat in "${_plats[@]}"; do
+    local pdir="${plat/\//-}"
+    local ext=""
+    [[ "${plat}" == windows/* ]] && ext=".exe"
+    if [[ ! -f "${APP_DIR}/resources/${pdir}/relate${ext}" ]]; then
+      missing_relate=1
+    fi
+    if [[ ! -f "${APP_DIR}/resources/${pdir}/wememo-anydoc${ext}" ]]; then
+      missing_anydoc+=("${plat}")
+    fi
+  done
+
+  if [[ "${missing_relate}" == "1" ]]; then
+    echo "📦 检测到部分平台缺少内置 RelateDB，自动运行 fetch-relate.sh 拉齐..."
+    "${SCRIPT_DIR}/fetch-relate.sh" "v1.7.0" "${PLATFORMS}"
+  fi
+  if [[ "${#missing_anydoc[@]}" -gt 0 ]]; then
+    local joined
+    joined="$(IFS=','; echo "${missing_anydoc[*]}")"
+    echo "📦 检测到平台 [${joined}] 缺少内置 wememo-anydoc，自动编译..."
+    "${SCRIPT_DIR}/build-anydoc.sh" "${joined}"
+  fi
+}
+
+ensure_bundled_engines
+
 echo "============================================================"
 echo "  WeMemo (企微拾光) v${VERSION} 多端多架构安装包构建"
 echo "  目标平台：${PLATFORMS}"

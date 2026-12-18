@@ -5,7 +5,7 @@
 >
 > **Disclaimer**: This repository (**WeMemo**) is provided strictly **for learning and research purposes only. Commercial use is strictly prohibited.** See [LICENSE](./LICENSE) for details.
 
-基于纯 Go（零 cgo）+ [MyGo](https://github.com/egoist/mygo) + React 19 + Tailwind CSS v4 + Motion 构建的本地只读消息浏览、便携离线归档与「拾光」年度洞察原生桌面端，原生支持 **macOS / Windows / Linux**。
+基于纯 Go（零 cgo）+ [MyGo](https://github.com/egoist/mygo) + React 19 + Tailwind CSS v4 + Motion 构建的本地只读消息浏览、全模态知识图谱、离线 HTML 归档与「拾光」年度洞察原生桌面端，原生支持 **macOS / Windows / Linux**。
 
 - **仓库地址**：[`https://github.com/Quantatirsk/WeMemo`](https://github.com/Quantatirsk/WeMemo)
 - **版本**：`0.0.1`
@@ -22,14 +22,14 @@
 ├── go.mod / go.sum            # Go 依赖定义
 ├── package.json / bun.lock    # 前端依赖与脚本入口
 ├── main.go / service.go       # 原生桌面端、CLI 与自动降级入口
-├── internal/                  # Go 后端分层（platform / storage / crypto / mirror / protobuf / media / analytics / offline / engine / session）
+├── internal/                  # Go 后端分层（platform / storage / crypto / mirror / protobuf / media / analytics / docindex / kg / openexport / engine / session）
 ├── src/                       # React 19 + TypeScript 前端（含 src/glimmer/ 拾光工作台）
 ├── resources/                 # 多端图标、NSIS 安装包署名脚本与 Linux 降级引导页
 ├── scripts/build-all.sh       # 6 平台统一安装包构建脚本
 ├── e2e/verify_e2e.mjs         # 端到端冒烟验收脚本
 └── docs/                      # 技术文档
     ├── architecture.md        # 后端分层、SQLite 只读镜像与前端模块设计
-    ├── offline-and-linux.md   # 便携离线副本规范、CLI 与旧版统信/Linux 自动降级
+    ├── offline-and-linux.md   # 离线 HTML 查看器导出规范、CLI 与旧版统信/Linux 自动降级
     └── build-and-release.md   # 6 平台统一安装包构建、签名署名与测试验收
 ```
 
@@ -49,7 +49,8 @@
    - **通讯录**：支持姓名/拼音/账号/邮箱/手机/部门即时检索、常用联系人与多级懒加载组织架构树。
    - **收藏**：按分类浏览本地收藏并直达原聊天消息。
    - **拾光（`⌘Y`）**：暖杏陶土单屏多视图平滑切换时光洞察，支持按年穿透定位主窗口原消息。
-   - **离线便携副本**：支持一键导出免密钥便携离线副本，跨平台（macOS / Windows / Linux）直接只读打开。
+   - **全模态知识图谱**：内置 RelateDB v1.7.0 与 `wememo-anydoc`（支持 PDF/Office 文本抽取与纯 Rust 页渲染），支持 30 分钟增量同步、混合向量/关键词/图谱检索引擎与本地只读 MCP Server。
+   - **离线 HTML 归档导出**：支持一键导出开放格式数据包（`viewer.html` + `messages.jsonl` + `manifest.json`，可选 CSV / SQLite），无需安装客户端即可在任意浏览器离线还原浏览。
 
 ## 开发、构建与打包
 
@@ -73,18 +74,17 @@ bun run bundle
 
 ## 命令行模式与旧版 Linux / 统信 UOS 自动降级
 
-同一个 `wememo` 二进制同时承担**原生桌面端**与**离线副本采集器**：在旧版 Linux（例如缺少 GTK 4.14 / WebKitGTK 6.0 的统信 UOS ARM64）上直接启动 `./wememo` 时，会自动退回到离线副本采集模式（有终端 TTY 时走交互式命令行向导；桌面双击无 TTY 时自动拉起本地浏览器离线采集引导页）。
+同一个 `wememo` 二进制同时承担**原生桌面端**与**离线 HTML 查看器导出器**：在旧版 Linux（例如缺少 GTK 4.14 / WebKitGTK 6.0 的统信 UOS ARM64）上直接启动 `./wememo` 时，会自动退回到离线 HTML 导出模式（有终端 TTY 时走交互式命令行向导；桌面双击无 TTY 时自动拉起本地浏览器导出引导页），导出完成后可直接在当前电脑浏览器打开 `viewer.html` 离线浏览历史聊天记录与媒体附件。
 
 ```bash
-./wememo --version                                         # 查看版本与声明
-./wememo --doctor                                          # 环境、进程、内存可读性与数据库密钥诊断
-sudo ./wememo --key-extract [--keys-out ./keys.json]       # 只读提取并缓存本机数据库密钥
-./wememo --key-status                                      # 查看本机密钥缓存状态
-sudo ./wememo --export-offline ~/企微拾光离线副本             # 一键导出完整便携离线副本
-sudo ./wememo --export-offline ~/企微拾光离线副本 --skip-network-avatars  # 内网/断网模式
-./wememo --offline ~/企微拾光离线副本                        # 在桌面端直接只读打开便携离线副本
-./wememo --fallback-web                                    # 手动以本地浏览器离线采集引导页启动
-./wememo --fallback-cli                                    # 手动以终端交互式离线采集向导启动
+./wememo --version                                                      # 查看版本与声明
+./wememo --doctor                                                       # 环境、进程、内存可读性与数据库密钥诊断
+sudo ./wememo --key-extract [--keys-out ./keys.json]                    # 只读提取并缓存本机数据库密钥
+./wememo --key-status                                                   # 查看本机密钥缓存状态
+sudo ./wememo --export-html ~/企微拾光离线归档                           # 一键导出离线 HTML 查看器（默认轻量媒体）
+sudo ./wememo --export-html ~/企微拾光离线归档 --media-mode=full --include-csv --include-sqlite
+./wememo --fallback-web                                                 # 手动以本地浏览器离线 HTML 导出引导页启动
+./wememo --fallback-cli                                                 # 手动以终端交互式离线 HTML 导出向导启动
 ```
 
 ## 测试与验收
@@ -101,7 +101,7 @@ node e2e/verify_e2e.mjs
 | 文档 | 内容 |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | Go 后端分层、SQLite 只读镜像、强类型「拾光」引擎与 React 19 前端模块设计 |
-| [docs/offline-and-linux.md](docs/offline-and-linux.md) | 便携离线副本格式、单一入口 CLI、旧版统信 UOS / Linux 自动降级模式 |
+| [docs/offline-and-linux.md](docs/offline-and-linux.md) | 离线 HTML 查看器归档格式、单一入口 CLI、旧版统信 UOS / Linux 自动降级模式 |
 | [docs/build-and-release.md](docs/build-and-release.md) | 6 平台统一安装包构建、签名署名、`SHA256SUMS.txt` 校验及全链路验收命令 |
 
 ## 作者与许可
