@@ -5,6 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,8 +35,9 @@ func TestIsDesktopGUIUnsupportedErr(t *testing.T) {
 }
 
 func TestFallbackWebServerEndpointsAndTokenAuth(t *testing.T) {
-	srv, err := newFallbackWebServer("GTK 4.6 is too old", session.ExportRequest{
-		TargetDir: t.TempDir(),
+	targetDir := t.TempDir()
+	srv, err := newFallbackWebServer("GTK 4.6 is too old", session.HeadlessExportRequest{
+		TargetDir: targetDir,
 	})
 	if err != nil {
 		t.Fatalf("newFallbackWebServer: %v", err)
@@ -52,11 +56,75 @@ func TestFallbackWebServerEndpointsAndTokenAuth(t *testing.T) {
 		t.Fatalf("GET /api/status without token = %d, want 403", rec.Code)
 	}
 
-	// 2. Valid token serves HTML guide.
+	// 2. Valid query token exchanges for an HttpOnly SameSite=Strict cookie and redirects to /.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?token="+srv.token, nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "企微拾光") {
-		t.Fatalf("GET / with token failed: code=%d", rec.Code)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("GET /?token= expected 303 -> /, got code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != fallbackTokenCookie || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected HttpOnly SameSite=Strict token cookie, got %+v", cookies)
+	}
+
+	// 2b. Following redirect with cookie serves HTML guide.
+	reqRoot := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqRoot.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqRoot)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "viewer.html") {
+		t.Fatalf("GET / with cookie failed: code=%d", rec.Code)
+	}
+
+	// 2c. /api/open-dir and /api/open-viewer reject .app bundle paths and unvalidated directories.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/open-dir", strings.NewReader(`{"dir":"/Applications/Calculator.app"}`))
+	badReq.Header.Set("X-WeMemo-Token", srv.token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, badReq)
+	var badResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &badResp); err != nil || badResp["ok"] != false {
+		t.Fatalf("expected /api/open-dir to reject .app path, got %s", rec.Body.String())
+	}
+
+	otherDir := t.TempDir()
+	unvalReq := httptest.NewRequest(http.MethodPost, "/api/open-dir", strings.NewReader(`{"dir":`+strconv.Quote(otherDir)+`}`))
+	unvalReq.Header.Set("X-WeMemo-Token", srv.token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, unvalReq)
+	badResp = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &badResp); err != nil || badResp["ok"] != false {
+		t.Fatalf("expected /api/open-dir to reject unvalidated dir, got %s", rec.Body.String())
+	}
+
+	// 2d. Unexported initialTarget without manifest.json must be rejected; once manifest + regular viewer.html exist it is allowed.
+	if _, err := srv.validateOpenDirTarget(targetDir); err == nil {
+		t.Fatal("expected validateOpenDirTarget to reject unexported initialTarget without manifest.json")
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "manifest.json"), []byte(`{"schema":"wememo.open_export.v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.validateViewerTarget(targetDir); err == nil {
+		t.Fatal("expected validateViewerTarget to fail when viewer.html does not exist")
+	}
+	viewerFile := filepath.Join(targetDir, "viewer.html")
+	if err := os.WriteFile(viewerFile, []byte("<!doctype html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotViewer, err := srv.validateViewerTarget(targetDir)
+	if err != nil || !strings.HasSuffix(gotViewer, "viewer.html") {
+		t.Fatalf("validateViewerTarget valid dir failed: got=%q err=%v", gotViewer, err)
+	}
+
+	// 2e. Symlink viewer.html must be rejected.
+	linkDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linkDir, "manifest.json"), []byte(`{"schema":"wememo.open_export.v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(viewerFile, filepath.Join(linkDir, "viewer.html")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.validateViewerTarget(linkDir); err == nil {
+		t.Fatal("expected validateViewerTarget to reject symlink viewer.html")
 	}
 
 	// 3. /icon.png serves embedded PNG icon.
@@ -66,7 +134,7 @@ func TestFallbackWebServerEndpointsAndTokenAuth(t *testing.T) {
 		t.Fatalf("GET /icon.png failed: code=%d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
 	}
 
-	// 4. /api/status with header token returns JSON including fallbackReason.
+	// 4. /api/status with header token returns JSON including fallbackReason & --export-html command.
 	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 	req.Header.Set("X-WeMemo-Token", srv.token)
 	rec = httptest.NewRecorder()
@@ -78,7 +146,7 @@ func TestFallbackWebServerEndpointsAndTokenAuth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("unmarshal /api/status: %v", err)
 	}
-	if st.AppName != "企微拾光" || st.AppNameEn != "WeMemo" || st.FallbackReason != "GTK 4.6 is too old" {
+	if st.AppName != "企微拾光" || st.AppNameEn != "WeMemo" || st.FallbackReason != "GTK 4.6 is too old" || !strings.Contains(st.SudoExportCmd, "--export-html") {
 		t.Fatalf("unexpected /api/status payload: %+v", st)
 	}
 

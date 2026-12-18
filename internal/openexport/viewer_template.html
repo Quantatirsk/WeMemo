@@ -1,0 +1,1891 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>企微拾光 · 聊天记录离线归档</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    --rail-bg: #e9eef5;
+    --rail-border: #dce3ec;
+    --rail-active: #dce4f0;
+    --rail-text: #7b889b;
+    --panel-bg: #ffffff;
+    --stage-bg: #ffffff;
+    --border: #e6eaf0;
+    --border-soft: #eef1f5;
+    --text: #1f2329;
+    --text-sec: #5c6470;
+    --muted: #8f959e;
+    --subtle: #9aa1ac;
+    --blue: #2683f5;
+    --blue-hover: #1a73e8;
+    --blue-soft: #ebf3fe;
+    --bubble-self: #a4d2ff;
+    --bubble-other: #eff1f4;
+    --input-bg: #f2f4f7;
+    --hover-bg: #f3f5f8;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden;
+    font-family: var(--font-sans);
+    font-size: 13.5px; line-height: 1.5;
+    color: var(--text); background: var(--panel-bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font-family: inherit; }
+
+  /* Thin macOS-style scrollbars */
+  .scroll-area { scrollbar-width: thin; scrollbar-color: rgba(143,149,158,0.28) transparent; }
+  .scroll-area::-webkit-scrollbar { width: 5px; height: 5px; }
+  .scroll-area::-webkit-scrollbar-track { background: transparent; }
+  .scroll-area::-webkit-scrollbar-thumb { background: rgba(143,149,158,0.26); border-radius: 999px; }
+  .scroll-area::-webkit-scrollbar-thumb:hover { background: rgba(143,149,158,0.48); }
+
+  /* 3-Column Native Shell */
+  .app { display: flex; height: 100vh; width: 100vw; overflow: hidden; background: #fff; }
+
+  /* 1. Left Primary Navigation Rail (60px, #E9EEF5) */
+  .rail {
+    width: 60px; flex-shrink: 0; background: var(--rail-bg);
+    border-right: 1px solid var(--rail-border);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 12px 6px 10px; user-select: none;
+  }
+  .brand-mark {
+    width: 36px; height: 36px; border-radius: 9px; margin-bottom: 16px;
+    background: linear-gradient(145deg, #3b93ff 0%, #1d6ee8 100%);
+    box-shadow: 0 2px 8px rgba(38,131,245,0.28), inset 0 1px 0 rgba(255,255,255,0.35);
+    display: flex; align-items: center; justify-content: center; color: #fff;
+    position: relative;
+  }
+  .rail-group { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .rail-btn {
+    width: 100%; padding: 6px 2px; border: none; border-radius: 8px;
+    background: transparent; color: var(--rail-text);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    cursor: pointer; transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+  }
+  .rail-btn:hover { background: rgba(220,228,240,0.85); color: #2181f6; }
+  .rail-btn.active {
+    background: var(--rail-active); color: #2181f6;
+    box-shadow: 0 1px 4px rgba(15,23,42,0.08);
+  }
+  .rail-btn svg { width: 18px; height: 18px; display: block; }
+  .rail-btn span { font-size: 10px; font-weight: 500; line-height: 1.2; }
+  .rail-divider { width: 28px; height: 1px; background: #d5dee9; margin: 10px 0; }
+  .rail-spacer { flex: 1; }
+  .rail-badge {
+    font-size: 9.5px; color: #7b889b; text-align: center; line-height: 1.25;
+    padding: 4px 2px;
+  }
+
+  /* 2. Middle Conversation Sidebar (282px) */
+  .sidebar {
+    width: 282px; flex-shrink: 0; height: 100%;
+    border-right: 1px solid var(--border); background: var(--panel-bg);
+    display: flex; flex-direction: column; min-width: 0;
+  }
+  .sidebar-top {
+    height: 52px; flex-shrink: 0; padding: 0 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .search-wrap { position: relative; flex: 1; display: flex; align-items: center; }
+  .search-icon {
+    position: absolute; left: 9px; width: 14px; height: 14px;
+    color: var(--subtle); pointer-events: none;
+  }
+  .search-input {
+    width: 100%; height: 30px; padding: 0 24px 0 28px;
+    border-radius: 6px; border: 1px solid transparent;
+    background: var(--input-bg); color: var(--text);
+    font-size: 12px; outline: none; transition: all 0.14s;
+  }
+  .search-input::placeholder { color: var(--subtle); }
+  .search-input:focus { background: #fff; border-color: rgba(38,131,245,0.55); box-shadow: 0 0 0 2px rgba(38,131,245,0.1); }
+  .clear-x {
+    position: absolute; right: 5px; width: 18px; height: 18px; border: none; border-radius: 4px;
+    background: transparent; color: var(--subtle); display: none; align-items: center; justify-content: center;
+    cursor: pointer; padding: 0;
+  }
+  .clear-x.show { display: inline-flex; }
+  .clear-x:hover { color: var(--text); background: rgba(0,0,0,0.05); }
+
+  .icon-btn {
+    width: 30px; height: 30px; border: none; border-radius: 6px; flex-shrink: 0;
+    background: var(--input-bg); color: var(--text-sec);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: all 0.14s; position: relative;
+  }
+  .icon-btn:hover { background: #e7eaf0; color: var(--text); }
+  .icon-btn.active { background: var(--blue-soft); color: var(--blue); }
+  .icon-btn svg { width: 14px; height: 14px; }
+  .icon-btn-plain { background: transparent; }
+  .icon-btn-plain:hover { background: var(--hover-bg); }
+
+  .cat-bar {
+    padding: 6px 10px; border-bottom: 1px solid var(--border-soft);
+    display: flex; align-items: center; gap: 4px; background: #fff; flex-shrink: 0;
+  }
+  .cat-tab {
+    flex: 1; height: 24px; border: none; border-radius: 5px;
+    background: transparent; color: var(--text-sec);
+    font-size: 11.5px; cursor: pointer; transition: all 0.12s;
+    white-space: nowrap; padding: 0 4px;
+  }
+  .cat-tab:hover { background: var(--hover-bg); color: var(--text); }
+  .cat-tab.active { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+
+  .conv-list { flex: 1; overflow-y: auto; padding: 4px 0; user-select: none; }
+  .conv-row-wrap { position: relative; padding: 1px 4px; }
+  .conv-row-wrap.with-sep::after {
+    content: ""; position: absolute; left: 58px; right: 12px; bottom: 0;
+    height: 1px; background: #f2f4f7; pointer-events: none;
+  }
+  .conv-row {
+    width: 100%; border: none; border-radius: 7px; padding: 9px 10px;
+    background: transparent; color: var(--text); text-align: left;
+    display: flex; align-items: center; gap: 10px;
+    cursor: pointer; transition: background 0.1s;
+  }
+  .conv-row:hover { background: var(--hover-bg); }
+  .conv-row.active { background: var(--blue); color: #fff; }
+  .conv-row.active .conv-time { color: rgba(255,255,255,0.78); }
+  .conv-row.active .conv-preview { color: rgba(255,255,255,0.86); }
+  .conv-row.active .conv-count { background: rgba(255,255,255,0.2); color: #fff; }
+
+  .avatar {
+    flex-shrink: 0; position: relative; overflow: hidden;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; font-weight: 600; user-select: none;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,0.06);
+  }
+  .av-38 { width: 38px; height: 38px; border-radius: 6px; font-size: 14px; }
+  .av-34 { width: 34px; height: 34px; border-radius: 5px; font-size: 13px; }
+  .av-24 { width: 24px; height: 24px; border-radius: 4px; font-size: 11px; }
+  .av-filehelper { background: #00c028; }
+  .av-wedoc { background: linear-gradient(135deg, #2683f5, #4f46e5); }
+  .av-app { background: linear-gradient(135deg, #5b8def, #3b66d4); }
+  .av-group-grid {
+    background: #dfe5ee; padding: 2px;
+    display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1.5px;
+  }
+  .av-group-cell {
+    width: 100%; height: 100%; border-radius: 1.5px;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 9px; font-weight: 600; line-height: 1;
+  }
+
+  .conv-body { flex: 1; min-width: 0; }
+  .conv-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+  .conv-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  .conv-time { font-size: 10.5px; color: var(--subtle); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .conv-bottom { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }
+  .conv-preview { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  .conv-count {
+    font-size: 10px; padding: 0 5px; border-radius: 99px; line-height: 16px;
+    background: #f0f2f6; color: #7a828e; flex-shrink: 0; font-variant-numeric: tabular-nums;
+  }
+
+  /* Global search hit row */
+  .hit-row {
+    width: calc(100% - 10px); margin: 2px 5px; padding: 8px 10px;
+    border: none; border-radius: 7px; background: transparent; text-align: left;
+    cursor: pointer; transition: background 0.12s; display: block;
+  }
+  .hit-row:hover { background: var(--hover-bg); }
+  .hit-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .hit-conv { font-size: 12.5px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hit-time { font-size: 10.5px; color: var(--subtle); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .hit-snip { font-size: 11.5px; color: var(--text-sec); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hit-summary { padding: 6px 12px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border-soft); display: flex; justify-content: space-between; }
+
+  /* 3. Right Main Stage */
+  .stage-wrap { flex: 1; min-width: 0; height: 100%; display: flex; overflow: hidden; background: var(--stage-bg); }
+  .stage { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--stage-bg); }
+
+  /* 52px Native Chat Header */
+  .chat-header {
+    height: 52px; flex-shrink: 0; padding: 0 16px;
+    border-bottom: 1px solid var(--border); background: #fff;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .chat-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .chat-title { font-size: 15px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-member-cnt { font-size: 13px; color: var(--muted); font-weight: 400; flex-shrink: 0; }
+  .chat-span-badge {
+    font-size: 11px; color: var(--subtle); background: #f5f7fa;
+    padding: 2px 7px; border-radius: 5px; flex-shrink: 0; font-variant-numeric: tabular-nums;
+  }
+  .chat-head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  /* Collapsible Chat Filter Strip */
+  .filter-strip {
+    padding: 8px 16px; border-bottom: 1px solid var(--border-soft); background: #fafbfc;
+    display: none; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0;
+  }
+  .filter-strip.open { display: flex; }
+  .filter-strip .search-input { height: 28px; width: 200px; background: #fff; border: 1px solid #dfe3ea; padding-left: 10px; padding-right: 10px; }
+  .select {
+    height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid #dfe3ea;
+    background: #fff; color: var(--text); font-size: 12px; outline: none; cursor: pointer;
+  }
+  .select:focus { border-color: var(--blue); }
+  .btn-sm {
+    height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #dfe3ea;
+    background: #fff; color: var(--text-sec); font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px; transition: all 0.12s;
+  }
+  .btn-sm:hover { background: var(--hover-bg); color: var(--text); }
+  .filter-count { font-size: 11.5px; color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+
+  /* Timeline */
+  .timeline { flex: 1; overflow-y: auto; padding: 14px 24px 28px; background: var(--stage-bg); }
+  .pager-bar {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    margin: 4px 0 14px;
+  }
+  .pager-btn {
+    height: 28px; padding: 0 12px; border-radius: 99px; border: 1px solid #e3e7ee;
+    background: #fafbfc; color: var(--text-sec); font-size: 12px; cursor: pointer;
+    transition: all 0.12s;
+  }
+  .pager-btn:hover { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+
+  .time-sep {
+    text-align: center; margin: 18px 0 12px;
+    font-size: 11.5px; color: var(--subtle); user-select: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .sys-notice {
+    text-align: center; margin: 10px auto; max-width: 78%;
+    font-size: 12px; line-height: 1.6; color: var(--subtle);
+    padding: 2px 12px; word-break: break-word;
+  }
+
+  /* Message Row (Native WeMemo Proportions) */
+  .msg-row {
+    display: flex; align-items: flex-start; gap: 10px;
+    margin-bottom: 14px; scroll-margin-top: 80px;
+    transition: background 0.6s ease;
+    border-radius: 8px; padding: 2px 4px;
+  }
+  .msg-row.compact { margin-top: -6px; }
+  .msg-row.self { flex-direction: row-reverse; }
+  .msg-row.highlight { background: rgba(38,131,245,0.12); }
+  .msg-col { max-width: 74%; max-width: min(74%, 640px); display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+  .msg-row.self .msg-col { align-items: flex-end; }
+  .msg-meta {
+    display: flex; align-items: center; gap: 6px; margin-bottom: 4px;
+    font-size: 11.5px; color: var(--subtle); user-select: none;
+  }
+  .msg-row.self .msg-meta { flex-direction: row-reverse; }
+  .msg-sender { color: #7a828e; font-weight: 500; cursor: pointer; }
+  .msg-sender:hover { color: var(--blue); }
+  .msg-dept { font-size: 10.5px; color: #9aa1ac; background: #f4f6f9; padding: 0 5px; border-radius: 4px; }
+  .msg-ts { font-size: 10.5px; color: #b5bdc8; font-variant-numeric: tabular-nums; }
+
+  /* Exact Native Bubble Colors: #A4D2FF (self) & #EFF1F4 (other) */
+  .bubble {
+    padding: 9px 12px; border-radius: 6px;
+    background: var(--bubble-other); color: var(--text);
+    font-size: 13.5px; line-height: 1.62;
+    word-break: break-word; white-space: pre-wrap;
+    max-width: 100%;
+  }
+  .msg-row.self .bubble { background: var(--bubble-self); }
+  .mention-hl { color: #1b6de0; font-weight: 500; }
+  .msg-row.self .mention-hl { color: #0f4c9c; }
+  mark.kw-hl { background: #ffe58f; color: #1f2329; padding: 0 1px; border-radius: 2px; }
+
+  /* Quote Block (Matches ChatStage.tsx:1426) */
+  .quote-box {
+    margin-bottom: 7px; padding: 4px 8px 4px 9px;
+    border-left: 2px solid rgba(38,131,245,0.45);
+    background: rgba(0,0,0,0.035); border-radius: 0 4px 4px 0;
+    font-size: 12px; line-height: 1.45; color: #5c6470;
+  }
+  .msg-row.self .quote-box {
+    border-left-color: rgba(29,95,184,0.4);
+    background: rgba(0,0,0,0.05); color: #26466d;
+  }
+  .quote-sender { font-weight: 600; font-size: 11.5px; opacity: 0.92; margin-bottom: 1px; }
+  .quote-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+  /* Native White Cards (File / Link / Merged Forward) */
+  .file-card {
+    width: 280px; max-width: 100%; background: #fff;
+    border: 1px solid #e5e7eb; border-radius: 9px; padding: 11px 13px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    text-decoration: none; color: inherit;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.03); transition: border-color 0.14s, box-shadow 0.14s;
+  }
+  a.file-card:hover { border-color: rgba(38,131,245,0.6); box-shadow: 0 2px 8px rgba(38,131,245,0.08); }
+  .file-info { flex: 1; min-width: 0; }
+  .file-name {
+    font-size: 13px; font-weight: 500; line-height: 1.38; color: var(--text);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all;
+  }
+  .file-meta { margin-top: 5px; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .file-badge {
+    width: 38px; height: 40px; border-radius: 7px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 10px; font-weight: 700; letter-spacing: 0.02em;
+  }
+
+  .link-card {
+    width: 316px; max-width: 100%; background: #fff;
+    border: 1px solid #dfe3ea; border-radius: 9px; overflow: hidden;
+    display: block; text-decoration: none; color: inherit;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.04); transition: border-color 0.14s;
+  }
+  a.link-card:hover { border-color: rgba(38,131,245,0.6); }
+  .link-body { padding: 11px 13px; }
+  .link-title { font-size: 13.5px; font-weight: 500; color: var(--text); line-height: 1.4; }
+  .link-desc {
+    margin-top: 4px; font-size: 12px; color: #78808c; line-height: 1.45;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .link-foot {
+    padding: 6px 13px; border-top: 1px solid #f0f2f5; background: #fafbfd;
+    font-size: 11px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .fwd-card {
+    width: 288px; max-width: 100%; background: #fff;
+    border: 1px solid #dfe3ea; border-radius: 9px; overflow: hidden;
+    cursor: pointer; text-align: left; padding: 0;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.04); transition: border-color 0.14s;
+  }
+  .fwd-card:hover { border-color: rgba(38,131,245,0.65); }
+  .fwd-head { padding: 10px 13px 6px; border-left: 3px solid var(--blue); font-size: 13px; font-weight: 600; color: var(--text); }
+  .fwd-list { padding: 2px 13px 9px; display: flex; flex-direction: column; gap: 3px; }
+  .fwd-preview { font-size: 11.5px; color: #78808c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fwd-foot { padding: 5px 13px; border-top: 1px solid #f0f2f5; background: #fafbfd; font-size: 11px; color: var(--subtle); }
+
+  /* Media Attachments */
+  .media-stack { display: flex; flex-direction: column; gap: 6px; }
+  .bubble + .media-stack { margin-top: 6px; }
+  .att-img-btn {
+    padding: 0; border: 1px solid #eaecef; border-radius: 8px; overflow: hidden;
+    background: #fafbfc; cursor: zoom-in; display: inline-block; width: fit-content;
+    transition: border-color 0.14s;
+  }
+  .att-img-btn:hover { border-color: #cfd6df; }
+  .att-img { display: block; max-width: 320px; max-height: 260px; object-fit: contain; }
+  .att-video { max-width: 340px; max-height: 250px; border-radius: 8px; background: #000; display: block; }
+  .voice-card {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 6px; background: var(--bubble-other);
+  }
+  .msg-row.self .voice-card { background: var(--bubble-self); }
+  .att-audio { height: 32px; width: 240px; max-width: 65vw; }
+  .att-missing {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 11px; border-radius: 8px; border: 1px solid #eaecef;
+    background: #fafbfc; font-size: 12px; color: var(--muted);
+  }
+
+  /* 4. Right Collapsible Inspector Drawer (280px) */
+  .inspector {
+    width: 280px; flex-shrink: 0; height: 100%;
+    border-left: 1px solid var(--border); background: #fff;
+    display: none; flex-direction: column;
+  }
+  .inspector.open { display: flex; }
+  .insp-head {
+    height: 52px; padding: 0 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
+  }
+  .insp-title { font-size: 13.5px; font-weight: 600; }
+  .insp-tabs { display: flex; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--border-soft); flex-shrink: 0; }
+  .insp-body { flex: 1; overflow-y: auto; padding: 10px; }
+  .media-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .media-thumb {
+    height: 80px; width: 100%; border: 1px solid #eaecef; border-radius: 6px;
+    overflow: hidden; padding: 0; background: #f5f7fa; cursor: zoom-in;
+  }
+  .media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .insp-item {
+    width: 100%; border: none; border-radius: 7px; padding: 7px 8px;
+    background: transparent; text-align: left; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    text-decoration: none; color: var(--text); font-size: 12px;
+  }
+  .insp-item:hover { background: var(--hover-bg); }
+  .insp-item-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .insp-item-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .insp-item-sub { font-size: 11px; color: var(--subtle); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+
+  /* Stats View */
+  .stats-view {
+    flex: 1; overflow-y: auto; padding: 28px 32px; background: #fafbfc;
+    display: none;
+  }
+  .stats-view.open { display: block; }
+  .stats-inner { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .stats-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .stat-card {
+    background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+  }
+  .stat-label { font-size: 12px; color: var(--muted); }
+  .stat-val { font-size: 24px; font-weight: 700; color: var(--text); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .stat-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .stat-panel { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .stat-panel h3 { margin: 0 0 12px; font-size: 13.5px; font-weight: 600; }
+  .rank-row { display: flex; align-items: center; gap: 10px; padding: 6px 6px; border-radius: 7px; cursor: pointer; }
+  .rank-row:hover { background: var(--hover-bg); }
+  .rank-bar-wrap { flex: 1; min-width: 0; }
+  .rank-top { display: flex; justify-content: space-between; font-size: 12px; gap: 8px; }
+  .rank-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .rank-num { color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .rank-track { height: 4px; border-radius: 99px; background: #eef1f6; margin-top: 4px; overflow: hidden; }
+  .rank-fill { height: 100%; background: var(--blue); border-radius: 99px; }
+
+  /* Empty State */
+  .empty {
+    height: 100%; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; color: var(--muted); gap: 8px; padding: 32px; text-align: center;
+  }
+  .empty-icon {
+    width: 52px; height: 52px; border-radius: 14px; background: #eef4fd; color: var(--blue);
+    display: flex; align-items: center; justify-content: center; margin-bottom: 4px;
+  }
+  .empty-title { font-size: 14px; font-weight: 500; color: #4e5969; }
+  .empty-sub { font-size: 12px; color: var(--subtle); }
+
+  /* Modals (Lightbox & Forward Detail) */
+  .overlay {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(15,23,42,0.52); backdrop-filter: blur(2px);
+    display: none; align-items: center; justify-content: center; z-index: 999; padding: 24px;
+  }
+  .overlay.open { display: flex; }
+  .lightbox-overlay { background: rgba(10,14,22,0.88); flex-direction: column; gap: 12px; }
+  .lightbox-img { max-width: 90vw; max-height: 84vh; border-radius: 8px; box-shadow: 0 18px 56px rgba(0,0,0,0.55); }
+  .lightbox-bar {
+    display: flex; align-items: center; gap: 12px; color: rgba(255,255,255,0.88);
+    font-size: 12.5px; background: rgba(255,255,255,0.1); padding: 6px 14px; border-radius: 99px;
+  }
+  .lightbox-btn {
+    border: none; background: rgba(255,255,255,0.14); color: #fff;
+    padding: 4px 10px; border-radius: 99px; font-size: 12px; cursor: pointer;
+  }
+  .lightbox-btn:hover { background: rgba(255,255,255,0.26); }
+
+  .modal-card {
+    width: 540px; max-width: 94vw; max-height: 82vh; background: #fff;
+    border-radius: 12px; border: 1px solid var(--border);
+    box-shadow: 0 24px 64px rgba(15,23,42,0.25);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal-head {
+    padding: 13px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .modal-title { font-size: 14.5px; font-weight: 600; }
+  .modal-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .fwd-modal-item { display: flex; gap: 10px; align-items: flex-start; padding-bottom: 10px; border-bottom: 1px solid #f2f4f7; }
+  .fwd-modal-item:last-child { border-bottom: none; padding-bottom: 0; }
+
+  @media (max-width: 900px) {
+    .rail { width: 50px; }
+    .sidebar { width: 232px; }
+    .inspector.open { position: fixed; right: 0; top: 0; bottom: 0; z-index: 60; box-shadow: -8px 0 28px rgba(15,23,42,0.15); }
+    .stats-cards { grid-template-columns: repeat(2, 1fr); }
+    .stat-grid-2 { grid-template-columns: 1fr; }
+  }
+
+  /* Legacy UOS 20 / Chromium 73-83 fallback where flexbox `gap` is unsupported */
+  @supports not (gap: 1px) {
+    .rail-group > * + * { margin-top: 6px; }
+    .rail-btn > * + * { margin-top: 2px; }
+    .sidebar-top > * + * { margin-left: 6px; }
+    .cat-bar > * + *, .insp-tabs > * + * { margin-left: 4px; }
+    .conv-row > * + * { margin-left: 10px; }
+    .conv-top > * + *, .conv-bottom > * + *, .chat-head-right > * + *, .file-meta > * + *, .att-missing > * + * { margin-left: 6px; }
+    .hit-head > * + *, .chat-head-left > * + *, .pager-bar > * + *, .voice-card > * + *, .insp-item > * + *, .insp-item-main > * + *, .rank-top > * + * { margin-left: 8px; }
+    .chat-header > * + *, .file-card > * + *, .lightbox-bar > * + * { margin-left: 12px; }
+    .filter-strip > * { margin-right: 8px; margin-bottom: 4px; }
+    .msg-row > * + * { margin-left: 10px; }
+    .msg-row.self > * + * { margin-left: 0; margin-right: 10px; }
+    .msg-meta > * + * { margin-left: 6px; }
+    .msg-row.self .msg-meta > * + * { margin-left: 0; margin-right: 6px; }
+    .fwd-list > * + * { margin-top: 3px; }
+    .media-stack > * + * { margin-top: 6px; }
+    .stats-inner > * + * { margin-top: 18px; }
+    .rank-row > * + * { margin-left: 10px; }
+    .empty > * + * { margin-top: 8px; }
+    .lightbox-overlay > * + *, .modal-body > * + * { margin-top: 12px; }
+    .fwd-modal-item > * + * { margin-left: 10px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 1. Left Primary Navigation Rail -->
+  <nav class="rail" aria-label="主工作区导航">
+    <div class="brand-mark" title="企微拾光 · 离线归档查看器">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>
+        <path d="M5 19h14"/>
+      </svg>
+    </div>
+    <div class="rail-group">
+      <button type="button" class="rail-btn active" id="navMessages" title="消息列表">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.3a.6.6 0 0 1-.97-.47V16H6.5A2.5 2.5 0 0 1 4 13.5v-8z"/></svg>
+        <span>消息</span>
+      </button>
+      <button type="button" class="rail-btn" id="navGlobalSearch" title="全局搜索全部聊天记录 (⌘K)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <span>全搜</span>
+      </button>
+      <button type="button" class="rail-btn" id="navStats" title="归档概览与活跃排行">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/></svg>
+        <span>概览</span>
+      </button>
+    </div>
+    <div class="rail-divider"></div>
+    <div class="rail-spacer"></div>
+    <div class="rail-badge" id="railStats" title="离线单文件查看器">拾光<br>归档</div>
+  </nav>
+
+  <!-- 2. Middle Conversation / Global Search Sidebar -->
+  <aside class="sidebar" id="sidebarPane">
+    <div class="sidebar-top">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="sidebarSearch" class="search-input" type="text" placeholder="搜索会话名称" />
+        <button type="button" id="sidebarClear" class="clear-x" aria-label="清空">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <button type="button" id="toggleGlobalMode" class="icon-btn" title="切换会话搜索 / 全库正文搜索">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+      </button>
+    </div>
+    <div class="cat-bar" id="convTabs">
+      <button type="button" class="cat-tab active" data-type="all">全部</button>
+      <button type="button" class="cat-tab" data-type="dm">单聊</button>
+      <button type="button" class="cat-tab" data-type="group">群聊</button>
+      <button type="button" class="cat-tab" data-type="other">其他</button>
+    </div>
+    <div class="conv-list scroll-area" id="convList"></div>
+  </aside>
+
+  <!-- 3. Right Stage + Collapsible Inspector -->
+  <div class="stage-wrap" id="chatWorkspace">
+    <main class="stage">
+      <header class="chat-header">
+        <div class="chat-head-left">
+          <div class="chat-title" id="chatTitle">企微拾光离线归档</div>
+          <span class="chat-member-cnt" id="chatMemberCnt"></span>
+          <span class="chat-span-badge" id="chatSpanBadge"></span>
+        </div>
+        <div class="chat-head-right">
+          <button type="button" id="toggleFilterBtn" class="icon-btn icon-btn-plain" title="筛选本会话消息（关键字 / 发送人 / 年份 / 类型）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          </button>
+          <button type="button" id="toggleInspectorBtn" class="icon-btn icon-btn-plain" title="聊天详情：共享图片、文件清单与发言成员">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="filter-strip" id="filterStrip">
+        <input id="msgSearch" class="search-input" type="text" placeholder="筛选正文 / 文件名…" />
+        <select id="senderFilter" class="select"><option value="">全部发送人</option></select>
+        <select id="yearFilter" class="select"><option value="">全部年份</option></select>
+        <select id="typeFilter" class="select">
+          <option value="">全部类型</option>
+          <option value="text">文本</option>
+          <option value="image">图片</option>
+          <option value="file">文件</option>
+          <option value="voice">语音</option>
+          <option value="video">视频</option>
+          <option value="link">链接/卡片</option>
+          <option value="forward">合并转发</option>
+          <option value="mixed">图文混排</option>
+        </select>
+        <button id="clearFilters" class="btn-sm" type="button">重置</button>
+        <span class="filter-count" id="filterCount"></span>
+      </div>
+      <section class="timeline scroll-area" id="timeline"></section>
+    </main>
+
+    <!-- 4. Collapsible Right Inspector Drawer -->
+    <aside class="inspector" id="inspectorPane">
+      <div class="insp-head">
+        <span class="insp-title">聊天详情</span>
+        <button type="button" id="closeInspectorBtn" class="icon-btn icon-btn-plain" aria-label="关闭详情">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="insp-tabs" id="inspTabs">
+        <button type="button" class="cat-tab active" data-tab="media">图片</button>
+        <button type="button" class="cat-tab" data-tab="files">文件</button>
+        <button type="button" class="cat-tab" data-tab="members">发言人</button>
+      </div>
+      <div class="insp-body scroll-area" id="inspBody"></div>
+    </aside>
+  </div>
+
+  <!-- Stats Overview Workspace -->
+  <section class="stats-view scroll-area" id="statsWorkspace"></section>
+</div>
+
+<!-- Media Lightbox -->
+<div class="overlay lightbox-overlay" id="lightbox">
+  <img class="lightbox-img" id="lightboxImg" alt="图片预览" />
+  <div class="lightbox-bar" id="lightboxBar">
+    <button type="button" class="lightbox-btn" id="lbPrev">上一张</button>
+    <span id="lbCaption"></span>
+    <button type="button" class="lightbox-btn" id="lbNext">下一张</button>
+    <button type="button" class="lightbox-btn" id="lbClose">关闭 (Esc)</button>
+  </div>
+</div>
+
+<!-- Merged-Forward Detail Modal -->
+<div class="overlay" id="fwdModal">
+  <div class="modal-card" id="fwdModalCard">
+    <div class="modal-head">
+      <span class="modal-title" id="fwdModalTitle">聊天记录</span>
+      <button type="button" id="fwdModalClose" class="icon-btn icon-btn-plain" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body scroll-area" id="fwdModalBody"></div>
+  </div>
+</div>
+
+<script id="wememo-data" type="application/json">__WEMEMO_DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var PAGE_SIZE = 200;
+  var CONV_BATCH = 140;
+  var COLORS = ["#2683f5", "#149c68", "#d97706", "#6d4aff", "#d93870", "#0891b2", "#4f46e5", "#0d9488", "#e05a2b"];
+
+  function hashColor(str) {
+    var h = 0;
+    for (var i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+    return COLORS[Math.abs(h) % COLORS.length];
+  }
+  function initialChar(name) {
+    var s = (name || "?").replace(/[\s\[\]【】()（）\-_·•]+/g, "").trim();
+    return s ? Array.from(s)[0].toUpperCase() : "?";
+  }
+  function formatBytes(n) {
+    if (!n || n <= 0) return "";
+    var units = ["B", "KB", "MB", "GB"];
+    var idx = 0;
+    while (n >= 1024 && idx < units.length - 1) { n /= 1024; idx++; }
+    return (idx === 0 ? n : n.toFixed(1)) + " " + units[idx];
+  }
+  function safeExternalURL(raw) {
+    if (!raw || typeof raw !== "string") return "";
+    var t = raw.trim();
+    return (/^https?:\/\//i.test(t) || /^mailto:/i.test(t)) ? t : "";
+  }
+  function encodeRelPath(rel) {
+    if (!rel || typeof rel !== "string") return "";
+    return rel.split("/").map(function (seg) { return encodeURIComponent(seg); }).join("/");
+  }
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function shortConvTime(timeStr) {
+    if (!timeStr) return "";
+    return timeStr.slice(0, 10).replace(/-/g, "/");
+  }
+  function formatDayHeading(dayStr) {
+    if (!dayStr || dayStr.length < 10) return dayStr || "";
+    var p = dayStr.split("-");
+    return p.length === 3 ? (Number(p[0]) + "年" + Number(p[1]) + "月" + Number(p[2]) + "日") : dayStr;
+  }
+  function fileExtBadge(name) {
+    var ext = "";
+    if (name && name.indexOf(".") !== -1) ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+    switch (ext) {
+      case "pdf": return { label: "PDF", bg: "#e5484d", desc: "PDF 文档" };
+      case "doc": case "docx": return { label: "DOC", bg: "#2683f5", desc: "Word 文档" };
+      case "xls": case "xlsx": case "csv": return { label: "XLS", bg: "#149c68", desc: "Excel 表格" };
+      case "ppt": case "pptx": return { label: "PPT", bg: "#e67022", desc: "PPT 演示" };
+      case "zip": case "rar": case "7z": case "tar": case "gz": return { label: "ZIP", bg: "#7c5cdb", desc: "压缩包" };
+      case "mp3": case "wav": case "m4a": return { label: "WAV", bg: "#0891b2", desc: "音频文件" };
+      case "mp4": case "mov": case "avi": return { label: "MP4", bg: "#4f46e5", desc: "视频文件" };
+      case "txt": case "md": case "json": return { label: ext.toUpperCase(), bg: "#646a73", desc: "文本文件" };
+      default: return { label: (ext ? ext.slice(0, 4).toUpperCase() : "FILE"), bg: "#5b6777", desc: "本地文件" };
+    }
+  }
+  function msgPreviewText(m) {
+    if (!m) return "";
+    if (m.type === "recall") return "[已撤回消息]";
+    if (m.text) return m.text.replace(/\s+/g, " ").trim();
+    if (m.forward_title) return "[聊天记录] " + m.forward_title;
+    if (m.link && m.link.title) return "[链接] " + m.link.title;
+    if (m.attachments && m.attachments.length > 0) {
+      var a = m.attachments[0];
+      if (a.kind === "image") return "[图片]";
+      if (a.kind === "voice") return "[语音]";
+      if (a.kind === "video") return "[视频]";
+      return "[文件] " + (a.name || "附件");
+    }
+    return "[" + (m.type || "消息") + "]";
+  }
+  function buildAvatar(sizeClass, name, key, convType, sampleNames) {
+    if (convType === "filehelper" || name === "文件传输助手") {
+      var fh = el("div", "avatar " + sizeClass + " av-filehelper");
+      var svgNS = "http://www.w3.org/2000/svg";
+      var svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", "0 0 40 40");
+      svg.setAttribute("width", "100%");
+      svg.setAttribute("height", "100%");
+      var p1 = document.createElementNS(svgNS, "path");
+      p1.setAttribute("d", "M10.6 9.2H16.4C17.5 9.2 18.2 9.7 18.9 10.7L20 12.2C20.5 12.9 21.1 13.2 21.9 13.2H29.4C30.8 13.2 32 14.4 32 15.8V27.4C32 28.8 30.8 30 29.4 30H10.6C9.2 30 8 28.8 8 27.4V11.8C8 10.4 9.2 9.2 10.6 9.2Z");
+      p1.setAttribute("fill", "#FFFFFF");
+      var p2 = document.createElementNS(svgNS, "path");
+      p2.setAttribute("d", "M14.2 20H21V17.7C21 17.2 21.6 17 22 17.3L25.5 20.9C25.8 21.2 25.8 21.6 25.5 21.9L22 25.5C21.6 25.8 21.2 25.6 21 25.1V22.8H14.2C13.9 22.8 13.7 22.6 13.7 22.3V20.5C13.7 20.2 13.9 20 14.2 20Z");
+      p2.setAttribute("fill", "#00C028");
+      svg.appendChild(p1); svg.appendChild(p2);
+      fh.appendChild(svg);
+      return fh;
+    }
+    if (convType === "group" && sampleNames && sampleNames.length >= 2) {
+      var grid = el("div", "avatar " + sizeClass + " av-group-grid");
+      for (var i = 0; i < Math.min(4, sampleNames.length); i++) {
+        var cell = el("span", "av-group-cell", initialChar(sampleNames[i]));
+        cell.style.background = hashColor(sampleNames[i] + ":" + i);
+        grid.appendChild(cell);
+      }
+      return grid;
+    }
+    var av = el("div", "avatar " + sizeClass, initialChar(name));
+    if (convType === "wedoc") av.classList.add("av-wedoc");
+    else if (convType === "app" || convType === "system") av.classList.add("av-app");
+    else av.style.background = hashColor(key || name || "");
+    return av;
+  }
+
+  // Safely parse embedded JSON
+  var rawEl = document.getElementById("wememo-data");
+  var data = { manifest: {}, senders: {}, conversations: [], messages: [] };
+  try {
+    data = JSON.parse(rawEl ? rawEl.textContent : "{}");
+  } catch (e) {
+    document.getElementById("chatTitle").textContent = "解析归档数据失败: " + String(e);
+    return;
+  }
+
+  var manifest = data.manifest || {};
+  var senders = (data.senders && typeof data.senders === "object") ? data.senders : {};
+  var convs = Array.isArray(data.conversations) ? data.conversations : [];
+  var rawMsgs = Array.isArray(data.messages) ? data.messages : [];
+  var msgsByConv = new Map();
+  var convSamples = new Map();
+  var senderTotals = new Map();
+
+  for (var i = 0; i < rawMsgs.length; i++) {
+    var rm = rawMsgs[i];
+    var cid = rm.c || rm.conv_id || "";
+    var sid = rm.s || rm.sender_id || "";
+    var sInfo = sid ? senders[sid] : null;
+    var sName = (sInfo && sInfo[0]) || rm.sn || rm.sender_name || sid || "未知";
+    var m = {
+      id: rm.id || "",
+      conv_id: cid,
+      time: rm.tm || rm.time || "",
+      sender_id: sid,
+      sender_name: sName,
+      sender_dept: (sInfo && sInfo[1]) || rm.sender_dept || "",
+      is_self: Boolean(rm.me || rm.is_self),
+      type: rm.tp || rm.type || "text",
+      text: rm.tx !== undefined ? rm.tx : (rm.text || ""),
+      quote: rm.q || rm.quote || null,
+      link: rm.l || rm.link || null,
+      forward_title: rm.ft || rm.forward_title || "",
+      forward_items: rm.fi || rm.forward_items || null,
+      attachments: rm.a || rm.attachments || null
+    };
+    var arr = msgsByConv.get(cid);
+    if (!arr) { arr = []; msgsByConv.set(cid, arr); }
+    arr.push(m);
+    if (sid) {
+      senderTotals.set(sid, (senderTotals.get(sid) || 0) + 1);
+      var samp = convSamples.get(cid);
+      if (!samp) { samp = []; convSamples.set(cid, samp); }
+      if (samp.length < 4 && sName && samp.indexOf(sName) === -1) samp.push(sName);
+    }
+  }
+  data.messages = null;
+  rawMsgs = null;
+
+  var convMap = new Map();
+  for (var ci = 0; ci < convs.length; ci++) {
+    convMap.set(convs[ci].conv_id, convs[ci]);
+  }
+
+  document.getElementById("railStats").textContent = (manifest.convCount || convs.length) + " 会话";
+  document.getElementById("railStats").title =
+    "企微拾光离线归档 · " + (manifest.convCount || convs.length) + " 个会话 · " +
+    (manifest.messageCount || 0) + " 条消息 · 导出于 " + (manifest.exportedAtText || "");
+
+  var state = {
+    workspace: "messages", // "messages" | "stats"
+    globalSearchMode: false,
+    convType: "all",
+    sidebarQuery: "",
+    convRenderLimit: CONV_BATCH,
+    activeConvId: convs.length > 0 ? convs[0].conv_id : "",
+    filterOpen: false,
+    inspectorOpen: false,
+    inspectorTab: "media",
+    msgSearch: "",
+    senderFilter: "",
+    yearFilter: "",
+    typeFilter: "",
+    visibleLimit: PAGE_SIZE,
+    windowStart: -1,
+    windowEnd: -1,
+    inspectorLimit: 150,
+    highlightMsgId: "",
+    lightboxList: [],
+    lightboxIdx: 0
+  };
+
+  var sidebarPane = document.getElementById("sidebarPane");
+  var chatWorkspace = document.getElementById("chatWorkspace");
+  var statsWorkspace = document.getElementById("statsWorkspace");
+  var navMessages = document.getElementById("navMessages");
+  var navGlobalSearch = document.getElementById("navGlobalSearch");
+  var navStats = document.getElementById("navStats");
+  var sidebarSearchEl = document.getElementById("sidebarSearch");
+  var sidebarClearEl = document.getElementById("sidebarClear");
+  var toggleGlobalBtn = document.getElementById("toggleGlobalMode");
+  var convTabsEl = document.getElementById("convTabs");
+  var convListEl = document.getElementById("convList");
+  var timelineEl = document.getElementById("timeline");
+  var chatTitleEl = document.getElementById("chatTitle");
+  var chatMemberCntEl = document.getElementById("chatMemberCnt");
+  var chatSpanBadgeEl = document.getElementById("chatSpanBadge");
+  var toggleFilterBtn = document.getElementById("toggleFilterBtn");
+  var filterStripEl = document.getElementById("filterStrip");
+  var msgSearchEl = document.getElementById("msgSearch");
+  var senderSelectEl = document.getElementById("senderFilter");
+  var yearSelectEl = document.getElementById("yearFilter");
+  var typeSelectEl = document.getElementById("typeFilter");
+  var filterCountEl = document.getElementById("filterCount");
+  var toggleInspectorBtn = document.getElementById("toggleInspectorBtn");
+  var inspectorPane = document.getElementById("inspectorPane");
+  var inspBodyEl = document.getElementById("inspBody");
+  var lightboxEl = document.getElementById("lightbox");
+  var lightboxImgEl = document.getElementById("lightboxImg");
+  var lbCaptionEl = document.getElementById("lbCaption");
+  var fwdModalEl = document.getElementById("fwdModal");
+  var fwdModalTitleEl = document.getElementById("fwdModalTitle");
+  var fwdModalBodyEl = document.getElementById("fwdModalBody");
+
+  // Highlight text safely using createElement("mark") + textContent
+  function appendHighlightedText(parent, text, query) {
+    if (!text) return;
+    var q = (query || "").trim();
+    if (!q) {
+      appendWithMentions(parent, text);
+      return;
+    }
+    var lower = text.toLowerCase();
+    var ql = q.toLowerCase();
+    var pos = 0;
+    var idx;
+    while ((idx = lower.indexOf(ql, pos)) !== -1) {
+      if (idx > pos) appendWithMentions(parent, text.slice(pos, idx));
+      parent.appendChild(el("mark", "kw-hl", text.slice(idx, idx + q.length)));
+      pos = idx + q.length;
+    }
+    if (pos < text.length) appendWithMentions(parent, text.slice(pos));
+  }
+  function appendWithMentions(parent, chunk) {
+    var re = /@[^\s@，。！？,.;:：；()（）]{1,24}/g;
+    var last = 0, match;
+    while ((match = re.exec(chunk)) !== null) {
+      if (match.index > last) parent.appendChild(document.createTextNode(chunk.slice(last, match.index)));
+      parent.appendChild(el("span", "mention-hl", match[0]));
+      last = match.index + match[0].length;
+    }
+    if (last < chunk.length) parent.appendChild(document.createTextNode(chunk.slice(last)));
+  }
+
+  // Lightbox with prev/next gallery navigation (matches exact message + src for deduplicated media)
+  function openLightbox(src, caption, gallery, msgId) {
+    var encodedSrc = encodeRelPath(src);
+    state.lightboxList = Array.isArray(gallery) && gallery.length > 0 ? gallery : [{ src: encodedSrc, rawSrc: src, msgId: msgId || "", caption: caption || "" }];
+    var foundIdx = 0;
+    for (var i = 0; i < state.lightboxList.length; i++) {
+      var it = state.lightboxList[i];
+      if (msgId && it.msgId === msgId && (it.rawSrc === src || it.src === encodedSrc)) { foundIdx = i; break; }
+      if (!msgId && (it.rawSrc === src || it.src === encodedSrc)) { foundIdx = i; break; }
+    }
+    state.lightboxIdx = foundIdx;
+    syncLightbox();
+    lightboxEl.classList.add("open");
+  }
+  function syncLightbox() {
+    var item = state.lightboxList[state.lightboxIdx];
+    if (!item) return;
+    lightboxImgEl.src = item.src;
+    var idxText = state.lightboxList.length > 1 ? (" (" + (state.lightboxIdx + 1) + "/" + state.lightboxList.length + ")") : "";
+    lbCaptionEl.textContent = (item.caption || "图片预览") + idxText;
+    document.getElementById("lbPrev").style.display = state.lightboxList.length > 1 ? "" : "none";
+    document.getElementById("lbNext").style.display = state.lightboxList.length > 1 ? "" : "none";
+  }
+  function closeLightbox() {
+    lightboxEl.classList.remove("open");
+    lightboxImgEl.removeAttribute("src");
+  }
+  document.getElementById("lbPrev").addEventListener("click", function (e) {
+    e.stopPropagation();
+    state.lightboxIdx = (state.lightboxIdx - 1 + state.lightboxList.length) % state.lightboxList.length;
+    syncLightbox();
+  });
+  document.getElementById("lbNext").addEventListener("click", function (e) {
+    e.stopPropagation();
+    state.lightboxIdx = (state.lightboxIdx + 1) % state.lightboxList.length;
+    syncLightbox();
+  });
+  document.getElementById("lbClose").addEventListener("click", function (e) { e.stopPropagation(); closeLightbox(); });
+  lightboxEl.addEventListener("click", closeLightbox);
+  lightboxImgEl.addEventListener("click", function (e) { e.stopPropagation(); });
+
+  // Merged-Forward Modal
+  function openForwardModal(title, items) {
+    fwdModalTitleEl.textContent = title || "聊天记录";
+    fwdModalBodyEl.textContent = "";
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var row = el("div", "fwd-modal-item");
+      row.appendChild(buildAvatar("av-34", it.sender_name || "?", it.sender_name || String(i), "dm"));
+      var col = el("div", "");
+      col.style.flex = "1";
+      col.style.minWidth = "0";
+      var head = el("div", "msg-meta");
+      head.appendChild(el("span", "msg-sender", it.sender_name || "未知"));
+      if (it.time) head.appendChild(el("span", "msg-ts", it.time));
+      col.appendChild(head);
+      var txt = el("div", "", it.text || "[" + (it.type || "消息") + "]");
+      txt.style.whiteSpace = "pre-wrap";
+      txt.style.wordBreak = "break-word";
+      txt.style.fontSize = "13px";
+      col.appendChild(txt);
+      row.appendChild(col);
+      frag.appendChild(row);
+    }
+    fwdModalBodyEl.appendChild(frag);
+    fwdModalEl.classList.add("open");
+  }
+  function closeForwardModal() { fwdModalEl.classList.remove("open"); }
+  document.getElementById("fwdModalClose").addEventListener("click", closeForwardModal);
+  fwdModalEl.addEventListener("click", closeForwardModal);
+  document.getElementById("fwdModalCard").addEventListener("click", function (e) { e.stopPropagation(); });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      if (lightboxEl.classList.contains("open")) { closeLightbox(); return; }
+      if (fwdModalEl.classList.contains("open")) { closeForwardModal(); return; }
+    }
+    if (lightboxEl.classList.contains("open") && state.lightboxList.length > 1) {
+      if (e.key === "ArrowLeft") { state.lightboxIdx = (state.lightboxIdx - 1 + state.lightboxList.length) % state.lightboxList.length; syncLightbox(); }
+      if (e.key === "ArrowRight") { state.lightboxIdx = (state.lightboxIdx + 1) % state.lightboxList.length; syncLightbox(); }
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      setWorkspace("messages");
+      setGlobalSearchMode(true);
+      sidebarSearchEl.focus();
+      sidebarSearchEl.select();
+    }
+  });
+
+  function setWorkspace(ws) {
+    state.workspace = ws;
+    navMessages.classList.toggle("active", ws === "messages" && !state.globalSearchMode);
+    navGlobalSearch.classList.toggle("active", ws === "messages" && state.globalSearchMode);
+    navStats.classList.toggle("active", ws === "stats");
+    sidebarPane.style.display = ws === "messages" ? "flex" : "none";
+    chatWorkspace.style.display = ws === "messages" ? "flex" : "none";
+    statsWorkspace.classList.toggle("open", ws === "stats");
+    if (ws === "stats") renderStatsWorkspace();
+  }
+
+  function setGlobalSearchMode(enabled) {
+    state.globalSearchMode = enabled;
+    toggleGlobalBtn.classList.toggle("active", enabled);
+    convTabsEl.style.display = enabled ? "none" : "flex";
+    sidebarSearchEl.placeholder = enabled ? "全库搜索全部聊天正文 / 文件名…" : "搜索会话名称";
+    navMessages.classList.toggle("active", state.workspace === "messages" && !enabled);
+    navGlobalSearch.classList.toggle("active", state.workspace === "messages" && enabled);
+    renderSidebar();
+  }
+
+  function selectConversation(convId, focusMsgId) {
+    var changed = state.activeConvId !== convId;
+    state.activeConvId = convId;
+    state.highlightMsgId = focusMsgId || "";
+    state.inspectorLimit = 150;
+    if (changed || focusMsgId) {
+      state.msgSearch = "";
+      state.senderFilter = "";
+      state.yearFilter = "";
+      state.typeFilter = "";
+      state.visibleLimit = PAGE_SIZE;
+      state.windowStart = -1;
+      state.windowEnd = -1;
+      msgSearchEl.value = "";
+      typeSelectEl.value = "";
+      rebuildConvFilterOptions();
+    }
+    if (focusMsgId) {
+      var list = msgsByConv.get(convId) || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === focusMsgId) {
+          state.windowStart = Math.max(0, i - 100);
+          state.windowEnd = Math.min(list.length, i + 100);
+          break;
+        }
+      }
+    }
+    setWorkspace("messages");
+    renderSidebar();
+    renderMessages(!focusMsgId);
+    if (state.inspectorOpen) renderInspector();
+  }
+
+  function renderSidebar() {
+    convListEl.textContent = "";
+    sidebarClearEl.classList.toggle("show", state.sidebarQuery.length > 0);
+    if (state.globalSearchMode) {
+      renderGlobalSearchResults();
+      return;
+    }
+    var q = state.sidebarQuery.trim().toLowerCase();
+    var filtered = convs.filter(function (c) {
+      if (state.convType === "dm" && c.type !== "dm") return false;
+      if (state.convType === "group" && c.type !== "group") return false;
+      if (state.convType === "other" && (c.type === "dm" || c.type === "group")) return false;
+      if (q && String(c.title || "").toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    if (filtered.length === 0) {
+      convListEl.appendChild(el("div", "empty", "没有匹配的会话"));
+      return;
+    }
+    var slice = filtered.slice(0, state.convRenderLimit);
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < slice.length; i++) {
+      (function (c, idx) {
+        var isActive = c.conv_id === state.activeConvId;
+        var nextActive = idx + 1 < slice.length && slice[idx + 1].conv_id === state.activeConvId;
+        var wrap = el("div", "conv-row-wrap" + (!isActive && !nextActive && idx < slice.length - 1 ? " with-sep" : ""));
+        var btn = el("button", "conv-row" + (isActive ? " active" : ""));
+        btn.type = "button";
+        btn.appendChild(buildAvatar("av-38", c.title, c.conv_id, c.type, convSamples.get(c.conv_id)));
+        var body = el("div", "conv-body");
+        var top = el("div", "conv-top");
+        top.appendChild(el("span", "conv-title", c.title || c.conv_id));
+        top.appendChild(el("span", "conv-time", shortConvTime(c.last_time)));
+        var bot = el("div", "conv-bottom");
+        var list = msgsByConv.get(c.conv_id);
+        var lastMsg = list && list.length > 0 ? list[list.length - 1] : null;
+        var prevTxt = lastMsg ? ((c.type === "group" && lastMsg.sender_name && !lastMsg.is_self && lastMsg.type !== "system" && lastMsg.type !== "recall" ? lastMsg.sender_name + ": " : "") + msgPreviewText(lastMsg)) : "";
+        bot.appendChild(el("span", "conv-preview", prevTxt));
+        bot.appendChild(el("span", "conv-count", c.message_count || (list ? list.length : 0)));
+        body.appendChild(top);
+        body.appendChild(bot);
+        btn.appendChild(body);
+        btn.addEventListener("click", function () { selectConversation(c.conv_id, ""); });
+        wrap.appendChild(btn);
+        frag.appendChild(wrap);
+      })(slice[i], i);
+    }
+    if (filtered.length > slice.length) {
+      var moreWrap = el("div", "pager-bar");
+      var moreBtn = el("button", "pager-btn", "加载更多会话 (" + slice.length + "/" + filtered.length + ")");
+      moreBtn.type = "button";
+      moreBtn.addEventListener("click", function () {
+        state.convRenderLimit += CONV_BATCH;
+        renderSidebar();
+      });
+      moreWrap.appendChild(moreBtn);
+      frag.appendChild(moreWrap);
+    }
+    convListEl.appendChild(frag);
+  }
+
+  function renderGlobalSearchResults() {
+    var q = state.sidebarQuery.trim();
+    if (!q) {
+      var tip = el("div", "empty");
+      tip.appendChild(el("div", "empty-title", "全库消息检索"));
+      tip.appendChild(el("div", "empty-sub", "输入关键词，跨全部 " + convs.length + " 个会话秒级定位消息"));
+      convListEl.appendChild(tip);
+      return;
+    }
+    var ql = q.toLowerCase();
+    var hits = [];
+    var totalHits = 0;
+    for (var ci = 0; ci < convs.length; ci++) {
+      var c = convs[ci];
+      var list = msgsByConv.get(c.conv_id) || [];
+      for (var mi = list.length - 1; mi >= 0; mi--) {
+        var m = list[mi];
+        var hay = (m.text || "") + " " + (m.sender_name || "") + " " + (m.forward_title || "");
+        if (m.link) hay += " " + (m.link.title || "") + " " + (m.link.desc || "");
+        if (m.attachments) {
+          for (var ai = 0; ai < m.attachments.length; ai++) hay += " " + (m.attachments[ai].name || "");
+        }
+        if (hay.toLowerCase().indexOf(ql) !== -1) {
+          totalHits++;
+          if (hits.length < 200) hits.push({ conv: c, msg: m });
+        }
+      }
+    }
+    var sum = el("div", "hit-summary");
+    sum.appendChild(el("span", "", "找到 " + totalHits.toLocaleString() + " 条匹配记录"));
+    if (totalHits > hits.length) sum.appendChild(el("span", "", "展示前 200 条"));
+    convListEl.appendChild(sum);
+    if (hits.length === 0) {
+      convListEl.appendChild(el("div", "empty", "没有匹配的聊天记录"));
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    for (var hi = 0; hi < hits.length; hi++) {
+      (function (h) {
+        var btn = el("button", "hit-row");
+        btn.type = "button";
+        var head = el("div", "hit-head");
+        head.appendChild(el("span", "hit-conv", h.conv.title || h.conv.conv_id));
+        head.appendChild(el("span", "hit-time", h.msg.time ? h.msg.time.slice(0, 16) : ""));
+        var snip = el("div", "hit-snip");
+        var prefix = h.msg.sender_name ? h.msg.sender_name + ": " : "";
+        appendHighlightedText(snip, prefix + msgPreviewText(h.msg), q);
+        btn.appendChild(head);
+        btn.appendChild(snip);
+        btn.addEventListener("click", function () {
+          selectConversation(h.conv.conv_id, h.msg.id);
+        });
+        frag.appendChild(btn);
+      })(hits[hi]);
+    }
+    convListEl.appendChild(frag);
+  }
+
+  function rebuildConvFilterOptions() {
+    senderSelectEl.textContent = "";
+    senderSelectEl.appendChild(el("option", "", "全部发送人")).value = "";
+    yearSelectEl.textContent = "";
+    yearSelectEl.appendChild(el("option", "", "全部年份")).value = "";
+    var list = msgsByConv.get(state.activeConvId) || [];
+    var seenS = new Map();
+    var seenY = new Set();
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (m.sender_id && !seenS.has(m.sender_id)) seenS.set(m.sender_id, m.sender_name || m.sender_id);
+      if (m.time && m.time.length >= 4) seenY.add(m.time.slice(0, 4));
+    }
+    Array.from(seenS.entries())
+      .sort(function (a, b) { return a[1].localeCompare(b[1], "zh-CN"); })
+      .forEach(function (pair) {
+        var opt = el("option", "", pair[1]);
+        opt.value = pair[0];
+        senderSelectEl.appendChild(opt);
+      });
+    Array.from(seenY).sort().reverse().forEach(function (yr) {
+      var opt = el("option", "", yr + " 年");
+      opt.value = yr;
+      yearSelectEl.appendChild(opt);
+    });
+    senderSelectEl.value = state.senderFilter;
+    yearSelectEl.value = state.yearFilter;
+  }
+
+  function getConversationGallery(convId) {
+    var list = msgsByConv.get(convId) || [];
+    var gal = [];
+    for (var i = 0; i < list.length; i++) {
+      var atts = list[i].attachments;
+      if (!atts) continue;
+      for (var k = 0; k < atts.length; k++) {
+        if (atts[k].path && (atts[k].kind === "image" || (atts[k].kind === "video" && atts[k].is_poster))) {
+          gal.push({
+            src: encodeRelPath(atts[k].path),
+            rawSrc: atts[k].path,
+            msgId: list[i].id || "",
+            caption: (list[i].sender_name || "") + " · " + (list[i].time || "")
+          });
+        }
+      }
+    }
+    return gal;
+  }
+
+  function renderAttachmentNode(att, msg, convId) {
+    if (!att) return null;
+    var hasFile = Boolean(att.path);
+    var safeHref = hasFile ? encodeRelPath(att.path) : "";
+    if (att.kind === "image") {
+      if (hasFile) {
+        var btn = el("button", "att-img-btn");
+        btn.type = "button";
+        var img = el("img", "att-img");
+        img.loading = "lazy";
+        img.src = safeHref;
+        img.alt = att.name || "图片";
+        btn.appendChild(img);
+        btn.addEventListener("click", function () {
+          openLightbox(att.path, (msg.sender_name || "") + " · " + (msg.time || ""), getConversationGallery(convId), msg.id);
+        });
+        return btn;
+      }
+      return el("div", "att-missing", "图片未随本次导出复制" + (att.name ? " · " + att.name : ""));
+    }
+    if (att.kind === "voice") {
+      if (hasFile) {
+        var vc = el("div", "voice-card");
+        var audio = el("audio", "att-audio");
+        audio.controls = true;
+        audio.preload = "none";
+        audio.src = safeHref;
+        vc.appendChild(audio);
+        return vc;
+      }
+      return el("div", "att-missing", "语音文件未缓存到本地");
+    }
+    if (att.kind === "video") {
+      if (hasFile && !att.is_poster) {
+        var vid = el("video", "att-video");
+        vid.controls = true;
+        vid.preload = "none";
+        vid.src = safeHref;
+        return vid;
+      }
+      if (hasFile && att.is_poster) {
+        var wrap = el("div", "media-stack");
+        var pBtn = el("button", "att-img-btn");
+        pBtn.type = "button";
+        var pImg = el("img", "att-img");
+        pImg.loading = "lazy";
+        pImg.src = safeHref;
+        pImg.alt = att.name || "视频封面";
+        pBtn.appendChild(pImg);
+        pBtn.addEventListener("click", function () {
+          openLightbox(att.path, "视频封面 · " + (msg.time || ""), getConversationGallery(convId), msg.id);
+        });
+        wrap.appendChild(pBtn);
+        wrap.appendChild(el("div", "att-missing", "仅缓存视频封面" + (att.size ? " · " + formatBytes(att.size) : "")));
+        return wrap;
+      }
+      return el("div", "att-missing", "视频未复制 · " + (att.name || "视频") + (att.size ? " (" + formatBytes(att.size) + ")" : ""));
+    }
+    // Native White File Card
+    var fname = att.name || "未命名文件";
+    var badge = fileExtBadge(fname);
+    var card = hasFile ? el("a", "file-card") : el("div", "file-card");
+    if (hasFile) {
+      card.href = safeHref;
+      card.download = fname;
+      card.target = "_blank";
+      card.rel = "noopener noreferrer";
+    }
+    var info = el("div", "file-info");
+    info.appendChild(el("div", "file-name", fname));
+    var meta = el("div", "file-meta");
+    if (att.size > 0) meta.appendChild(el("span", "", formatBytes(att.size)));
+    meta.appendChild(el("span", "", hasFile ? badge.desc : "未复制到本地"));
+    info.appendChild(meta);
+    var icon = el("div", "file-badge", badge.label);
+    icon.style.background = badge.bg;
+    card.appendChild(info);
+    card.appendChild(icon);
+    return card;
+  }
+
+  function renderMessages(scrollToBottom) {
+    timelineEl.textContent = "";
+    var conv = convMap.get(state.activeConvId);
+    if (!conv) {
+      chatTitleEl.textContent = "选择一个会话开始浏览";
+      chatMemberCntEl.textContent = "";
+      chatSpanBadgeEl.textContent = "";
+      var emp = el("div", "empty");
+      emp.appendChild(el("div", "empty-title", "暂无可查看的会话"));
+      timelineEl.appendChild(emp);
+      return;
+    }
+    chatTitleEl.textContent = conv.title || conv.conv_id;
+    chatMemberCntEl.textContent = conv.type === "group" && conv.member_count ? "(" + conv.member_count + ")" : "";
+    chatSpanBadgeEl.textContent = (conv.first_time && conv.last_time)
+      ? (conv.first_time.slice(0, 10) + " ~ " + conv.last_time.slice(0, 10) + " · " + (conv.message_count || 0).toLocaleString() + " 条")
+      : ((conv.message_count || 0).toLocaleString() + " 条");
+
+    var rawList = msgsByConv.get(conv.conv_id) || [];
+    var q = state.msgSearch.trim();
+    var ql = q.toLowerCase();
+    var filtered = rawList.filter(function (m) {
+      if (state.senderFilter && m.sender_id !== state.senderFilter) return false;
+      if (state.yearFilter && (!m.time || m.time.slice(0, 4) !== state.yearFilter)) return false;
+      if (state.typeFilter && m.type !== state.typeFilter) return false;
+      if (ql) {
+        var hay = (m.text || "") + " " + (m.sender_name || "") + " " + (m.forward_title || "");
+        if (m.link) hay += " " + (m.link.title || "") + " " + (m.link.desc || "");
+        if (m.attachments) {
+          for (var k = 0; k < m.attachments.length; k++) hay += " " + (m.attachments[k].name || "");
+        }
+        if (hay.toLowerCase().indexOf(ql) === -1) return false;
+      }
+      return true;
+    });
+
+    var hasFilter = Boolean(q || state.senderFilter || state.yearFilter || state.typeFilter);
+    toggleFilterBtn.classList.toggle("active", state.filterOpen || hasFilter);
+    filterCountEl.textContent = hasFilter ? ("命中 " + filtered.length.toLocaleString() + " / " + rawList.length.toLocaleString() + " 条") : ("共 " + rawList.length.toLocaleString() + " 条");
+
+    if (filtered.length === 0) {
+      var emp2 = el("div", "empty");
+      emp2.appendChild(el("div", "empty-title", "当前筛选条件下没有消息"));
+      emp2.appendChild(el("div", "empty-sub", "尝试清空关键词或切换年份、发送人条件"));
+      timelineEl.appendChild(emp2);
+      return;
+    }
+
+    var startIdx = state.windowStart >= 0 ? Math.max(0, Math.min(state.windowStart, filtered.length)) : Math.max(0, filtered.length - state.visibleLimit);
+    var endIdx = state.windowEnd >= 0 ? Math.max(startIdx, Math.min(state.windowEnd, filtered.length)) : filtered.length;
+    var slice = filtered.slice(startIdx, endIdx);
+    var frag = document.createDocumentFragment();
+
+    if (startIdx > 0) {
+      var pager = el("div", "pager-bar");
+      var btnMore = el("button", "pager-btn", "加载更早的 " + Math.min(PAGE_SIZE, startIdx) + " 条（剩余 " + startIdx.toLocaleString() + " 条）");
+      btnMore.type = "button";
+      btnMore.addEventListener("click", function () {
+        var prevH = timelineEl.scrollHeight;
+        if (state.windowStart >= 0) {
+          state.windowStart = Math.max(0, state.windowStart - PAGE_SIZE);
+        } else {
+          state.visibleLimit += PAGE_SIZE;
+        }
+        renderMessages(false);
+        timelineEl.scrollTop = timelineEl.scrollHeight - prevH;
+      });
+      var btnOldest = el("button", "pager-btn", "加载全部");
+      btnOldest.type = "button";
+      btnOldest.addEventListener("click", function () {
+        state.windowStart = -1;
+        state.windowEnd = -1;
+        state.visibleLimit = filtered.length;
+        renderMessages(false);
+      });
+      pager.appendChild(btnMore);
+      if (startIdx <= 2000 && endIdx === filtered.length) pager.appendChild(btnOldest);
+      frag.appendChild(pager);
+    }
+
+    var lastDay = "";
+    var prevSender = "";
+    var prevTime = "";
+    var hlTargetEl = null;
+
+    for (var i = 0; i < slice.length; i++) {
+      var m = slice[i];
+      var day = m.time ? m.time.slice(0, 10) : "";
+      var showDay = Boolean(day && day !== lastDay);
+      if (showDay) {
+        lastDay = day;
+        prevSender = "";
+        frag.appendChild(el("div", "time-sep", formatDayHeading(day)));
+      }
+
+      if (m.type === "system" || m.type === "recall") {
+        prevSender = "";
+        var noticeEl = el("div", "sys-notice", (m.time ? m.time.slice(11, 16) + "  " : "") + (m.text || "[系统消息]"));
+        if (state.highlightMsgId && m.id === state.highlightMsgId) {
+          noticeEl.style.background = "rgba(38,131,245,0.12)";
+          noticeEl.style.borderRadius = "6px";
+          hlTargetEl = noticeEl;
+        }
+        frag.appendChild(noticeEl);
+        continue;
+      }
+
+      var compact = !showDay && prevSender === m.sender_id && prevTime.slice(0, 16) === (m.time || "").slice(0, 16);
+      prevSender = m.sender_id;
+      prevTime = m.time || "";
+
+      var row = el("div", "msg-row" + (m.is_self ? " self" : "") + (compact ? " compact" : ""));
+      if (state.highlightMsgId && m.id === state.highlightMsgId) {
+        row.classList.add("highlight");
+        hlTargetEl = row;
+      }
+
+      var avWrap = buildAvatar("av-34", m.sender_name, m.sender_id || m.sender_name, "dm");
+      if (compact) avWrap.style.visibility = "hidden";
+
+      var col = el("div", "msg-col");
+      if (!compact) {
+        var meta = el("div", "msg-meta");
+        var sBtn = el("span", "msg-sender", m.sender_name || m.sender_id || "未知");
+        (function (sid) {
+          sBtn.title = "仅看 TA 在本会话的发言";
+          sBtn.addEventListener("click", function () {
+            if (!sid) return;
+            state.senderFilter = state.senderFilter === sid ? "" : sid;
+            senderSelectEl.value = state.senderFilter;
+            if (!state.filterOpen) { state.filterOpen = true; filterStripEl.classList.add("open"); }
+            state.visibleLimit = PAGE_SIZE;
+            renderMessages(true);
+          });
+        })(m.sender_id);
+        meta.appendChild(sBtn);
+        if (m.sender_dept && !m.is_self) meta.appendChild(el("span", "msg-dept", m.sender_dept));
+        meta.appendChild(el("span", "msg-ts", m.time ? m.time.slice(11, 16) : ""));
+        col.appendChild(meta);
+      }
+
+      var hasAtts = Array.isArray(m.attachments) && m.attachments.length > 0;
+      var hasFwd = Array.isArray(m.forward_items) && m.forward_items.length > 0;
+      var hasLink = Boolean(m.link && (m.link.title || m.link.url));
+      var pureMedia = hasAtts && !m.text && !m.quote && !hasLink && !hasFwd;
+
+      if (hasFwd) {
+        (function (msgObj) {
+          var fCard = el("button", "fwd-card");
+          fCard.type = "button";
+          fCard.appendChild(el("div", "fwd-head", msgObj.forward_title || "聊天记录"));
+          var fList = el("div", "fwd-list");
+          var previewMax = Math.min(4, msgObj.forward_items.length);
+          for (var fi = 0; fi < previewMax; fi++) {
+            var it = msgObj.forward_items[fi];
+            fList.appendChild(el("div", "fwd-preview", (it.sender_name ? it.sender_name + ": " : "") + (it.text || "[" + (it.type || "消息") + "]")));
+          }
+          fCard.appendChild(fList);
+          fCard.appendChild(el("div", "fwd-foot", "聊天记录 · 共 " + msgObj.forward_items.length + " 条 · 点击展开"));
+          fCard.addEventListener("click", function () { openForwardModal(msgObj.forward_title, msgObj.forward_items); });
+          col.appendChild(fCard);
+        })(m);
+      } else if (hasLink && (!m.text || m.text === m.link.title)) {
+        var href = safeExternalURL(m.link.url);
+        var lCard = href ? el("a", "link-card") : el("div", "link-card");
+        if (href) { lCard.href = href; lCard.target = "_blank"; lCard.rel = "noopener noreferrer"; }
+        var lBody = el("div", "link-body");
+        if (m.link.title) lBody.appendChild(el("div", "link-title", m.link.title));
+        if (m.link.desc) lBody.appendChild(el("div", "link-desc", m.link.desc));
+        lCard.appendChild(lBody);
+        if (m.link.url) lCard.appendChild(el("div", "link-foot", m.link.url));
+        col.appendChild(lCard);
+      } else if (pureMedia) {
+        var mStack = el("div", "media-stack");
+        for (var ai = 0; ai < m.attachments.length; ai++) {
+          var node = renderAttachmentNode(m.attachments[ai], m, conv.conv_id);
+          if (node) mStack.appendChild(node);
+        }
+        col.appendChild(mStack);
+      } else {
+        var bubble = el("div", "bubble");
+        if (m.quote && (m.quote.text || m.quote.sender_name)) {
+          var qBox = el("div", "quote-box");
+          if (m.quote.sender_name) qBox.appendChild(el("div", "quote-sender", m.quote.sender_name));
+          if (m.quote.text) qBox.appendChild(el("div", "quote-text", m.quote.text));
+          bubble.appendChild(qBox);
+        }
+        if (m.text) {
+          var txtEl = el("div", "");
+          appendHighlightedText(txtEl, m.text, q);
+          bubble.appendChild(txtEl);
+        }
+        if (hasLink) {
+          var href2 = safeExternalURL(m.link.url);
+          var lCard2 = href2 ? el("a", "link-card") : el("div", "link-card");
+          lCard2.style.marginTop = "8px";
+          if (href2) { lCard2.href = href2; lCard2.target = "_blank"; lCard2.rel = "noopener noreferrer"; }
+          var lBody2 = el("div", "link-body");
+          if (m.link.title) lBody2.appendChild(el("div", "link-title", m.link.title));
+          if (m.link.desc) lBody2.appendChild(el("div", "link-desc", m.link.desc));
+          lCard2.appendChild(lBody2);
+          if (m.link.url) lCard2.appendChild(el("div", "link-foot", m.link.url));
+          bubble.appendChild(lCard2);
+        }
+        if (!bubble.childNodes.length) {
+          bubble.appendChild(el("span", "", "[" + (m.type || "消息") + "]"));
+        }
+        col.appendChild(bubble);
+        if (hasAtts) {
+          var mStack2 = el("div", "media-stack");
+          mStack2.style.marginTop = "6px";
+          for (var ai2 = 0; ai2 < m.attachments.length; ai2++) {
+            var node2 = renderAttachmentNode(m.attachments[ai2], m, conv.conv_id);
+            if (node2) mStack2.appendChild(node2);
+          }
+          col.appendChild(mStack2);
+        }
+      }
+
+      row.appendChild(avWrap);
+      row.appendChild(col);
+      frag.appendChild(row);
+    }
+
+    if (endIdx < filtered.length) {
+      var remainingNewer = filtered.length - endIdx;
+      var pagerDown = el("div", "pager-bar");
+      var btnNewer = el("button", "pager-btn", "加载更新的 " + Math.min(PAGE_SIZE, remainingNewer) + " 条（剩余 " + remainingNewer.toLocaleString() + " 条）");
+      btnNewer.type = "button";
+      btnNewer.addEventListener("click", function () {
+        state.windowEnd = Math.min(filtered.length, endIdx + PAGE_SIZE);
+        if (state.windowEnd >= filtered.length) {
+          state.windowStart = -1;
+          state.windowEnd = -1;
+          state.visibleLimit = Math.max(PAGE_SIZE, filtered.length - startIdx);
+        }
+        renderMessages(false);
+      });
+      var btnLatest = el("button", "pager-btn", "跳回最新消息");
+      btnLatest.type = "button";
+      btnLatest.addEventListener("click", function () {
+        state.windowStart = -1;
+        state.windowEnd = -1;
+        state.visibleLimit = PAGE_SIZE;
+        renderMessages(true);
+      });
+      pagerDown.appendChild(btnNewer);
+      pagerDown.appendChild(btnLatest);
+      frag.appendChild(pagerDown);
+    }
+
+    timelineEl.appendChild(frag);
+    if (hlTargetEl) {
+      hlTargetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      state.highlightMsgId = "";
+    } else if (scrollToBottom) {
+      timelineEl.scrollTop = timelineEl.scrollHeight;
+    }
+  }
+
+  // Right Inspector Drawer (Images / Files / Active Speakers)
+  function renderInspector() {
+    inspBodyEl.textContent = "";
+    var list = msgsByConv.get(state.activeConvId) || [];
+    if (state.inspectorTab === "media") {
+      var gal = getConversationGallery(state.activeConvId);
+      if (gal.length === 0) {
+        inspBodyEl.appendChild(el("div", "empty", "本会话没有已导出的本地图片"));
+        return;
+      }
+      var grid = el("div", "media-grid");
+      var renderedMedia = 0;
+      for (var i = gal.length - 1; i >= 0 && renderedMedia < state.inspectorLimit; i--, renderedMedia++) {
+        (function (item) {
+          var btn = el("button", "media-thumb");
+          btn.type = "button";
+          var img = el("img", "");
+          img.loading = "lazy";
+          img.src = item.src;
+          img.alt = item.caption;
+          btn.appendChild(img);
+          btn.addEventListener("click", function () { openLightbox(item.rawSrc, item.caption, gal, item.msgId); });
+          grid.appendChild(btn);
+        })(gal[i]);
+      }
+      inspBodyEl.appendChild(grid);
+      if (gal.length > state.inspectorLimit) {
+        var mPager = el("div", "pager-bar");
+        var mMore = el("button", "pager-btn", "加载更多图片（已显示 " + state.inspectorLimit + " / " + gal.length + "）");
+        mMore.type = "button";
+        mMore.addEventListener("click", function () { state.inspectorLimit += 150; renderInspector(); });
+        mPager.appendChild(mMore);
+        inspBodyEl.appendChild(mPager);
+      }
+      return;
+    }
+    if (state.inspectorTab === "files") {
+      var files = [];
+      for (var fi = list.length - 1; fi >= 0; fi--) {
+        var atts = list[fi].attachments;
+        if (!atts) continue;
+        for (var ak = 0; ak < atts.length; ak++) {
+          if (atts[ak].kind === "file" || atts[ak].kind === "video") {
+            files.push({ att: atts[ak], msg: list[fi] });
+          }
+        }
+      }
+      if (files.length === 0) {
+        inspBodyEl.appendChild(el("div", "empty", "本会话没有文件或视频记录"));
+        return;
+      }
+      var fragF = document.createDocumentFragment();
+      var fileEnd = Math.min(files.length, state.inspectorLimit);
+      for (var k = 0; k < fileEnd; k++) {
+        var f = files[k];
+        var item = f.att.path ? el("a", "insp-item") : el("div", "insp-item");
+        if (f.att.path) { item.href = encodeRelPath(f.att.path); item.download = f.att.name || ""; item.target = "_blank"; item.rel = "noopener noreferrer"; }
+        var main = el("div", "insp-item-main");
+        var b = fileExtBadge(f.att.name || "");
+        var tag = el("span", "file-badge", b.label);
+        tag.style.width = "26px"; tag.style.height = "26px"; tag.style.fontSize = "8.5px"; tag.style.borderRadius = "5px"; tag.style.background = b.bg;
+        main.appendChild(tag);
+        main.appendChild(el("span", "insp-item-text", f.att.name || "附件"));
+        item.appendChild(main);
+        item.appendChild(el("span", "insp-item-sub", f.att.size ? formatBytes(f.att.size) : f.msg.time.slice(5, 10)));
+        fragF.appendChild(item);
+      }
+      inspBodyEl.appendChild(fragF);
+      if (files.length > fileEnd) {
+        var fPager = el("div", "pager-bar");
+        var fMore = el("button", "pager-btn", "加载更多文件（已显示 " + fileEnd + " / " + files.length + "）");
+        fMore.type = "button";
+        fMore.addEventListener("click", function () { state.inspectorLimit += 150; renderInspector(); });
+        fPager.appendChild(fMore);
+        inspBodyEl.appendChild(fPager);
+      }
+      return;
+    }
+    // Active Speakers
+    var counts = new Map();
+    for (var mi = 0; mi < list.length; mi++) {
+      var sid = list[mi].sender_id;
+      if (!sid) continue;
+      var rec = counts.get(sid);
+      if (!rec) { rec = { sid: sid, name: list[mi].sender_name || sid, cnt: 0 }; counts.set(sid, rec); }
+      rec.cnt++;
+    }
+    var ranked = Array.from(counts.values()).sort(function (a, b) { return b.cnt - a.cnt; });
+    if (ranked.length === 0) {
+      inspBodyEl.appendChild(el("div", "empty", "暂无发言人统计"));
+      return;
+    }
+    var fragM = document.createDocumentFragment();
+    for (var ri = 0; ri < ranked.length; ri++) {
+      (function (r) {
+        var btn = el("button", "insp-item");
+        btn.type = "button";
+        var main = el("div", "insp-item-main");
+        main.appendChild(buildAvatar("av-24", r.name, r.sid, "dm"));
+        main.appendChild(el("span", "insp-item-text", r.name));
+        btn.appendChild(main);
+        btn.appendChild(el("span", "insp-item-sub", r.cnt.toLocaleString() + " 条"));
+        btn.addEventListener("click", function () {
+          state.senderFilter = r.sid;
+          senderSelectEl.value = r.sid;
+          state.filterOpen = true;
+          filterStripEl.classList.add("open");
+          state.visibleLimit = PAGE_SIZE;
+          renderMessages(true);
+        });
+        fragM.appendChild(btn);
+      })(ranked[ri]);
+    }
+    inspBodyEl.appendChild(fragM);
+  }
+
+  // Stats Overview Workspace
+  function renderStatsWorkspace() {
+    statsWorkspace.textContent = "";
+    var inner = el("div", "stats-inner");
+    var head = el("div", "");
+    var h2 = el("h2", "", "企微拾光 · 离线归档概览");
+    h2.style.margin = "0"; h2.style.fontSize = "18px";
+    var sub = el("div", "", "导出时间：" + (manifest.exportedAtText || "-") + " · 格式版本 v" + (manifest.formatVersion || 1) + " · 媒体模式：" + (manifest.mediaMode || "light"));
+    sub.style.fontSize = "12px"; sub.style.color = "var(--muted)"; sub.style.marginTop = "4px";
+    head.appendChild(h2); head.appendChild(sub);
+    inner.appendChild(head);
+
+    var cards = el("div", "stats-cards");
+    [
+      { label: "导出会话数", val: (manifest.convCount || convs.length).toLocaleString() },
+      { label: "消息总条数", val: (manifest.messageCount || 0).toLocaleString() },
+      { label: "归档媒体文件", val: (manifest.mediaCount || 0).toLocaleString() },
+      { label: "媒体总占用", val: manifest.mediaBytes ? formatBytes(manifest.mediaBytes) : "0 B" }
+    ].forEach(function (c) {
+      var card = el("div", "stat-card");
+      card.appendChild(el("div", "stat-label", c.label));
+      card.appendChild(el("div", "stat-val", c.val));
+      cards.appendChild(card);
+    });
+    inner.appendChild(cards);
+
+    var grid2 = el("div", "stat-grid-2");
+
+    // Top 12 Conversations
+    var pConv = el("div", "stat-panel");
+    pConv.appendChild(el("h3", "", "最活跃会话 Top 12"));
+    var topConvs = convs.slice().sort(function (a, b) { return (b.message_count || 0) - (a.message_count || 0); }).slice(0, 12);
+    var maxConvCnt = topConvs.length ? (topConvs[0].message_count || 1) : 1;
+    topConvs.forEach(function (c) {
+      var row = el("div", "rank-row");
+      row.appendChild(buildAvatar("av-24", c.title, c.conv_id, c.type, convSamples.get(c.conv_id)));
+      var bw = el("div", "rank-bar-wrap");
+      var top = el("div", "rank-top");
+      top.appendChild(el("span", "rank-name", c.title || c.conv_id));
+      top.appendChild(el("span", "rank-num", (c.message_count || 0).toLocaleString() + " 条"));
+      var tr = el("div", "rank-track");
+      var fill = el("div", "rank-fill");
+      fill.style.width = Math.max(4, Math.round((c.message_count || 0) * 100 / maxConvCnt)) + "%";
+      tr.appendChild(fill);
+      bw.appendChild(top); bw.appendChild(tr);
+      row.appendChild(bw);
+      row.addEventListener("click", function () { selectConversation(c.conv_id, ""); });
+      pConv.appendChild(row);
+    });
+    grid2.appendChild(pConv);
+
+    // Top 12 Senders
+    var pSend = el("div", "stat-panel");
+    pSend.appendChild(el("h3", "", "高频发言人 Top 12"));
+    var topSenders = Array.from(senderTotals.entries()).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 12);
+    var maxSCnt = topSenders.length ? topSenders[0][1] : 1;
+    topSenders.forEach(function (pair) {
+      var sid = pair[0], cnt = pair[1];
+      var sInfo = senders[sid];
+      var name = (sInfo && sInfo[0]) || sid;
+      var dept = (sInfo && sInfo[1]) ? (" · " + sInfo[1]) : "";
+      var row = el("div", "rank-row");
+      row.style.cursor = "default";
+      row.appendChild(buildAvatar("av-24", name, sid, "dm"));
+      var bw = el("div", "rank-bar-wrap");
+      var top = el("div", "rank-top");
+      top.appendChild(el("span", "rank-name", name + dept));
+      top.appendChild(el("span", "rank-num", cnt.toLocaleString() + " 条"));
+      var tr = el("div", "rank-track");
+      var fill = el("div", "rank-fill");
+      fill.style.width = Math.max(4, Math.round(cnt * 100 / maxSCnt)) + "%";
+      fill.style.background = "#149c68";
+      tr.appendChild(fill);
+      bw.appendChild(top); bw.appendChild(tr);
+      row.appendChild(bw);
+      pSend.appendChild(row);
+    });
+    grid2.appendChild(pSend);
+
+    inner.appendChild(grid2);
+    statsWorkspace.appendChild(inner);
+  }
+
+  // Event wiring
+  navMessages.addEventListener("click", function () {
+    setWorkspace("messages");
+    if (state.globalSearchMode) setGlobalSearchMode(false);
+  });
+  navGlobalSearch.addEventListener("click", function () {
+    setWorkspace("messages");
+    setGlobalSearchMode(true);
+    sidebarSearchEl.focus();
+  });
+  navStats.addEventListener("click", function () { setWorkspace("stats"); });
+  toggleGlobalBtn.addEventListener("click", function () {
+    setGlobalSearchMode(!state.globalSearchMode);
+    sidebarSearchEl.focus();
+  });
+
+  var sidebarTimer = null;
+  sidebarSearchEl.addEventListener("input", function (e) {
+    state.sidebarQuery = e.target.value;
+    state.convRenderLimit = CONV_BATCH;
+    if (sidebarTimer) clearTimeout(sidebarTimer);
+    sidebarTimer = setTimeout(renderSidebar, state.globalSearchMode ? 180 : 60);
+  });
+  sidebarClearEl.addEventListener("click", function () {
+    state.sidebarQuery = "";
+    sidebarSearchEl.value = "";
+    renderSidebar();
+    sidebarSearchEl.focus();
+  });
+
+  convTabsEl.addEventListener("click", function (e) {
+    var btn = e.target.closest("button[data-type]");
+    if (!btn) return;
+    state.convType = btn.getAttribute("data-type") || "all";
+    state.convRenderLimit = CONV_BATCH;
+    convTabsEl.querySelectorAll(".cat-tab").forEach(function (t) { t.classList.toggle("active", t === btn); });
+    renderSidebar();
+  });
+
+  toggleFilterBtn.addEventListener("click", function () {
+    state.filterOpen = !state.filterOpen;
+    filterStripEl.classList.toggle("open", state.filterOpen);
+    var hasFilter = Boolean(state.msgSearch.trim() || state.senderFilter || state.yearFilter || state.typeFilter);
+    toggleFilterBtn.classList.toggle("active", state.filterOpen || hasFilter);
+    if (state.filterOpen) msgSearchEl.focus();
+  });
+  toggleInspectorBtn.addEventListener("click", function () {
+    state.inspectorOpen = !state.inspectorOpen;
+    inspectorPane.classList.toggle("open", state.inspectorOpen);
+    toggleInspectorBtn.classList.toggle("active", state.inspectorOpen);
+    if (state.inspectorOpen) renderInspector();
+  });
+  document.getElementById("closeInspectorBtn").addEventListener("click", function () {
+    state.inspectorOpen = false;
+    inspectorPane.classList.remove("open");
+    toggleInspectorBtn.classList.remove("active");
+  });
+  document.getElementById("inspTabs").addEventListener("click", function (e) {
+    var btn = e.target.closest("button[data-tab]");
+    if (!btn) return;
+    state.inspectorTab = btn.getAttribute("data-tab") || "media";
+    document.querySelectorAll("#inspTabs .cat-tab").forEach(function (t) { t.classList.toggle("active", t === btn); });
+    renderInspector();
+  });
+
+  var msgSearchTimer = null;
+  msgSearchEl.addEventListener("input", function (e) {
+    state.msgSearch = e.target.value;
+    state.visibleLimit = PAGE_SIZE;
+    state.windowStart = -1;
+    state.windowEnd = -1;
+    if (msgSearchTimer) clearTimeout(msgSearchTimer);
+    msgSearchTimer = setTimeout(function () { renderMessages(true); }, 120);
+  });
+  senderSelectEl.addEventListener("change", function (e) {
+    state.senderFilter = e.target.value;
+    state.visibleLimit = PAGE_SIZE;
+    state.windowStart = -1;
+    state.windowEnd = -1;
+    renderMessages(true);
+  });
+  yearSelectEl.addEventListener("change", function (e) {
+    state.yearFilter = e.target.value;
+    state.visibleLimit = PAGE_SIZE;
+    state.windowStart = -1;
+    state.windowEnd = -1;
+    renderMessages(true);
+  });
+  typeSelectEl.addEventListener("change", function (e) {
+    state.typeFilter = e.target.value;
+    state.visibleLimit = PAGE_SIZE;
+    state.windowStart = -1;
+    state.windowEnd = -1;
+    renderMessages(true);
+  });
+  document.getElementById("clearFilters").addEventListener("click", function () {
+    state.msgSearch = "";
+    state.senderFilter = "";
+    state.yearFilter = "";
+    state.typeFilter = "";
+    state.visibleLimit = PAGE_SIZE;
+    state.windowStart = -1;
+    state.windowEnd = -1;
+    msgSearchEl.value = "";
+    senderSelectEl.value = "";
+    yearSelectEl.value = "";
+    typeSelectEl.value = "";
+    renderMessages(true);
+  });
+
+  renderSidebar();
+  rebuildConvFilterOptions();
+  renderMessages(true);
+})();
+</script>
+</body>
+</html>

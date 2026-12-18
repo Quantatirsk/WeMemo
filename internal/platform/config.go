@@ -8,35 +8,109 @@ import (
 	"strings"
 )
 
-// Supported AppConfig.DataSourceMode values.
+// Default WeMM-Embedding-Omni-3B + RelateDB KG settings.
 const (
-	DataSourceLive    = "live"
-	DataSourceOffline = "offline"
+	DefaultKGEndpoint          = ""
+	DefaultKGModel             = "wemm-embedding-omni"
+	DefaultKGDimensions        = 512
+	DefaultKGMCPPort           = 17475
+	DefaultKGMaxDocVisualPages = 8
+	DefaultKGAutoSyncMinutes   = 30
 )
+
+// KGConfig stores persistent Knowledge Graph & Multimodal Vector settings.
+type KGConfig struct {
+	Enabled           bool   `json:"enabled"`
+	Endpoint          string `json:"endpoint"`
+	Model             string `json:"model"`
+	Dimensions        int    `json:"dimensions"`
+	APIKey            string `json:"apiKey,omitempty"`
+	EnableMCP         bool   `json:"enableMcp"`
+	MCPPort           int    `json:"mcpPort"`
+	MCPToken          string `json:"mcpToken,omitempty"`
+	AutoSyncMinutes   int    `json:"autoSyncMinutes"` // -1 = disabled, 0 = legacy default (30), 5..1440 = interval in minutes
+	IndexImages       bool   `json:"indexImages"`
+	IndexAudio        bool   `json:"indexAudio"`
+	IndexVideo        bool   `json:"indexVideo"`
+	IndexDocs         bool   `json:"indexDocs"`
+	MaxDocVisualPages int    `json:"maxDocVisualPages"`
+}
+
+// DefaultKGConfig returns the default Knowledge Graph configuration backed by WeMM-Embedding-Omni-3B.
+func DefaultKGConfig() KGConfig {
+	return KGConfig{
+		Enabled:           false,
+		Endpoint:          DefaultKGEndpoint,
+		Model:             DefaultKGModel,
+		Dimensions:        DefaultKGDimensions,
+		EnableMCP:         false,
+		MCPPort:           DefaultKGMCPPort,
+		AutoSyncMinutes:   DefaultKGAutoSyncMinutes,
+		IndexImages:       true,
+		IndexAudio:        true,
+		IndexVideo:        true,
+		IndexDocs:         true,
+		MaxDocVisualPages: DefaultKGMaxDocVisualPages,
+	}
+}
+
+// NormalizeKGConfig fills missing defaults and bounds numeric values cleanly.
+// Endpoint is intentionally preserved as "" when unset so private data is never sent to an external server by default.
+func NormalizeKGConfig(cfg KGConfig) KGConfig {
+	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	if cfg.Model == "" {
+		cfg.Model = DefaultKGModel
+	}
+	if cfg.Dimensions <= 0 || cfg.Dimensions > 2048 {
+		cfg.Dimensions = DefaultKGDimensions
+	}
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	cfg.MCPToken = strings.TrimSpace(cfg.MCPToken)
+	if cfg.MCPPort < 1024 || cfg.MCPPort > 65535 {
+		cfg.MCPPort = DefaultKGMCPPort
+	}
+	switch {
+	case cfg.AutoSyncMinutes < 0:
+		cfg.AutoSyncMinutes = -1
+	case cfg.AutoSyncMinutes == 0:
+		cfg.AutoSyncMinutes = DefaultKGAutoSyncMinutes
+	case cfg.AutoSyncMinutes < 5:
+		cfg.AutoSyncMinutes = 5
+	case cfg.AutoSyncMinutes > 1440:
+		cfg.AutoSyncMinutes = 1440
+	}
+	if cfg.MaxDocVisualPages <= 0 || cfg.MaxDocVisualPages > 32 {
+		cfg.MaxDocVisualPages = DefaultKGMaxDocVisualPages
+	}
+	return cfg
+}
 
 // AppConfig stores cross-platform persistent application settings.
 type AppConfig struct {
-	DataSourceMode   string `json:"dataSourceMode"`             // "live" | "offline"
-	OfflineBundleDir string `json:"offlineBundleDir,omitempty"` // active or last chosen offline bundle dir
-	LastExportDir    string `json:"lastExportDir,omitempty"`    // last export destination
+	LastExportDir string    `json:"lastExportDir,omitempty"` // last export destination
+	KG            *KGConfig `json:"kg,omitempty"`            // knowledge graph & multimodal embedding config
 }
 
-// DefaultAppConfig returns the default AppConfig ("live" mode).
-func DefaultAppConfig() AppConfig {
-	return AppConfig{
-		DataSourceMode: DataSourceLive,
+// EffectiveKG returns the normalized KG configuration, falling back to DefaultKGConfig when unset.
+func (c AppConfig) EffectiveKG() KGConfig {
+	if c.KG == nil {
+		return DefaultKGConfig()
 	}
+	return NormalizeKGConfig(*c.KG)
+}
+
+// DefaultAppConfig returns the default AppConfig.
+func DefaultAppConfig() AppConfig {
+	return AppConfig{}
 }
 
 func normalizeAppConfig(cfg AppConfig) AppConfig {
-	switch strings.ToLower(strings.TrimSpace(cfg.DataSourceMode)) {
-	case DataSourceOffline:
-		cfg.DataSourceMode = DataSourceOffline
-	default:
-		cfg.DataSourceMode = DataSourceLive
-	}
-	cfg.OfflineBundleDir = strings.TrimSpace(cfg.OfflineBundleDir)
 	cfg.LastExportDir = strings.TrimSpace(cfg.LastExportDir)
+	if cfg.KG != nil {
+		norm := NormalizeKGConfig(*cfg.KG)
+		cfg.KG = &norm
+	}
 	return cfg
 }
 

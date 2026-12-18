@@ -61,16 +61,14 @@ type MediaServer struct {
 	tokenToPath map[string]string
 	pathToToken map[string]string
 
-	avatarCacheDir   string
-	offlineMode      bool
-	offlineAvatarDir string
-	remoteMu         sync.RWMutex
-	remoteURLs       map[string]string
-	remoteFail       map[string]time.Time
-	inflightMu       sync.Mutex
-	inflight         map[string]*avatarFlight
-	fetchSem         chan struct{}
-	httpClient       *http.Client
+	avatarCacheDir string
+	remoteMu       sync.RWMutex
+	remoteURLs     map[string]string
+	remoteFail     map[string]time.Time
+	inflightMu     sync.Mutex
+	inflight       map[string]*avatarFlight
+	fetchSem       chan struct{}
+	httpClient     *http.Client
 
 	videoMu       sync.RWMutex
 	videoCacheDir string
@@ -307,76 +305,6 @@ func (s *MediaServer) SetAvatarCacheDir(dir string) {
 	s.remoteMu.Unlock()
 }
 
-// SetOfflineMode toggles air-gapped offline avatar delivery. When enabled, /remote-avatar
-// resolves strictly from the active offline bundle (Resolver.ResolveOfflineAvatar or offlineAvatarDir)
-// with zero upstream HTTP requests.
-func (s *MediaServer) SetOfflineMode(enabled bool, offlineAvatarDir string) {
-	nextDir := ""
-	if enabled {
-		nextDir = cleanAbs(offlineAvatarDir)
-	}
-	s.remoteMu.Lock()
-	changed := s.offlineMode != enabled || (enabled && s.offlineAvatarDir != nextDir)
-	s.offlineMode = enabled
-	s.offlineAvatarDir = nextDir
-	s.remoteMu.Unlock()
-
-	if changed {
-		s.mu.Lock()
-		clear(s.tokenToPath)
-		clear(s.pathToToken)
-		s.mu.Unlock()
-	}
-}
-
-func (s *MediaServer) resolveOfflineAvatarPath(key string) string {
-	if !isSafeAvatarKey(key) {
-		return ""
-	}
-	if s.resolver != nil {
-		if p := s.resolver.ResolveOfflineAvatar(key); p != "" {
-			return p
-		}
-	}
-	s.remoteMu.RLock()
-	dir := s.offlineAvatarDir
-	s.remoteMu.RUnlock()
-	if dir != "" {
-		realDir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			return ""
-		}
-		realDir = filepath.Clean(realDir)
-		for _, ext := range []string{".img", ".png"} {
-			p := filepath.Join(dir, key+ext)
-			realPath, err := filepath.EvalSymlinks(p)
-			if err != nil {
-				continue
-			}
-			realPath = filepath.Clean(realPath)
-			if !isWithinDir(realDir, realPath) {
-				continue
-			}
-			if st, err := os.Stat(realPath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-				return realPath
-			}
-		}
-	}
-	return ""
-}
-
-// OfflineAvatarURL returns the local /remote-avatar URL for key if the avatar exists in
-// the active offline bundle, or "" when absent so callers avoid broken image requests.
-func (s *MediaServer) OfflineAvatarURL(key string) string {
-	if !isSafeAvatarKey(key) {
-		return ""
-	}
-	if s.resolveOfflineAvatarPath(key) == "" {
-		return ""
-	}
-	return s.baseURL + s.routePrefix + "/remote-avatar?k=" + url.QueryEscape(key)
-}
-
 // SetHTTPClient overrides the HTTP client used by the remote avatar proxy (primarily for testing).
 func (s *MediaServer) SetHTTPClient(c *http.Client) {
 	if c == nil {
@@ -482,17 +410,9 @@ func isSafeAvatarKey(k string) bool {
 
 // RegisterRemoteAvatar validates key and rawURL, normalizes the URL via NormalizeAvatarURL,
 // registers it for local proxying + persistent disk caching, and returns the loopback URL.
-// When offline mode is enabled, no remote URL is registered and the local URL is returned only
-// if the avatar exists inside the offline bundle.
 func (s *MediaServer) RegisterRemoteAvatar(key, rawURL string) string {
 	if !isSafeAvatarKey(key) {
 		return ""
-	}
-	s.remoteMu.RLock()
-	offline := s.offlineMode
-	s.remoteMu.RUnlock()
-	if offline {
-		return s.OfflineAvatarURL(key)
 	}
 	norm := parseRemoteAvatarURL(rawURL)
 	if norm == "" {
@@ -654,21 +574,11 @@ func (s *MediaServer) handleRemoteAvatar(w http.ResponseWriter, r *http.Request)
 	}
 
 	s.remoteMu.RLock()
-	offline := s.offlineMode
 	cacheDir := s.avatarCacheDir
 	normURL, hasURL := s.remoteURLs[k]
 	failAt, hasFail := s.remoteFail[k]
 	client := s.httpClient
 	s.remoteMu.RUnlock()
-
-	if offline {
-		if p := s.resolveOfflineAvatarPath(k); p != "" {
-			serveSniffedFile(w, r, p, "public, max-age=86400")
-			return
-		}
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
 
 	// Step 1: Instant disk cache hit (works offline after first fetch).
 	if cacheDir != "" {
@@ -750,18 +660,15 @@ func (s *MediaServer) FetchRemoteAvatar(ctx context.Context, key, rawURL string)
 	}
 
 	s.remoteMu.Lock()
-	offline := s.offlineMode
 	cacheDir := s.avatarCacheDir
 	failAt, hasFail := s.remoteFail[key]
 	client := s.httpClient
-	if !offline {
-		s.remoteURLs[key] = normURL
+	if _, exists := s.remoteURLs[key]; !exists && len(s.remoteURLs) >= maxRemoteURLs {
+		clear(s.remoteURLs)
 	}
+	s.remoteURLs[key] = normURL
 	s.remoteMu.Unlock()
 
-	if offline {
-		return nil, "", false
-	}
 	if cacheDir != "" {
 		cachePath := filepath.Join(cacheDir, key+".img")
 		if st, err := os.Stat(cachePath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
@@ -828,19 +735,8 @@ func (s *MediaServer) runAvatarFlight(reqCtx context.Context, k, normURL, cacheD
 	select {
 	case s.fetchSem <- struct{}{}:
 		defer func() { <-s.fetchSem }()
-	case <-reqCtx.Done():
-		fl.err = reqCtx.Err()
-		return
 	case <-s.ctx.Done():
 		fl.err = s.ctx.Err()
-		return
-	}
-
-	s.remoteMu.RLock()
-	offlineNow := s.offlineMode
-	s.remoteMu.RUnlock()
-	if offlineNow {
-		fl.err = errors.New("offline mode enabled")
 		return
 	}
 
@@ -1011,9 +907,15 @@ func serveSniffedFile(w http.ResponseWriter, r *http.Request, absPath string, ca
 	case baseMime == "text/html",
 		baseMime == "application/xhtml+xml",
 		baseMime == "image/svg+xml",
+		baseMime == "text/xml",
+		baseMime == "application/xml",
 		ext == ".html",
 		ext == ".htm",
-		ext == ".svg":
+		ext == ".xhtml",
+		ext == ".xht",
+		ext == ".xml",
+		ext == ".svg",
+		ext == ".svgz":
 		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.Header().Set("Content-Disposition", "attachment")
 	}

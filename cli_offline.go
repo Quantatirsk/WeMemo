@@ -5,11 +5,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"wememo/internal/crypto"
-	"wememo/internal/offline"
+	"wememo/internal/openexport"
 	"wememo/internal/platform"
 	"wememo/internal/session"
 )
@@ -82,11 +83,11 @@ func runCLIKeyExtract(sourceRoot, keysOut string) int {
 	return 0
 }
 
-func runCLIExportOffline(ctx context.Context, req session.ExportRequest) int {
+func runCLIExportHTML(ctx context.Context, req session.HeadlessExportRequest) int {
 	start := time.Now()
 	lastPct := -1
 	lastStage := ""
-	manifest, targetDir, err := session.RunHeadlessExport(ctx, req, func(p offline.ExportProgress) {
+	manifest, targetDir, err := session.RunHeadlessHTMLExport(ctx, req, func(p openexport.OpenExportProgress) {
 		if p.Stage != lastStage || p.Percent != lastPct {
 			lastStage = p.Stage
 			lastPct = p.Percent
@@ -98,25 +99,30 @@ func runCLIExportOffline(ctx context.Context, req session.ExportRequest) int {
 		return 1
 	}
 
-	fmt.Printf("\n✅ 离线副本导出并自检完成（耗时 %s）：\n", time.Since(start).Round(time.Millisecond))
+	viewerPath := filepath.Join(targetDir, "viewer.html")
+	fmt.Printf("\n✅ 离线 HTML 查看器导出完成（耗时 %s）：\n", time.Since(start).Round(time.Millisecond))
 	fmt.Printf("   输出目录：%s\n", targetDir)
-	fmt.Printf("   数据摘要：%d 个会话 | %d 条消息 | %d 个用户 | %d 个明文数据库\n",
-		manifest.Conversations, manifest.Messages, manifest.Users, len(manifest.DBFiles))
-	fmt.Printf("   媒体资源：%d 个附件（%s）| %d 个头像 | 跳过超大文件 %d 个\n",
-		manifest.MediaCount, formatBytesHuman(manifest.MediaBytes), manifest.AvatarCount, manifest.SkippedLargeFiles)
-	fmt.Printf("   下一步：将整个目录拷贝到 Windows/macOS 电脑，在「%s (%s)」中选择打开该离线副本即可直接浏览。\n",
-		platform.AppName, platform.AppNameEn)
+	fmt.Printf("   离线网页：%s\n", viewerPath)
+	fmt.Printf("   数据摘要：%d 个会话 | %d 条消息 | %d 个媒体附件（%s）\n",
+		manifest.ConvCount, manifest.MessageCount, manifest.MediaCount, formatBytesHuman(manifest.MediaBytes))
+	if hasGraphicalSession() && os.Geteuid() != 0 {
+		if openErr := platform.OpenPath(viewerPath); openErr == nil {
+			fmt.Println("   已在默认浏览器中打开 viewer.html。")
+			return 0
+		}
+	}
+	fmt.Printf("   打开方式：直接在浏览器双击上述 viewer.html，或执行 xdg-open %q\n", viewerPath)
 	return 0
 }
 
-func runInteractiveCLIFallback(ctx context.Context, reason string, req session.ExportRequest) int {
+func runInteractiveCLIFallback(ctx context.Context, reason string, req session.HeadlessExportRequest) int {
 	fmt.Printf("============================================================\n")
-	fmt.Printf("  %s (%s) %s · 离线副本采集模式 (%s)\n",
+	fmt.Printf("  %s (%s) %s · 离线 HTML 查看器导出模式 (%s)\n",
 		platform.AppName, platform.AppNameEn, platform.AppVersion, platform.PlatformLabel())
 	fmt.Printf("============================================================\n")
 	if strings.TrimSpace(reason) != "" {
 		fmt.Printf("说明：%s\n", reason)
-		fmt.Printf("已自动切换至离线数据副本采集模式，可将本机数据脱密打包后拷贝至 Windows/macOS 打开。\n\n")
+		fmt.Printf("已自动切换至离线 HTML 查看器导出模式，导出后可直接在本机浏览器中离线浏览全部聊天记录。\n\n")
 	}
 
 	env := session.InspectEnvironment(req.SourceRoot)
@@ -140,8 +146,8 @@ func runInteractiveCLIFallback(ctx context.Context, reason string, req session.E
 			exePath = "./wememo"
 		}
 		fmt.Printf("\n⚠️ 当前为非 root 权限且无法读取行云进程内存。\n")
-		fmt.Printf("   请复制以下命令使用 sudo 运行，即可自动提取密钥并导出完整离线副本：\n")
-		fmt.Printf("   sudo %q --export-offline %q --skip-network-avatars\n\n", exePath, platform.DefaultOfflineBundleDir())
+		fmt.Printf("   请复制以下命令使用 sudo 运行，即可自动提取密钥并生成本机可浏览的离线 HTML 查看器：\n")
+		fmt.Printf("   sudo %q --export-html %q\n\n", exePath, session.DefaultHeadlessExportDir())
 		return 1
 	}
 
@@ -159,9 +165,9 @@ func runInteractiveCLIFallback(ctx context.Context, reason string, req session.E
 
 	defaultTarget := strings.TrimSpace(req.TargetDir)
 	if defaultTarget == "" {
-		defaultTarget = platform.DefaultOfflineBundleDir()
+		defaultTarget = session.DefaultHeadlessExportDir()
 	}
-	fmt.Printf("离线副本输出目录 [默认 %s]：", defaultTarget)
+	fmt.Printf("导出目录 [默认 %s]：", defaultTarget)
 	if line, err := reader.ReadString('\n'); err == nil {
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
 			defaultTarget = trimmed
@@ -169,20 +175,29 @@ func runInteractiveCLIFallback(ctx context.Context, reason string, req session.E
 	}
 	req.TargetDir = defaultTarget
 
-	fmt.Printf("是否包含超过 20 MiB 的大附件？[Y/n]：")
+	fmt.Printf("媒体附件模式（1=轻量图片语音及<20MiB文件 [默认], 2=全部完整媒体, 3=仅文本）：")
 	if line, err := reader.ReadString('\n'); err == nil {
-		ans := strings.ToLower(strings.TrimSpace(line))
-		req.IncludeLargeFiles = ans != "n" && ans != "no"
+		switch strings.TrimSpace(line) {
+		case "2", "full":
+			req.MediaMode = openexport.MediaModeFull
+		case "3", "none":
+			req.MediaMode = openexport.MediaModeNone
+		default:
+			req.MediaMode = openexport.MediaModeLight
+		}
 	}
 
-	fmt.Printf("是否为内网/断网环境（跳过联网下载头像）？[y/N]：")
+	fmt.Printf("是否同时导出 CSV / 扁平 SQLite？[y/N]：")
 	if line, err := reader.ReadString('\n'); err == nil {
 		ans := strings.ToLower(strings.TrimSpace(line))
-		req.SkipNetworkAvatars = ans == "y" || ans == "yes"
+		if ans == "y" || ans == "yes" {
+			req.IncludeCSV = true
+			req.IncludeSQLite = true
+		}
 	}
 
 	fmt.Println()
-	return runCLIExportOffline(ctx, req)
+	return runCLIExportHTML(ctx, req)
 }
 
 func isInteractiveTTY() bool {

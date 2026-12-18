@@ -1,0 +1,257 @@
+package kg
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// relateClient speaks RelateDB v1.7.1's loopback HTTP Query API v2.
+type relateClient struct {
+	baseURL string
+	user    string
+	pass    string
+	http    *http.Client
+}
+
+// newRelateClient creates a loopback RelateDB HTTP Query API v2 client.
+// DisableKeepAlives is intentionally true because relate-http emits `Connection: close` on every response.
+func newRelateClient(baseURL, user, pass string) *relateClient {
+	return &relateClient{
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		user:    user,
+		pass:    pass,
+		http: &http.Client{
+			Timeout: 60 * time.Second,
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+			},
+		},
+	}
+}
+
+type queryRequest struct {
+	Statement  string         `json:"statement"`
+	Parameters map[string]any `json:"parameters,omitempty"`
+}
+
+type queryResponse struct {
+	Data struct {
+		Fields []string `json:"fields"`
+		Values [][]any  `json:"values"`
+	} `json:"data"`
+	Errors []struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+// queryResult holds named rows decoded from a RelateDB Query API v2 response.
+type queryResult struct {
+	Fields []string
+	Rows   []map[string]any
+}
+
+// Query executes a parameterized Cypher statement against the `neo4j` database.
+func (c *relateClient) Query(ctx context.Context, statement string, params map[string]any) (*queryResult, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, errors.New("RelateDB 客户端未连接")
+	}
+	payload := queryRequest{
+		Statement:  statement,
+		Parameters: params,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/db/neo4j/query/v2", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.user != "" || c.pass != "" {
+		req.SetBasicAuth(c.user, c.pass)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+
+	var qr queryResponse
+	if err := json.Unmarshal(raw, &qr); err != nil {
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("RelateDB HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		return nil, fmt.Errorf("解析 RelateDB 响应失败: %w", err)
+	}
+	if len(qr.Errors) > 0 {
+		e := qr.Errors[0]
+		return nil, fmt.Errorf("RelateDB [%s]: %s", e.Code, e.Message)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("RelateDB HTTP %d", resp.StatusCode)
+	}
+
+	rows := make([]map[string]any, 0, len(qr.Data.Values))
+	for _, vals := range qr.Data.Values {
+		row := make(map[string]any, len(qr.Data.Fields))
+		for i, field := range qr.Data.Fields {
+			if i < len(vals) {
+				row[field] = vals[i]
+			}
+		}
+		rows = append(rows, row)
+	}
+	return &queryResult{
+		Fields: qr.Data.Fields,
+		Rows:   rows,
+	}, nil
+}
+
+// Checkpoint flushes WAL entries into the Parquet snapshot cleanly.
+func (c *relateClient) Checkpoint(ctx context.Context) error {
+	_, err := c.Query(ctx, "CALL db.checkpoint()", nil)
+	return err
+}
+
+// errDimensionMismatch signals that the existing RelateDB vector indexes were created with a different dimension.
+var errDimensionMismatch = errors.New("vector dimension mismatch")
+
+// EnsureSchema installs idempotent constraints, range indexes, fulltext indexes,
+// and FLOAT16 cosine vector indexes (with pre-filter WITH properties) for WeMemo.
+func (c *relateClient) EnsureSchema(ctx context.Context, dim int) error {
+	if dim <= 0 {
+		dim = 512
+	}
+	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'schema'}) RETURN m.dimensions AS dim", nil); err == nil && len(qr.Rows) > 0 {
+		if prevDim := asInt(qr.Rows[0]["dim"]); prevDim > 0 && prevDim != dim {
+			return fmt.Errorf("%w: 图谱已使用 %d 维向量索引，当前配置为 %d 维；请改回 %d 维或执行「全量重建」", errDimensionMismatch, prevDim, dim, prevDim)
+		}
+	}
+	ddls := []string{
+		"CREATE CONSTRAINT person_uid_uniq IF NOT EXISTS FOR (p:Person) REQUIRE p.uid IS UNIQUE",
+		"CREATE CONSTRAINT conv_id_uniq IF NOT EXISTS FOR (c:Conversation) REQUIRE c.conv_id IS UNIQUE",
+		"CREATE CONSTRAINT ep_id_uniq IF NOT EXISTS FOR (e:Episode) REQUIRE e.ep_id IS UNIQUE",
+		"CREATE CONSTRAINT asset_id_uniq IF NOT EXISTS FOR (a:Asset) REQUIRE a.asset_id IS UNIQUE",
+		"CREATE CONSTRAINT doc_unit_id_uniq IF NOT EXISTS FOR (u:DocUnit) REQUIRE u.unit_id IS UNIQUE",
+		"CREATE CONSTRAINT sync_meta_uniq IF NOT EXISTS FOR (m:SyncMeta) REQUIRE m.key IS UNIQUE",
+		"CREATE RANGE INDEX person_name_idx IF NOT EXISTS FOR (p:Person) ON (p.name)",
+		"CREATE RANGE INDEX conv_title_idx IF NOT EXISTS FOR (c:Conversation) ON (c.title)",
+		"CREATE RANGE INDEX ep_conv_idx IF NOT EXISTS FOR (e:Episode) ON (e.conv_id)",
+		"CREATE RANGE INDEX ep_ym_idx IF NOT EXISTS FOR (e:Episode) ON (e.ym)",
+		"CREATE RANGE INDEX ep_mod_idx IF NOT EXISTS FOR (e:Episode) ON (e.modality)",
+		"CREATE RANGE INDEX asset_md5_idx IF NOT EXISTS FOR (a:Asset) ON (a.md5)",
+		"CREATE RANGE INDEX asset_mod_idx IF NOT EXISTS FOR (a:Asset) ON (a.modality)",
+		"CREATE RANGE INDEX asset_stem_idx IF NOT EXISTS FOR (a:Asset) ON (a.stem)",
+		"CREATE RANGE INDEX doc_unit_asset_idx IF NOT EXISTS FOR (u:DocUnit) ON (u.asset_id)",
+		"CREATE FULLTEXT INDEX ep_ft_idx IF NOT EXISTS FOR (e:Episode) ON EACH [e.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
+		"CREATE FULLTEXT INDEX asset_ft_idx IF NOT EXISTS FOR (a:Asset) ON EACH [a.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
+		"CREATE FULLTEXT INDEX doc_ft_idx IF NOT EXISTS FOR (u:DocUnit) ON EACH [u.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
+		fmt.Sprintf("CREATE VECTOR INDEX ep_vec_idx IF NOT EXISTS FOR (e:Episode) ON (e.embedding) WITH [e.conv_id, e.modality, e.ym] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
+		fmt.Sprintf("CREATE VECTOR INDEX asset_vec_idx IF NOT EXISTS FOR (a:Asset) ON (a.embedding) WITH [a.conv_id, a.modality, a.ym] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
+		fmt.Sprintf("CREATE VECTOR INDEX doc_vec_idx IF NOT EXISTS FOR (u:DocUnit) ON (u.embedding) WITH [u.conv_id, u.unit_kind, u.ym] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
+	}
+	for _, ddl := range ddls {
+		if _, err := c.Query(ctx, ddl, nil); err != nil {
+			return fmt.Errorf("KG schema DDL 失败 (%s): %w", ddl, err)
+		}
+	}
+	_, _ = c.Query(ctx, "MERGE (m:SyncMeta {key: 'schema'}) SET m.dimensions = $dim", map[string]any{"dim": dim})
+	return nil
+}
+
+// Helper conversions for JSON-decoded Cypher values.
+func asString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		if x == float64(int64(x)) {
+			return strconv.FormatInt(int64(x), 10)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func asInt64(v any) int64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case float64:
+		return int64(x)
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case string:
+		n, _ := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		return n
+	default:
+		return 0
+	}
+}
+
+func asInt(v any) int {
+	return int(asInt64(v))
+}
+
+func asFloat64(v any) float64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case float64:
+		return x
+	case int64:
+		return float64(x)
+	case int:
+		return float64(x)
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f
+	default:
+		return 0
+	}
+}
+
+func asStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s := strings.TrimSpace(asString(item)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}

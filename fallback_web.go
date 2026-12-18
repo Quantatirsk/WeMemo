@@ -12,13 +12,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"wememo/internal/crypto"
-	"wememo/internal/offline"
+	"wememo/internal/openexport"
 	"wememo/internal/platform"
 	"wememo/internal/session"
 )
@@ -51,17 +52,17 @@ type fallbackWebServer struct {
 	initialTarget string
 	shutdownCh    chan struct{}
 	shutdownOnce  sync.Once
-	exporter      *session.ExportRunner
+	exporter      *session.OpenExportRunner
 }
 
-func newFallbackWebServer(reason string, req session.ExportRequest) (*fallbackWebServer, error) {
+func newFallbackWebServer(reason string, req session.HeadlessExportRequest) (*fallbackWebServer, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
 	target := strings.TrimSpace(req.TargetDir)
 	if target == "" {
-		target = platform.DefaultOfflineBundleDir()
+		target = session.DefaultHeadlessExportDir()
 	}
 	return &fallbackWebServer{
 		token:         hex.EncodeToString(raw[:]),
@@ -69,7 +70,7 @@ func newFallbackWebServer(reason string, req session.ExportRequest) (*fallbackWe
 		initialSource: req.SourceRoot,
 		initialTarget: target,
 		shutdownCh:    make(chan struct{}),
-		exporter:      session.NewExportRunner(),
+		exporter:      session.NewOpenExportRunner(),
 	}, nil
 }
 
@@ -79,12 +80,21 @@ func (s *fallbackWebServer) requestShutdown() {
 	})
 }
 
-func (s *fallbackWebServer) validToken(r *http.Request) bool {
-	got := strings.TrimSpace(r.Header.Get("X-WeMemo-Token"))
-	if got == "" {
-		got = strings.TrimSpace(r.URL.Query().Get("token"))
-	}
+const fallbackTokenCookie = "wememo_fallback_token"
+
+func (s *fallbackWebServer) tokenMatches(got string) bool {
+	got = strings.TrimSpace(got)
 	return len(got) == len(s.token) && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
+}
+
+func (s *fallbackWebServer) validToken(r *http.Request) bool {
+	if s.tokenMatches(r.Header.Get("X-WeMemo-Token")) {
+		return true
+	}
+	if c, err := r.Cookie(fallbackTokenCookie); err == nil && s.tokenMatches(c.Value) {
+		return true
+	}
+	return s.tokenMatches(r.URL.Query().Get("token"))
 }
 
 func (s *fallbackWebServer) buildStatus(sourceRoot string) fallbackStatusResp {
@@ -101,7 +111,7 @@ func (s *fallbackWebServer) buildStatus(sourceRoot string) fallbackStatusResp {
 		Platform:       platform.PlatformLabel(),
 		FallbackReason: s.reason,
 		ExePath:        exePath,
-		SudoExportCmd:  fmt.Sprintf("sudo %q --export-offline %q --skip-network-avatars", exePath, s.initialTarget),
+		SudoExportCmd:  fmt.Sprintf("sudo %q --export-html %q", exePath, s.initialTarget),
 		SudoWebCmd:     fmt.Sprintf("sudo %q --fallback-web", exePath),
 		DefaultTarget:  s.initialTarget,
 		TotalDBs:       len(env.AllDBs),
@@ -129,6 +139,23 @@ func (s *fallbackWebServer) handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
+			return
+		}
+		// Exchange one-time query token for an HttpOnly SameSite=Strict cookie and strip it from the URL.
+		if qTok := strings.TrimSpace(r.URL.Query().Get("token")); qTok != "" {
+			if !s.tokenMatches(qTok) {
+				http.Error(w, "invalid session token", http.StatusForbidden)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     fallbackTokenCookie,
+				Value:    s.token,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
 		if !s.validToken(r) {
@@ -201,12 +228,13 @@ func (s *fallbackWebServer) handler() http.Handler {
 			return
 		}
 		var req struct {
-			Source             string `json:"source"`
-			TargetDir          string `json:"targetDir"`
-			PID                int    `json:"pid"`
-			IncludeLargeFiles  bool   `json:"includeLargeFiles"`
-			SkipNetworkAvatars bool   `json:"skipNetworkAvatars"`
-			NoKeyExtract       bool   `json:"noKeyExtract"`
+			Source        string `json:"source"`
+			TargetDir     string `json:"targetDir"`
+			PID           int    `json:"pid"`
+			MediaMode     string `json:"mediaMode"`
+			IncludeCSV    bool   `json:"includeCsv"`
+			IncludeSQLite bool   `json:"includeSqlite"`
+			NoKeyExtract  bool   `json:"noKeyExtract"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -215,25 +243,29 @@ func (s *fallbackWebServer) handler() http.Handler {
 		if req.PID > 0 {
 			crypto.SetTargetPID(req.PID)
 		}
+		targetDir := strings.TrimSpace(req.TargetDir)
+		if targetDir == "" {
+			targetDir = s.initialTarget
+		}
 
 		err := s.exporter.Start(
-			offline.ExportProgress{
+			openexport.OpenExportProgress{
+				Running:    true,
 				Stage:      "prepare",
 				StageLabel: "准备导出",
 				Percent:    1,
-				Detail:     "正在初始化采集流程…",
-				BundleDir:  req.TargetDir,
+				Detail:     "正在初始化离线 HTML 查看器导出流程…",
+				OutputDir:  targetDir,
 			},
-			0,
 			nil,
-			nil,
-			func(exportCtx context.Context, report func(offline.ExportProgress)) (*offline.Manifest, string, error) {
-				return session.RunHeadlessExport(exportCtx, session.ExportRequest{
-					SourceRoot:         req.Source,
-					TargetDir:          req.TargetDir,
-					IncludeLargeFiles:  req.IncludeLargeFiles,
-					SkipNetworkAvatars: req.SkipNetworkAvatars,
-					NoKeyExtract:       req.NoKeyExtract,
+			func(exportCtx context.Context, report func(openexport.OpenExportProgress)) (*openexport.OpenExportManifest, string, error) {
+				return session.RunHeadlessHTMLExport(exportCtx, session.HeadlessExportRequest{
+					SourceRoot:    req.Source,
+					TargetDir:     targetDir,
+					MediaMode:     req.MediaMode,
+					IncludeCSV:    req.IncludeCSV,
+					IncludeSQLite: req.IncludeSQLite,
+					NoKeyExtract:  req.NoKeyExtract,
 				}, report)
 			},
 		)
@@ -262,14 +294,33 @@ func (s *fallbackWebServer) handler() http.Handler {
 			Dir string `json:"dir"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		target := strings.TrimSpace(req.Dir)
-		if target == "" {
-			target = s.exporter.State().TargetDir
+		validTarget, verr := s.validateOpenDirTarget(s.resolveRequestedDir(req.Dir))
+		if verr != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": verr.Error()})
+			return
 		}
-		if target == "" {
-			target = s.initialTarget
+		if err := platform.OpenPath(validTarget); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
 		}
-		if err := platform.OpenPath(target); err != nil {
+		writeJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/open-viewer", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !s.validToken(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		viewerPath, verr := s.validateViewerTarget(s.resolveRequestedDir(req.Dir))
+		if verr != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": verr.Error()})
+			return
+		}
+		if err := platform.OpenPath(viewerPath); err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -291,13 +342,102 @@ func (s *fallbackWebServer) handler() http.Handler {
 	return mux
 }
 
+func (s *fallbackWebServer) resolveRequestedDir(dir string) string {
+	target := strings.TrimSpace(dir)
+	if target == "" {
+		target = s.exporter.LastDir()
+	}
+	if target == "" {
+		target = s.initialTarget
+	}
+	return target
+}
+
+func (s *fallbackWebServer) validateOpenDirTarget(target string) (string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", fmt.Errorf("未指定导出目录")
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("无效目录路径")
+	}
+	absTarget = filepath.Clean(absTarget)
+	if hasAppSegment(absTarget) {
+		return "", fmt.Errorf("拒绝打开应用程序包路径")
+	}
+	st, err := os.Stat(absTarget)
+	if err != nil || !st.IsDir() {
+		return "", fmt.Errorf("目标目录不存在")
+	}
+	realTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return "", fmt.Errorf("无法解析目标目录")
+	}
+	realTarget = filepath.Clean(realTarget)
+	if hasAppSegment(realTarget) {
+		return "", fmt.Errorf("拒绝打开应用程序包路径")
+	}
+	if last := strings.TrimSpace(s.exporter.LastDir()); last != "" {
+		if kabs, kerr := filepath.Abs(last); kerr == nil {
+			kreal := filepath.Clean(kabs)
+			if r, rerr := filepath.EvalSymlinks(kreal); rerr == nil {
+				kreal = filepath.Clean(r)
+			}
+			if kreal == realTarget {
+				return realTarget, nil
+			}
+		}
+	}
+	if isValidOpenExportDir(realTarget) {
+		return realTarget, nil
+	}
+	return "", fmt.Errorf("仅允许打开已验证的企微拾光离线导出目录")
+}
+
+func (s *fallbackWebServer) validateViewerTarget(target string) (string, error) {
+	realDir, err := s.validateOpenDirTarget(target)
+	if err != nil {
+		return "", err
+	}
+	viewerPath := filepath.Join(realDir, "viewer.html")
+	vst, verr := os.Lstat(viewerPath)
+	if verr != nil || vst.Mode()&os.ModeSymlink != 0 || !vst.Mode().IsRegular() {
+		return "", fmt.Errorf("导出目录中未包含有效的 viewer.html")
+	}
+	return viewerPath, nil
+}
+
+func isValidOpenExportDir(dir string) bool {
+	manifestPath := filepath.Join(dir, "manifest.json")
+	mst, err := os.Lstat(manifestPath)
+	if err != nil || mst.Mode()&os.ModeSymlink != 0 || !mst.Mode().IsRegular() {
+		return false
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return false
+	}
+	var m openexport.OpenExportManifest
+	return json.Unmarshal(raw, &m) == nil && m.Schema == "wememo.open_export.v1"
+}
+
+func hasAppSegment(path string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(path), "/") {
+		if strings.HasSuffix(strings.ToLower(seg), ".app") {
+			return true
+		}
+	}
+	return false
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func runFallbackWebGuide(ctx context.Context, reason string, req session.ExportRequest) int {
+func runFallbackWebGuide(ctx context.Context, reason string, req session.HeadlessExportRequest) int {
 	srvLogic, err := newFallbackWebServer(reason, req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动本地离线引导页失败：%v\n", err)
@@ -317,11 +457,11 @@ func runFallbackWebGuide(ctx context.Context, reason string, req session.ExportR
 	}
 
 	url := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), srvLogic.token)
-	fmt.Printf("%s (%s) 离线采集引导页已启动：%s\n", platform.AppName, platform.AppNameEn, url)
+	fmt.Printf("%s (%s) 离线 HTML 查看器引导页已启动：%s\n", platform.AppName, platform.AppNameEn, url)
 	if strings.TrimSpace(reason) != "" {
 		fmt.Printf("降级原因：%s\n", reason)
 	}
-	fmt.Println("按 Ctrl+C 或在网页右上角点击「退出采集服务」可结束。")
+	fmt.Println("按 Ctrl+C 或在网页右上角点击「退出本地服务」可结束。")
 
 	go func() {
 		_ = httpSrv.Serve(ln)
@@ -376,10 +516,10 @@ func tryLaunchLinuxTerminal() bool {
 	return false
 }
 
-// runUnsupportedGUIFallback implements Way B:
-// - Interactive terminal (TTY) -> clean interactive CLI offline export wizard
-// - Double-clicked in desktop without TTY -> local browser offline export guide (with terminal fallback)
-func runUnsupportedGUIFallback(ctx context.Context, reason string, req session.ExportRequest) int {
+// runUnsupportedGUIFallback handles legacy Linux (e.g. UOS 20) where GTK4/WebKitGTK 6.0 is unavailable:
+// - Interactive terminal (TTY) -> interactive CLI HTML viewer export wizard
+// - Double-clicked in desktop without TTY -> local browser guide that exports viewer.html and opens it directly
+func runUnsupportedGUIFallback(ctx context.Context, reason string, req session.HeadlessExportRequest) int {
 	if isInteractiveTTY() {
 		return runInteractiveCLIFallback(ctx, reason, req)
 	}
@@ -389,7 +529,7 @@ func runUnsupportedGUIFallback(ctx context.Context, reason string, req session.E
 	if tryLaunchLinuxTerminal() {
 		return 0
 	}
-	return runCLIExportOffline(ctx, req)
+	return runCLIExportHTML(ctx, req)
 }
 
 func isDesktopGUIUnsupportedErr(err error) bool {

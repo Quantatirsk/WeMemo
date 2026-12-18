@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>企微拾光 · WeMemo 离线采集模式</title>
+<title>企微拾光 · WeMemo 离线 HTML 查看器导出</title>
 <link rel="icon" href="/icon.png" />
 <style>
   :root {
@@ -17,7 +17,7 @@
     font-family: -apple-system, BlinkMacSystemFont, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
     line-height: 1.55; padding: 28px 16px 48px;
   }
-  .wrap { max-width: 720px; margin: 0 auto; }
+  .wrap { max-width: 740px; margin: 0 auto; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
   .brand { display: flex; align-items: center; gap: 12px; }
   .brand img { width: 48px; height: 48px; border-radius: 12px; }
@@ -48,7 +48,7 @@
   .stat .v { font-size: 15px; font-weight: 600; margin-top: 2px; }
   .row { margin-bottom: 12px; }
   label.field { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
-  input[type=text], input[type=number] {
+  input[type=text], input[type=number], select {
     width: 100%; border: 1px solid #dcdfe6; border-radius: 9px; padding: 9px 11px;
     font-size: 13.5px; color: var(--ink); background: #fff;
   }
@@ -61,6 +61,7 @@
   }
   button:disabled { opacity: .55; cursor: not-allowed; }
   .btn-primary { background: var(--accent); color: #fff; }
+  .btn-open { background: #15803d; color: #fff; }
   .btn-sec { background: #f3f0ea; color: var(--ink); }
   .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
   .prog-wrap { margin-top: 14px; display: none; }
@@ -80,14 +81,14 @@
     <div class="brand">
       <img src="/icon.png" alt="企微拾光" />
       <div>
-        <h1>企微拾光 · 离线副本采集模式</h1>
+        <h1>企微拾光 · 离线 HTML 查看器模式</h1>
         <p id="sub">WeMemo · 正在检测本机环境…</p>
       </div>
     </div>
-    <button class="btn-sec btn-sm" onclick="shutdownServer()">退出采集服务</button>
+    <button class="btn-sec btn-sm" onclick="shutdownServer()">退出本地服务</button>
   </div>
 
-  <div class="banner" id="reasonBox">当前系统不支持原生桌面端，已自动进入离线数据副本采集模式。导出的离线副本可直接拷贝到 Windows / macOS 版「企微拾光」完整打开。</div>
+  <div class="banner" id="reasonBox">当前系统不支持原生桌面窗口，已自动进入离线 HTML 查看器导出模式。导出完成后可直接在当前电脑浏览器打开 <strong>viewer.html</strong> 浏览全部历史消息与媒体，无需拷贝到其他电脑。</div>
 
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
@@ -102,7 +103,7 @@
     <div class="meta-line" id="stDir"></div>
     <div class="meta-line" id="stAdvice"></div>
     <div class="warn-box" id="sudoBox" style="display:none">
-      <div><strong>当前非 root 权限，无法直接读取行云进程内存提取密钥。</strong>请打开终端执行以下命令（推荐）：</div>
+      <div><strong>当前非 root 权限，无法直接读取行云进程内存提取密钥。</strong>请打开终端执行以下命令一键导出 HTML 离线归档（推荐）：</div>
       <div class="cmd"><span id="sudoCmd"></span><button class="btn-sec btn-sm" onclick="copyText('sudoCmd')">复制</button></div>
       <div style="margin-top:6px;font-size:12px">或者以 root 权限重启本网页引导：</div>
       <div class="cmd"><span id="sudoWebCmd"></span><button class="btn-sec btn-sm" onclick="copyText('sudoWebCmd')">复制</button></div>
@@ -110,10 +111,10 @@
   </div>
 
   <div class="card">
-    <h2>2. 导出完整便携离线副本</h2>
+    <h2>2. 导出离线 HTML 查看器与开放数据</h2>
     <div class="row">
-      <label class="field">离线副本输出目录（可直接选 U 盘路径，导出后整目录拷到 Windows 打开）</label>
-      <input type="text" id="targetDir" placeholder="~/企微拾光离线副本" />
+      <label class="field">导出输出目录（将生成可直接双击打开的 viewer.html 与 JSONL 开放数据）</label>
+      <input type="text" id="targetDir" placeholder="~/Documents/企微拾光开放导出/WeMemo_HTML" />
     </div>
     <div class="row" style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
       <div>
@@ -125,14 +126,23 @@
         <input type="number" id="customPid" placeholder="自动发现" />
       </div>
     </div>
+    <div class="row">
+      <label class="field">媒体附件打包策略</label>
+      <select id="mediaMode">
+        <option value="light" selected>轻量媒体（推荐：图片、语音及 20 MiB 以内文件，速度快体积小）</option>
+        <option value="full">完整媒体（包含全部本地缓存大文件与视频）</option>
+        <option value="none">仅文本与结构化数据（不复制媒体附件，最快）</option>
+      </select>
+    </div>
     <div class="checks">
-      <label><input type="checkbox" id="includeLarge" checked /> 包含超过 20 MiB 的大附件（完整备份）</label>
-      <label><input type="checkbox" id="skipAvatars" /> 内网/断网模式（跳过联网下载头像）</label>
+      <label><input type="checkbox" id="includeCsv" /> 额外导出 CSV（方便 Excel / WPS 直接打开）</label>
+      <label><input type="checkbox" id="includeSqlite" /> 额外导出扁平 SQLite（方便 BI / DuckDB 分析）</label>
     </div>
     <div class="actions">
-      <button class="btn-primary" id="btnExport" onclick="startExport()">一键导出完整离线副本</button>
+      <button class="btn-primary" id="btnExport" onclick="startExport()">一键导出离线 HTML 查看器</button>
       <button class="btn-sec" id="btnKey" onclick="extractKeysOnly()">仅提取密钥 keys.json</button>
       <button class="btn-sec" id="btnCancel" style="display:none" onclick="cancelExport()">取消导出</button>
+      <button class="btn-open" id="btnOpenViewer" style="display:none" onclick="openViewerHTML()">在浏览器中打开 viewer.html</button>
       <button class="btn-sec" id="btnOpenDir" style="display:none" onclick="openOutputDir()">打开输出目录</button>
     </div>
 
@@ -150,50 +160,76 @@
 </div>
 
 <script>
-const token = new URLSearchParams(location.search).get("token") || "";
-let pollTimer = null;
-let lastTargetDir = "";
+var pollTimer = null;
+var lastTargetDir = "";
 
-async function api(path, opts = {}) {
-  const headers = Object.assign({ "X-WeMemo-Token": token }, opts.headers || {});
-  const res = await fetch(path, Object.assign({}, opts, { headers }));
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  return res.json();
+function api(path, opts) {
+  opts = opts || {};
+  return fetch(path, Object.assign({ credentials: "same-origin" }, opts)).then(function(res) {
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  });
+}
+
+function escapeHtml(str) {
+  var s = (str === null || str === undefined) ? "" : String(str);
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function showResult(ok, html) {
-  const el = document.getElementById("resultBox");
+  var el = document.getElementById("resultBox");
   el.className = "result " + (ok ? "ok" : "err");
   el.innerHTML = html;
   el.style.display = "block";
 }
 
 function copyText(id) {
-  const txt = document.getElementById(id).textContent;
-  navigator.clipboard?.writeText(txt).catch(() => {});
+  var txt = document.getElementById(id).textContent || "";
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).catch(function() {});
+  } else {
+    var ta = document.createElement("textarea");
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
 }
 
-async function refreshStatus() {
-  try {
-    const src = document.getElementById("sourceDir").value.trim();
-    const st = await api("/api/status" + (src ? "?source=" + encodeURIComponent(src) : ""));
-    document.getElementById("sub").textContent = `${st.appNameEn} ${st.appVersion} · ${st.platform}`;
+function formatBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GiB";
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MiB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+  return n + " B";
+}
+
+function refreshStatus() {
+  var src = document.getElementById("sourceDir").value.trim();
+  return api("/api/status" + (src ? "?source=" + encodeURIComponent(src) : "")).then(function(st) {
+    document.getElementById("sub").textContent = st.appNameEn + " " + st.appVersion + " · " + st.platform;
     if (st.fallbackReason) {
-      document.getElementById("reasonBox").textContent =
-        `已自动切换至离线采集模式（${st.fallbackReason}）。导出的离线副本可直接拷贝到 Windows / macOS 版「${st.appName}」完整打开。`;
+      document.getElementById("reasonBox").innerHTML =
+        "已自动切换至离线 HTML 查看器导出模式（" + escapeHtml(st.fallbackReason) + "）。导出完成后可直接在当前电脑浏览器打开 <strong>viewer.html</strong> 浏览历史记录与附件。";
     }
     if (!document.getElementById("targetDir").value && st.defaultTarget) {
       document.getElementById("targetDir").value = st.defaultTarget;
     }
-    document.getElementById("stPid").textContent = st.doctor.clientPid > 0 ? `PID ${st.doctor.clientPid}` : "未运行";
-    document.getElementById("stDbs").textContent = `${st.totalDbs} 个（加密 ${st.encryptedDbs}）`;
-    document.getElementById("stKeys").textContent = st.encryptedDbs === 0 ? "全部明文" : `${st.cachedKeys} / ${st.encryptedDbs}`;
+    document.getElementById("stPid").textContent = st.doctor.clientPid > 0 ? ("PID " + st.doctor.clientPid) : "未运行";
+    document.getElementById("stDbs").textContent = st.totalDbs + " 个（加密 " + st.encryptedDbs + "）";
+    document.getElementById("stKeys").textContent = st.encryptedDbs === 0 ? "全部明文" : (st.cachedKeys + " / " + st.encryptedDbs);
     document.getElementById("stDir").textContent = st.sourceDetected
-      ? `数据目录：${st.sourceRoot}`
-      : `数据目录：未自动发现（${st.sourceError || "请手动填写路径"}）`;
-    document.getElementById("stAdvice").textContent = st.doctor.advice ? `诊断建议：${st.doctor.advice}` : "";
+      ? ("数据目录：" + st.sourceRoot)
+      : ("数据目录：未自动发现（" + (st.sourceError || "请手动填写路径") + "）");
+    document.getElementById("stAdvice").textContent = st.doctor.advice ? ("诊断建议：" + st.doctor.advice) : "";
 
-    const sudoBox = document.getElementById("sudoBox");
+    var sudoBox = document.getElementById("sudoBox");
     if (st.needsSudo) {
       document.getElementById("sudoCmd").textContent = st.sudoExportCmd;
       document.getElementById("sudoWebCmd").textContent = st.sudoWebCmd;
@@ -201,86 +237,105 @@ async function refreshStatus() {
     } else {
       sudoBox.style.display = "none";
     }
-  } catch (e) {
-    showResult(false, "检测失败：" + e.message);
-  }
+  }).catch(function(e) {
+    showResult(false, "检测失败：" + escapeHtml(e.message));
+  });
 }
 
-async function extractKeysOnly() {
-  const btn = document.getElementById("btnKey");
+function extractKeysOnly() {
+  var btn = document.getElementById("btnKey");
   btn.disabled = true;
-  try {
-    const res = await api("/api/key-extract", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        source: document.getElementById("sourceDir").value.trim(),
-        pid: parseInt(document.getElementById("customPid").value, 10) || 0,
-      }),
-    });
-    showResult(res.ok, `${res.ok ? "✅" : "⚠️"} 匹配 ${res.matched || 0} / ${res.total || 0}。${res.message || ""}` +
-      (res.keyStorePath ? `<br/>缓存位置：<code>${res.keyStorePath}</code>` : ""));
-    await refreshStatus();
-  } catch (e) {
-    showResult(false, "提取密钥失败：" + e.message);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function startExport() {
-  const targetDir = document.getElementById("targetDir").value.trim();
-  const res = await api("/api/export", {
+  api("/api/key-extract", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       source: document.getElementById("sourceDir").value.trim(),
-      targetDir,
-      pid: parseInt(document.getElementById("customPid").value, 10) || 0,
-      includeLargeFiles: document.getElementById("includeLarge").checked,
-      skipNetworkAvatars: document.getElementById("skipAvatars").checked,
-    }),
+      pid: parseInt(document.getElementById("customPid").value, 10) || 0
+    })
+  }).then(function(res) {
+    showResult(res.ok, (res.ok ? "✅" : "⚠️") + " 匹配 " + escapeHtml(res.matched || 0) + " / " + escapeHtml(res.total || 0) + "。" + escapeHtml(res.message || "") +
+      (res.keyStorePath ? ("<br/>缓存位置：<code>" + escapeHtml(res.keyStorePath) + "</code>") : ""));
+    return refreshStatus();
+  }).catch(function(e) {
+    showResult(false, "提取密钥失败：" + escapeHtml(e.message));
+  }).then(function() {
+    btn.disabled = false;
   });
-  if (!res.ok) {
-    showResult(false, res.error || "启动导出失败");
-    return;
-  }
-  document.getElementById("resultBox").style.display = "none";
-  document.getElementById("progWrap").style.display = "block";
-  document.getElementById("btnExport").disabled = true;
-  document.getElementById("btnKey").disabled = true;
-  document.getElementById("btnCancel").style.display = "inline-block";
-  pollState();
 }
 
-async function cancelExport() {
-  await api("/api/cancel", { method: "POST" });
-}
-
-async function openOutputDir() {
-  await api("/api/open-dir", {
+function startExport() {
+  var targetDir = document.getElementById("targetDir").value.trim();
+  api("/api/export", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dir: lastTargetDir || document.getElementById("targetDir").value.trim() }),
+    body: JSON.stringify({
+      source: document.getElementById("sourceDir").value.trim(),
+      targetDir: targetDir,
+      pid: parseInt(document.getElementById("customPid").value, 10) || 0,
+      mediaMode: document.getElementById("mediaMode").value,
+      includeCsv: document.getElementById("includeCsv").checked,
+      includeSqlite: document.getElementById("includeSqlite").checked
+    })
+  }).then(function(res) {
+    if (!res.ok) {
+      showResult(false, escapeHtml(res.error || "启动导出失败"));
+      return;
+    }
+    document.getElementById("resultBox").style.display = "none";
+    document.getElementById("btnOpenViewer").style.display = "none";
+    document.getElementById("btnOpenDir").style.display = "none";
+    document.getElementById("progWrap").style.display = "block";
+    document.getElementById("btnExport").disabled = true;
+    document.getElementById("btnKey").disabled = true;
+    document.getElementById("btnCancel").style.display = "inline-block";
+    pollState();
+  }).catch(function(e) {
+    showResult(false, "启动导出失败：" + escapeHtml(e.message));
   });
 }
 
-async function shutdownServer() {
-  try { await api("/api/shutdown", { method: "POST" }); } catch (_) {}
-  document.body.innerHTML = '<div style="max-width:520px;margin:80px auto;text-align:center;font-family:sans-serif"><h2>企微拾光离线采集服务已安全退出</h2><p style="color:#646a73">现在可以关闭此浏览器标签页。</p></div>';
+function cancelExport() {
+  api("/api/cancel", { method: "POST" }).catch(function() {});
 }
 
-async function pollState() {
+function openViewerHTML() {
+  api("/api/open-viewer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dir: lastTargetDir || document.getElementById("targetDir").value.trim() })
+  }).then(function(res) {
+    if (!res.ok) showResult(false, "打开浏览器查看器失败：" + escapeHtml(res.error || "未知错误"));
+  }).catch(function(e) {
+    showResult(false, "打开浏览器查看器失败：" + escapeHtml(e.message));
+  });
+}
+
+function openOutputDir() {
+  api("/api/open-dir", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dir: lastTargetDir || document.getElementById("targetDir").value.trim() })
+  }).then(function(res) {
+    if (!res.ok) showResult(false, "打开目录失败：" + escapeHtml(res.error || "未知错误"));
+  }).catch(function(e) {
+    showResult(false, "打开目录失败：" + escapeHtml(e.message));
+  });
+}
+
+function shutdownServer() {
+  api("/api/shutdown", { method: "POST" }).catch(function() {}).then(function() {
+    document.body.innerHTML = '<div style="max-width:520px;margin:80px auto;text-align:center;font-family:sans-serif"><h2>企微拾光本地导出服务已安全退出</h2><p style="color:#646a73">导出的 viewer.html 为完全独立的离线网页，可随时直接双击在浏览器中打开查看。</p></div>';
+  });
+}
+
+function pollState() {
   if (pollTimer) clearTimeout(pollTimer);
-  try {
-    const st = await api("/api/state");
-    if (st.progress) {
-      const pct = Math.max(0, Math.min(100, st.progress.percent || 0));
-      document.getElementById("progBar").style.width = pct + "%";
-      document.getElementById("progPct").textContent = pct + "%";
-      document.getElementById("progLabel").textContent = `${st.progress.stageLabel || ""}：${st.progress.detail || ""}`;
-    }
-    if (st.targetDir) lastTargetDir = st.targetDir;
+  api("/api/state").then(function(st) {
+    var pct = Math.max(0, Math.min(100, st.percent || 0));
+    document.getElementById("progBar").style.width = pct + "%";
+    document.getElementById("progPct").textContent = pct + "%";
+    document.getElementById("progLabel").textContent = (st.stageLabel || "") + (st.detail ? ("：" + st.detail) : "");
+    if (st.outputDir) lastTargetDir = st.outputDir;
     if (st.running) {
       pollTimer = setTimeout(pollState, 350);
       return;
@@ -288,18 +343,26 @@ async function pollState() {
     document.getElementById("btnExport").disabled = false;
     document.getElementById("btnKey").disabled = false;
     document.getElementById("btnCancel").style.display = "none";
-    if (st.done && st.manifest) {
-      const m = st.manifest;
+    if (st.stage === "done") {
+      document.getElementById("btnOpenViewer").style.display = "inline-block";
       document.getElementById("btnOpenDir").style.display = "inline-block";
-      showResult(true, `<strong>✅ 离线副本导出并自检完成！</strong><br/>输出目录：<code>${st.targetDir}</code><br/>数据摘要：${m.conversations} 个会话 · ${m.messages} 条消息 · ${m.users} 位联系人 · ${m.mediaCount} 个附件 · ${m.avatarCount} 个头像。<br/>请将整个目录拷贝到 Windows/macOS 电脑，在「企微拾光」中选择打开即可。`);
-      await refreshStatus();
+      showResult(true,
+        "<strong>✅ 离线 HTML 查看器导出完成！</strong><br/>" +
+        "输出目录：<code>" + escapeHtml(st.outputDir) + "</code><br/>" +
+        "数据摘要：" + escapeHtml(st.convCount || 0) + " 个会话 · " + escapeHtml(st.messageCount || 0) + " 条消息 · " +
+        escapeHtml(st.mediaCount || 0) + " 个媒体附件（" + escapeHtml(formatBytes(st.mediaBytes || 0)) + "）。<br/>" +
+        "点击上方<strong>「在浏览器中打开 viewer.html」</strong>即可直接在本机离线浏览，也可整目录归档留存。");
+      refreshStatus();
+    } else if (st.stage === "canceled") {
+      showResult(false, "导出已取消。");
+      refreshStatus();
     } else if (st.error) {
-      showResult(false, "导出失败：" + st.error);
-      await refreshStatus();
+      showResult(false, "导出失败：" + escapeHtml(st.error));
+      refreshStatus();
     }
-  } catch (e) {
+  }).catch(function() {
     pollTimer = setTimeout(pollState, 800);
-  }
+  });
 }
 
 refreshStatus();

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -62,7 +63,7 @@ type indexedFile struct {
 }
 
 // Resolver provides concurrent-safe, zero-copy, strictly read-only media and
-// avatar resolution against a WeCom container directory or a portable offline bundle.
+// avatar resolution against a WeCom container directory.
 type Resolver struct {
 	mu             sync.RWMutex
 	containerRoot  string // cleaned abs path
@@ -74,18 +75,14 @@ type Resolver struct {
 	fileMappingDB  *sql.DB
 	storageIndexDB *sql.DB
 
-	offlineMode      bool
-	offlineBundleDir string
-	realOfflineDir   string
-	offlineMediaDB   *sql.DB
-
 	refreshMu       sync.Mutex
 	refreshDone     chan struct{}
 	refreshCacheDir string
 
-	byNameSize map[nameSizeKey][]indexedFile
-	byName     map[string][]indexedFile
-	byMD5      map[string][]indexedFile
+	byNameSize  map[nameSizeKey][]indexedFile
+	byName      map[string][]indexedFile
+	byMD5       map[string][]indexedFile
+	cacheDigest string
 }
 
 // NewResolver initializes a Resolver and indexes <CacheDir>/chat/{file,image,video,voice}.
@@ -151,14 +148,10 @@ func resolveDirReal(dir string) string {
 	return filepath.Clean(dir)
 }
 
-// ContainerRoot returns the cleaned root directory enforced by ValidateAllowedPath
-// (the offline bundle directory when offline mode is active, otherwise the live WeCom container root).
+// ContainerRoot returns the cleaned WeCom container root directory enforced by ValidateAllowedPath.
 func (r *Resolver) ContainerRoot() string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.offlineMode {
-		return r.offlineBundleDir
-	}
 	return r.containerRoot
 }
 
@@ -169,48 +162,7 @@ func (r *Resolver) CacheDir() string {
 	return r.cacheDir
 }
 
-// IsOffline reports whether the Resolver is confined to an offline bundle directory.
-func (r *Resolver) IsOffline() bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.offlineMode
-}
-
-// OfflineBundleDir returns the active offline bundle directory, or "" when in live mode.
-func (r *Resolver) OfflineBundleDir() string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if !r.offlineMode {
-		return ""
-	}
-	return r.offlineBundleDir
-}
-
-// SetOfflineBundle switches the Resolver into air-gapped offline bundle mode strictly confined
-// to bundleDir and backed by the read-only offline_media.sqlite handle (if non-nil).
-func (r *Resolver) SetOfflineBundle(bundleDir string, offlineMediaDB *sql.DB) {
-	clean := cleanAbs(bundleDir)
-	realDir := resolveDirReal(clean)
-	r.mu.Lock()
-	r.offlineMode = true
-	r.offlineBundleDir = clean
-	r.realOfflineDir = realDir
-	r.offlineMediaDB = offlineMediaDB
-	r.mu.Unlock()
-}
-
-// ClearOfflineBundle exits offline bundle mode and returns to live container resolution.
-func (r *Resolver) ClearOfflineBundle() {
-	r.mu.Lock()
-	r.offlineMode = false
-	r.offlineBundleDir = ""
-	r.realOfflineDir = ""
-	r.offlineMediaDB = nil
-	r.mu.Unlock()
-}
-
-// ConfigureLive updates live container paths and DB handles (used when transitioning from
-// offline startup into live mode) and refreshes the chat cache index if CacheDir changed.
+// ConfigureLive updates live container paths and DB handles and refreshes the chat cache index if CacheDir changed.
 func (r *Resolver) ConfigureLive(cfg ResolverConfig) {
 	profileDir := cleanAbs(cfg.ProfileDir)
 	wecomRoot := cleanAbs(cfg.WeComRoot)
@@ -237,10 +189,6 @@ func (r *Resolver) ConfigureLive(cfg ResolverConfig) {
 
 	r.mu.Lock()
 	cacheChanged := r.cacheDir != cacheDir || (cacheDir != "" && len(r.byName) == 0)
-	r.offlineMode = false
-	r.offlineBundleDir = ""
-	r.realOfflineDir = ""
-	r.offlineMediaDB = nil
 	r.containerRoot = containerRoot
 	r.realRoot = realRoot
 	r.wecomRoot = wecomRoot
@@ -300,6 +248,11 @@ func (r *Resolver) RefreshIndex() error {
 	byNameSize := make(map[nameSizeKey][]indexedFile)
 	byName := make(map[string][]indexedFile)
 	byMD5 := make(map[string][]indexedFile)
+	var (
+		fileCount  int64
+		totalBytes int64
+		maxModUnix int64
+	)
 
 	if cacheDir != "" {
 		chatRoot := filepath.Join(cacheDir, "chat")
@@ -330,6 +283,11 @@ func (r *Resolver) RefreshIndex() error {
 				if err != nil || info.Size() <= 0 {
 					return nil
 				}
+				fileCount++
+				totalBytes += info.Size()
+				if mod := info.ModTime().UnixNano(); mod > maxModUnix {
+					maxModUnix = mod
+				}
 				lowerName := strings.ToLower(d.Name())
 				entry := indexedFile{path: p, size: info.Size()}
 				key := nameSizeKey{lowerName: lowerName, size: info.Size()}
@@ -343,12 +301,22 @@ func (r *Resolver) RefreshIndex() error {
 		}
 	}
 
+	digest := fmt.Sprintf("%d:%d:%d", fileCount, totalBytes, maxModUnix)
 	r.mu.Lock()
 	r.byNameSize = byNameSize
 	r.byName = byName
 	r.byMD5 = byMD5
+	r.cacheDigest = digest
 	r.mu.Unlock()
 	return nil
+}
+
+// CacheDigest returns a lightweight fingerprint (count:totalBytes:maxModNano) computed during the
+// latest RefreshIndex scan over <CacheDir>/chat/{file,image,video,voice}.
+func (r *Resolver) CacheDigest() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cacheDigest
 }
 
 func isWithinDir(base, target string) bool {
@@ -356,8 +324,7 @@ func isWithinDir(base, target string) bool {
 }
 
 // ValidateAllowedPath strictly verifies that absPath resolves (including across symlinks)
-// to an existing regular file inside the active root (offlineBundleDir in offline mode,
-// otherwise live ContainerRoot).
+// to an existing regular file inside live ContainerRoot.
 func (r *Resolver) ValidateAllowedPath(absPath string) (string, error) {
 	if absPath == "" || strings.ContainsRune(absPath, 0) {
 		return "", ErrInvalidPath
@@ -365,10 +332,6 @@ func (r *Resolver) ValidateAllowedPath(absPath string) (string, error) {
 	r.mu.RLock()
 	root := r.containerRoot
 	realRoot := r.realRoot
-	if r.offlineMode {
-		root = r.offlineBundleDir
-		realRoot = r.realOfflineDir
-	}
 	r.mu.RUnlock()
 
 	if root == "" || realRoot == "" {
@@ -452,9 +415,6 @@ func (r *Resolver) ValidateRelativePath(relPath string) (string, error) {
 	}
 	r.mu.RLock()
 	root := r.containerRoot
-	if r.offlineMode {
-		root = r.offlineBundleDir
-	}
 	r.mu.RUnlock()
 	if root == "" {
 		return "", ErrPathOutsideRoot
@@ -472,11 +432,10 @@ func (r *Resolver) ValidateTempAvatarFile(basename string) (string, error) {
 		return "", ErrPathOutsideRoot
 	}
 	r.mu.RLock()
-	offline := r.offlineMode
 	tempDir := r.tempDir
 	r.mu.RUnlock()
 
-	if offline || tempDir == "" {
+	if tempDir == "" {
 		return "", os.ErrNotExist
 	}
 	candidate := filepath.Join(tempDir, basename)
@@ -582,24 +541,12 @@ func isJPEGMagic(hdr []byte) bool {
 	return len(hdr) >= 3 && hdr[0] == 0xff && hdr[1] == 0xd8 && hdr[2] == 0xff
 }
 
-// ResolveMessageMedia resolves a message's local attachment.
-// In offline bundle mode, it queries ONLY db/offline_media.sqlite confined strictly to bundleDir
-// (never touching live WeCom container paths).
-// In live mode, it runs the 4-tier chain:
+// ResolveMessageMedia resolves a message's local attachment using the 4-tier chain:
 //  1. meta.LocalPaths (#202/#203/#3)
 //  2. file_mapping.db (businesstype = 1 AND businessid = lid)
 //  3. local_storage_index.db (md5 = meta.MD5)
 //  4. In-memory Cache/chat/{file,image,video,voice} index
 func (r *Resolver) ResolveMessageMedia(lid int64, meta *protobuf.MediaMeta) ResolvedMedia {
-	r.mu.RLock()
-	offline := r.offlineMode
-	bundleDir := r.offlineBundleDir
-	offlineDB := r.offlineMediaDB
-	r.mu.RUnlock()
-	if offline {
-		return r.resolveOfflineMessageMedia(bundleDir, offlineDB, lid, meta)
-	}
-
 	var posterFallback *ResolvedMedia
 
 	checkCandidate := func(path string, st os.FileInfo, allowPosterFallback bool) (ResolvedMedia, bool) {
@@ -742,166 +689,6 @@ func (r *Resolver) finalizeResolved(validPath string, st os.FileInfo, hdr []byte
 		}
 	}
 	return res
-}
-
-func (r *Resolver) resolveOfflineMessageMedia(bundleDir string, db *sql.DB, lid int64, meta *protobuf.MediaMeta) ResolvedMedia {
-	if bundleDir == "" || db == nil {
-		return ResolvedMedia{}
-	}
-
-	type offlineRow struct {
-		relPath    string
-		wavRelPath string
-		md5        string
-		mime       string
-		isPoster   int
-	}
-
-	queryByLID := func(id int64) (offlineRow, bool) {
-		var row offlineRow
-		err := db.QueryRow(
-			`SELECT rel_path, COALESCE(wav_rel_path, ''), COALESCE(md5, ''), COALESCE(mime, ''), COALESCE(is_poster_only, 0) FROM offline_media WHERE msg_lid = ?`,
-			id,
-		).Scan(&row.relPath, &row.wavRelPath, &row.md5, &row.mime, &row.isPoster)
-		if err != nil || strings.TrimSpace(row.relPath) == "" {
-			return offlineRow{}, false
-		}
-		return row, true
-	}
-
-	queryByMD5 := func(md5Val string) (offlineRow, bool) {
-		key := strings.ToLower(strings.TrimSpace(md5Val))
-		if key == "" {
-			return offlineRow{}, false
-		}
-		var row offlineRow
-		err := db.QueryRow(
-			`SELECT rel_path, COALESCE(wav_rel_path, ''), COALESCE(md5, ''), COALESCE(mime, ''), COALESCE(is_poster_only, 0) FROM offline_media WHERE md5 = ? LIMIT 1`,
-			key,
-		).Scan(&row.relPath, &row.wavRelPath, &row.md5, &row.mime, &row.isPoster)
-		if err != nil || strings.TrimSpace(row.relPath) == "" {
-			return offlineRow{}, false
-		}
-		return row, true
-	}
-
-	var matched offlineRow
-	found := false
-
-	metaMD5 := ""
-	metaThumbMD5 := ""
-	if meta != nil {
-		metaMD5 = strings.ToLower(strings.TrimSpace(meta.MD5))
-		metaThumbMD5 = strings.ToLower(strings.TrimSpace(meta.ThumbMD5))
-	}
-
-	if lid > 0 {
-		if row, ok := queryByLID(lid); ok {
-			// When a multi-attachment message (e.g. ct=123) queries a secondary segment whose MD5
-			// differs from the primary msg_lid row, fall back to exact MD5 lookup instead of
-			// returning the mismatched primary attachment.
-			rowMD5 := strings.ToLower(strings.TrimSpace(row.md5))
-			if metaMD5 == "" || rowMD5 == "" || rowMD5 == metaMD5 {
-				matched = row
-				found = true
-			}
-		}
-	}
-	if !found && metaMD5 != "" {
-		if row, ok := queryByMD5(metaMD5); ok {
-			matched = row
-			found = true
-		}
-	}
-	if !found && metaThumbMD5 != "" {
-		if row, ok := queryByMD5(metaThumbMD5); ok {
-			matched = row
-			found = true
-		}
-	}
-	if !found {
-		return ResolvedMedia{}
-	}
-
-	rel := strings.TrimPrefix(strings.TrimSpace(matched.relPath), "./")
-	validPath, err := r.ValidateRelativePath(rel)
-	if err != nil {
-		return ResolvedMedia{}
-	}
-	st, err := os.Stat(validPath)
-	if err != nil || st.IsDir() {
-		return ResolvedMedia{}
-	}
-
-	hdr := readFileHead(validPath, 512)
-	mimeType := SniffBytesMime(hdr, filepath.Ext(validPath))
-	if mimeType == "application/octet-stream" && strings.TrimSpace(matched.mime) != "" {
-		mimeType = strings.TrimSpace(matched.mime)
-	}
-
-	res := ResolvedMedia{
-		LocalPath:    validPath,
-		MimeType:     mimeType,
-		Size:         st.Size(),
-		Exists:       true,
-		IsPosterOnly: matched.isPoster != 0,
-	}
-
-	if wavRel := strings.TrimPrefix(strings.TrimSpace(matched.wavRelPath), "./"); wavRel != "" {
-		if wavValid, werr := r.ValidateRelativePath(wavRel); werr == nil {
-			res.AudioWavPath = wavValid
-		}
-	}
-	if res.AudioWavPath == "" {
-		lower := strings.ToLower(validPath)
-		if strings.HasSuffix(lower, ".silk.wav") {
-			res.AudioWavPath = validPath
-		} else if strings.HasSuffix(lower, ".silk") {
-			if wavValid, werr := r.ValidateAllowedPath(validPath + ".wav"); werr == nil {
-				res.AudioWavPath = wavValid
-			}
-		}
-	}
-	return res
-}
-
-// ResolveOfflineAvatar locates a bundled avatar strictly inside the active offline bundle.
-// It checks offline_avatars in db/offline_media.sqlite first, then falls back to
-// <bundleDir>/avatars/<key>.img and <bundleDir>/avatars/<key>.png.
-func (r *Resolver) ResolveOfflineAvatar(key string) string {
-	if !isSafeAvatarKey(key) {
-		return ""
-	}
-	r.mu.RLock()
-	offline := r.offlineMode
-	bundleDir := r.offlineBundleDir
-	db := r.offlineMediaDB
-	r.mu.RUnlock()
-	if !offline || bundleDir == "" {
-		return ""
-	}
-
-	if db != nil {
-		var relPath string
-		if err := db.QueryRow(`SELECT rel_path FROM offline_avatars WHERE avatar_key = ?`, key).Scan(&relPath); err == nil && strings.TrimSpace(relPath) != "" {
-			rel := strings.TrimPrefix(strings.TrimSpace(relPath), "./")
-			if valid, verr := r.ValidateRelativePath(rel); verr == nil {
-				if st, serr := os.Stat(valid); serr == nil && !st.IsDir() && st.Size() > 0 {
-					return valid
-				}
-			}
-		}
-	}
-
-	for _, ext := range []string{".img", ".png"} {
-		cand := filepath.Join(bundleDir, "avatars", key+ext)
-		if valid, verr := r.ValidateAllowedPath(cand); verr == nil {
-			if st, serr := os.Stat(valid); serr == nil && !st.IsDir() && st.Size() > 0 {
-				return valid
-			}
-		}
-	}
-	return ""
 }
 
 // NormalizeAvatarURL applies WeCom's exact group-avatar URL normalization rule:

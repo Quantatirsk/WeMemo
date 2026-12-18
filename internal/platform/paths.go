@@ -24,7 +24,7 @@ const (
 	AppDisclaimer  = "仅供学习研究使用，严禁作为商业用途"
 
 	primarySupportDirName = "企微拾光"
-	offlineBundleDirName  = "企微拾光离线副本"
+	defaultExportRootName = "企微拾光开放导出"
 )
 
 var macOSBundleIDs = []string{
@@ -79,54 +79,27 @@ func appSupportDirFor(name string) string {
 	}
 }
 
-// MirrorCacheDir returns the local read-only SQLite mirror cache directory.
-// On macOS this is ~/Library/Caches/企微拾光/mirror; on other OSes it uses
-// os.UserCacheDir()/wememo/mirror.
-func MirrorCacheDir() string {
+func appCachePath(elem string) string {
 	if runtime.GOOS == "darwin" {
-		return filepath.Join(RealUserHome(), "Library", "Caches", primarySupportDirName, "mirror")
+		return filepath.Join(RealUserHome(), "Library", "Caches", primarySupportDirName, elem)
 	}
 	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, AppSlug, "mirror")
+		return filepath.Join(base, AppSlug, elem)
 	}
-	return filepath.Join(RealUserHome(), ".cache", AppSlug, "mirror")
+	return filepath.Join(RealUserHome(), ".cache", AppSlug, elem)
 }
+
+// MirrorCacheDir returns the local read-only SQLite mirror cache directory.
+func MirrorCacheDir() string { return appCachePath("mirror") }
 
 // AvatarCacheDir returns the persistent local disk cache directory for fetched remote avatars.
-// On macOS this is ~/Library/Caches/企微拾光/avatars; on other OSes it uses
-// os.UserCacheDir()/wememo/avatars.
-func AvatarCacheDir() string {
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(RealUserHome(), "Library", "Caches", primarySupportDirName, "avatars")
-	}
-	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, AppSlug, "avatars")
-	}
-	return filepath.Join(RealUserHome(), ".cache", AppSlug, "avatars")
-}
+func AvatarCacheDir() string { return appCachePath("avatars") }
 
-// VideoCacheDir returns the persistent local disk cache directory for transcoded
-// WebView-compatible H.264/AAC MP4 video files.
-func VideoCacheDir() string {
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(RealUserHome(), "Library", "Caches", primarySupportDirName, "video-cache")
-	}
-	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, AppSlug, "video-cache")
-	}
-	return filepath.Join(RealUserHome(), ".cache", AppSlug, "video-cache")
-}
+// VideoCacheDir returns the persistent local disk cache directory for transcoded H.264/AAC MP4 videos.
+func VideoCacheDir() string { return appCachePath("video-cache") }
 
 // InsightsCachePath returns the OS-appropriate local cache file path for Annual Insights.
-func InsightsCachePath() string {
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(RealUserHome(), "Library", "Caches", primarySupportDirName, "insights_cache.json")
-	}
-	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, AppSlug, "insights_cache.json")
-	}
-	return filepath.Join(RealUserHome(), ".cache", AppSlug, "insights_cache.json")
-}
+func InsightsCachePath() string { return appCachePath("insights_cache.json") }
 
 // KeyStorePaths returns the keys.json lookup path for WeMemo (企微拾光).
 func KeyStorePaths() []string {
@@ -145,25 +118,30 @@ func AppConfigPath() string {
 	return filepath.Join(appSupportDirFor(primarySupportDirName), "config.json")
 }
 
-// DefaultOfflineBundleDir returns the default cross-platform offline bundle directory.
-func DefaultOfflineBundleDir() string {
-	if runtime.GOOS == "windows" {
-		if docs := strings.TrimSpace(UserDocumentsDir()); docs != "" {
-			return filepath.Join(docs, offlineBundleDirName)
-		}
-	}
-	return defaultOfflineBundleDirFor(runtime.GOOS, RealUserHome(), os.Getenv("XDG_DOCUMENTS_DIR"))
+// KGDataDir returns the persistent directory holding RelateDB knowledge graph stores.
+func KGDataDir() string {
+	return filepath.Join(appSupportDirFor(primarySupportDirName), "kg")
 }
 
-func defaultOfflineBundleDirFor(goos, home, xdgDocs string) string {
+// DefaultExportRootDir returns the default cross-platform parent directory for HTML & open data exports.
+func DefaultExportRootDir() string {
+	if runtime.GOOS == "windows" {
+		if docs := strings.TrimSpace(UserDocumentsDir()); docs != "" {
+			return filepath.Join(docs, defaultExportRootName)
+		}
+	}
+	return defaultExportRootDirFor(runtime.GOOS, RealUserHome(), os.Getenv("XDG_DOCUMENTS_DIR"))
+}
+
+func defaultExportRootDirFor(goos, home, xdgDocs string) string {
 	switch goos {
 	case "darwin", "windows":
-		return filepath.Join(home, "Documents", offlineBundleDirName)
+		return filepath.Join(home, "Documents", defaultExportRootName)
 	default:
 		if xdg := strings.TrimSpace(xdgDocs); xdg != "" && filepath.IsAbs(xdg) {
-			return filepath.Join(xdg, offlineBundleDirName)
+			return filepath.Join(xdg, defaultExportRootName)
 		}
-		return filepath.Join(home, "Documents", offlineBundleDirName)
+		return filepath.Join(home, "Documents", defaultExportRootName)
 	}
 }
 
@@ -516,13 +494,24 @@ func startAndReap(cmd *exec.Cmd) error {
 	return nil
 }
 
-// OpenPath opens a file or directory using the OS default handler.
-func OpenPath(target string) error {
+func normalizeOpenTarget(target string) (string, error) {
 	cleaned := strings.TrimSpace(target)
 	if cleaned == "" {
-		return errors.New("目标路径为空")
+		return "", errors.New("目标路径为空")
 	}
-	cleaned = filepath.Clean(cleaned)
+	lower := strings.ToLower(cleaned)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return cleaned, nil
+	}
+	return filepath.Clean(cleaned), nil
+}
+
+// OpenPath opens a file, directory, or HTTP(S) URL using the OS default handler.
+func OpenPath(target string) error {
+	cleaned, err := normalizeOpenTarget(target)
+	if err != nil {
+		return err
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		return startAndReap(exec.Command("open", cleaned))

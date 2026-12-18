@@ -13,9 +13,10 @@ import (
 
 	"wememo/internal/analytics"
 	"wememo/internal/engine"
+	"wememo/internal/kg"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
-	"wememo/internal/offline"
+	"wememo/internal/openexport"
 	"wememo/internal/platform"
 	"wememo/internal/session"
 )
@@ -23,7 +24,6 @@ import (
 // Type aliases preserve the exact MyGo RPC & event schema while delegating all runtime state to internal/session.
 type (
 	LiveUpdatePayload = session.LiveUpdate
-	OfflineExportReq  = session.OfflineExportReq
 	AppStatus         = session.AppStatus
 	RefreshResult     = session.RefreshResult
 )
@@ -42,25 +42,23 @@ type GlimmerPayload struct {
 
 // Typed MyGo events broadcast from Go to all open desktop windows.
 var (
-	LiveUpdated           = mygo.NewEvent[LiveUpdatePayload]("live:updated")
-	JumpRequested         = mygo.NewEvent[JumpTarget]("nav:jump")
-	OfflineExportProgress = mygo.NewEvent[offline.ExportProgress]("offline:progress")
-	PermissionsChanged    = mygo.NewEvent[MacPermissionsStatus]("permissions:changed")
+	LiveUpdated        = mygo.NewEvent[LiveUpdatePayload]("live:updated")
+	JumpRequested      = mygo.NewEvent[JumpTarget]("nav:jump")
+	OpenExportProgress = mygo.NewEvent[openexport.OpenExportProgress]("openexport:progress")
+	PermissionsChanged = mygo.NewEvent[MacPermissionsStatus]("permissions:changed")
+	KGSyncProgress     = mygo.NewEvent[kg.SyncProgress]("kg:progress")
 )
 
 type nativeServiceConfig struct {
-	mirrorOpts         mirror.Options
-	insightsCachePath  string
-	avatarCacheDir     string
-	configPath         string
-	initialOfflineDir  string
-	defaultOfflineDir  string
-	skipNetworkAvatars bool
-	disableWatch       bool
-	watchInterval      time.Duration
-	clientProbe        func() platform.ClientStatus
-	openPathFn         func(string) error
-	revealPathFn       func(string) error
+	mirrorOpts        mirror.Options
+	insightsCachePath string
+	avatarCacheDir    string
+	configPath        string
+	disableWatch      bool
+	watchInterval     time.Duration
+	clientProbe       func() platform.ClientStatus
+	openPathFn        func(string) error
+	revealPathFn      func(string) error
 }
 
 // NativeService is the MyGo RPC and native-window adapter backed by session.Controller.
@@ -76,12 +74,9 @@ func newNativeService(cfg nativeServiceConfig) *NativeService {
 	ctrl := session.New(session.Options{
 		MirrorOpts:         cfg.mirrorOpts,
 		InsightsCachePath:  cfg.insightsCachePath,
-		AvatarCacheDir:     cfg.avatarCacheDir,
-		ConfigPath:         cfg.configPath,
-		InitialOfflineDir:  cfg.initialOfflineDir,
-		DefaultOfflineDir:  cfg.defaultOfflineDir,
-		SkipNetworkAvatars: cfg.skipNetworkAvatars,
-		DisableWatch:       cfg.disableWatch,
+		AvatarCacheDir:    cfg.avatarCacheDir,
+		ConfigPath:        cfg.configPath,
+		DisableWatch:      cfg.disableWatch,
 		WatchInterval:      cfg.watchInterval,
 		ClientProbe:        cfg.clientProbe,
 		OpenPath:           cfg.openPathFn,
@@ -89,8 +84,11 @@ func newNativeService(cfg nativeServiceConfig) *NativeService {
 		OnLiveUpdate: func(payload session.LiveUpdate) {
 			_ = LiveUpdated.Broadcast(payload)
 		},
-		OnExportProgress: func(p offline.ExportProgress) {
-			_ = OfflineExportProgress.Broadcast(p)
+		OnOpenExportProgress: func(p openexport.OpenExportProgress) {
+			_ = OpenExportProgress.Broadcast(p)
+		},
+		OnKGSyncProgress: func(p kg.SyncProgress) {
+			_ = KGSyncProgress.Broadcast(p)
 		},
 	})
 	return &NativeService{ctrl: ctrl}
@@ -117,11 +115,7 @@ func (s *NativeService) shutdown() {
 	s.ctrl.Shutdown()
 }
 
-func (s *NativeService) isOffline() bool {
-	return s.ctrl.IsOffline()
-}
-
-// GetAppStatus returns live Xingyun client status, mirror readiness, offline bundle status, key guidance, media origin URL, and counts.
+// GetAppStatus returns live Xingyun client status, mirror readiness, key guidance, media origin URL, and counts.
 func (s *NativeService) GetAppStatus() AppStatus {
 	return s.ctrl.GetAppStatus()
 }
@@ -327,59 +321,6 @@ func (s *NativeService) OpenWeComContainerDir() error {
 	return s.ctrl.OpenWeComContainerDir()
 }
 
-// PickOfflineDirectory opens a native OS folder picker for selecting an offline bundle destination ("export")
-// or an existing offline bundle directory ("open"). Returns "" if the user cancels.
-func (s *NativeService) PickOfflineDirectory(_ context.Context, purpose string) (string, error) {
-	isExport := strings.EqualFold(strings.TrimSpace(purpose), "export")
-	title := "选择离线副本目录"
-	if isExport {
-		title = "选择离线副本导出位置"
-	}
-
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:            s.mainWindow(),
-		Title:             title,
-		DefaultPath:       s.ctrl.ResolvePickerDefaultDir(isExport),
-		Directory:         true,
-		CreateDirectories: isExport,
-	})
-	if err != nil {
-		return "", err
-	}
-	if len(paths) == 0 {
-		return "", nil
-	}
-	return strings.TrimSpace(paths[0]), nil
-}
-
-// InspectOfflineBundle validates dir as a portable offline bundle and returns its manifest metadata.
-func (s *NativeService) InspectOfflineBundle(dir string) (*offline.Manifest, error) {
-	return offline.ValidateBundleDir(dir)
-}
-
-// StartOfflineExport launches an asynchronous, cancellable portable offline bundle export from
-// the active live mirrors, streaming throttled progress via the offline:progress event.
-func (s *NativeService) StartOfflineExport(ctx context.Context, req OfflineExportReq) error {
-	return s.ctrl.StartOfflineExport(ctx, req)
-}
-
-// CancelOfflineExport cancels an active background offline bundle export if one is running.
-func (s *NativeService) CancelOfflineExport() error {
-	return s.ctrl.CancelOfflineExport()
-}
-
-// SwitchDataSource switches cleanly between "live" WeCom mirrors and "offline" portable bundle mode,
-// persisting the user's choice in config.json and broadcasting LiveUpdated.
-func (s *NativeService) SwitchDataSource(ctx context.Context, mode string, bundleDir string) (AppStatus, error) {
-	return s.ctrl.SwitchDataSource(ctx, mode, bundleDir)
-}
-
-// OpenOfflineBundleDir opens the specified (or active/default) offline bundle directory in the OS file manager.
-// Only validated offline bundle directories or known configured bundle paths are allowed (never macOS .app bundles).
-func (s *NativeService) OpenOfflineBundleDir(dir string) error {
-	return s.ctrl.OpenOfflineBundleDir(dir)
-}
-
 // GetMacPermissions reports macOS Full Disk Access status, floating drag guide state, SIP status, and in-app elevation capability.
 func (s *NativeService) GetMacPermissions() MacPermissionsStatus {
 	s.mu.Lock()
@@ -459,4 +400,99 @@ func (s *NativeService) ExtractKeysInApp(ctx context.Context) (KeyExtractActionR
 		_, _ = s.ctrl.RefreshLive(ctx)
 	}
 	return res, nil
+}
+
+// GetKGStatus returns the current RelateDB knowledge graph & WeMM-Embedding-Omni-3B status snapshot.
+func (s *NativeService) GetKGStatus(ctx context.Context, probeEndpoint bool) kg.Status {
+	return s.ctrl.KG().Status(ctx, probeEndpoint)
+}
+
+// SaveKGConfig persists KG & multimodal vector configuration and applies it immediately to the runtime engine.
+func (s *NativeService) SaveKGConfig(ctx context.Context, cfg kg.Config) (kg.Status, error) {
+	return s.ctrl.SaveKGConfig(ctx, cfg)
+}
+
+// StartKGSync begins an incremental (or full rebuild) graph & 5-modality vector synchronization job.
+func (s *NativeService) StartKGSync(ctx context.Context, fullRebuild bool) error {
+	return s.ctrl.StartKGSync(ctx, fullRebuild)
+}
+
+// CancelKGSync cancels an active background KG sync job if running.
+func (s *NativeService) CancelKGSync() error {
+	s.ctrl.KG().CancelSync()
+	return nil
+}
+
+// SearchKG executes unified 5-modality (text/image/audio/video/file) and graph-constrained hybrid WRRF search.
+func (s *NativeService) SearchKG(ctx context.Context, req kg.SearchReq) (kg.SearchResult, error) {
+	return s.ctrl.KG().Search(ctx, req)
+}
+
+// GetKGInsights returns SNA collaboration pairs, cross-group bridges, MD5 propagations, and document version lineages.
+func (s *NativeService) GetKGInsights(ctx context.Context) (kg.InsightsResp, error) {
+	return s.ctrl.KG().Insights(ctx)
+}
+
+// FindKGExperts locates domain experts for a topic using semantic vectors + graph participation.
+func (s *NativeService) FindKGExperts(ctx context.Context, topic string, limit int) (kg.ExpertResp, error) {
+	return s.ctrl.KG().FindExperts(ctx, topic, limit)
+}
+
+// GetKGSemanticInsights computes Phase 3 Topic Evolution River, 5-Axis Operational Archetype Radar,
+// and Cross-MD5 Visual Near-Duplicates from RelateDB's stored FLOAT16 vectors.
+func (s *NativeService) GetKGSemanticInsights(ctx context.Context, year string) (kg.SemanticInsightsResp, error) {
+	return s.ctrl.KG().SemanticInsights(ctx, year)
+}
+
+// TestKGMCP probes the running local read-only RelateDB Streamable HTTP MCP server (`initialize` + `tools/list`).
+func (s *NativeService) TestKGMCP(ctx context.Context) kg.MCPProbeResp {
+	return s.ctrl.KG().TestMCP(ctx)
+}
+
+// RotateKGMCPToken mints a fresh 256-bit persistent MCP Bearer token, saves it to config.json, and restarts the MCP gateway.
+func (s *NativeService) RotateKGMCPToken(ctx context.Context) (kg.Status, error) {
+	return s.ctrl.RotateKGMCPToken(ctx)
+}
+
+// GetOpenExportDefaultDir returns a fresh timestamped default output directory for open data export.
+func (s *NativeService) GetOpenExportDefaultDir() string {
+	return s.ctrl.DefaultOpenExportDir()
+}
+
+// PickOpenExportDirectory opens a native OS folder picker for choosing an open data export output directory.
+func (s *NativeService) PickOpenExportDirectory(_ context.Context) (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:            s.mainWindow(),
+		Title:             "选择开放数据导出目录",
+		DefaultPath:       s.ctrl.ResolveOpenExportPickerDir(),
+		Directory:         true,
+		CreateDirectories: true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return strings.TrimSpace(paths[0]), nil
+}
+
+// StartOpenExport launches an asynchronous, cancellable open data export (JSONL / CSV / SQLite / viewer.html / media).
+func (s *NativeService) StartOpenExport(ctx context.Context, req openexport.OpenExportRequest) error {
+	return s.ctrl.StartOpenExport(ctx, req)
+}
+
+// CancelOpenExport cancels an active background open data export if running.
+func (s *NativeService) CancelOpenExport() error {
+	return s.ctrl.CancelOpenExport()
+}
+
+// GetOpenExportState returns the latest snapshot of the background open data export task.
+func (s *NativeService) GetOpenExportState() openexport.OpenExportProgress {
+	return s.ctrl.OpenExportState()
+}
+
+// OpenExportedPath opens a validated open data export directory or its standalone viewer.html.
+func (s *NativeService) OpenExportedPath(dir string, openViewerHTML bool) error {
+	return s.ctrl.OpenExportedPath(dir, openViewerHTML)
 }

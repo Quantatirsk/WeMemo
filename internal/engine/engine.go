@@ -19,7 +19,6 @@ import (
 	"wememo/internal/analytics"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
-	"wememo/internal/offline"
 	"wememo/internal/platform"
 	"wememo/internal/protobuf"
 	"wememo/internal/storage"
@@ -135,8 +134,6 @@ type Engine struct {
 	resolver          *media.Resolver
 	mediaServer       *media.MediaServer
 	ownsMediaServer   bool
-	offlineMediaDB    *sql.DB
-	offlineBundleDir  string
 	insightsCachePath string
 	avatarCacheDir    string
 	state             *engineState
@@ -186,90 +183,8 @@ func (e *Engine) ensureMedia() error {
 	mgr := e.mgr
 	res := e.resolver
 	srv := e.mediaServer
-	curOffDir := e.offlineBundleDir
-	curOffDB := e.offlineMediaDB
 	avatarCacheDir := e.avatarCacheDir
 	e.mu.RUnlock()
-
-	if mgr != nil && mgr.IsOffline() {
-		bundleDir := mgr.OfflineBundleDir()
-		createdRes := false
-		if res == nil {
-			res = media.NewResolver(media.ResolverConfig{})
-			createdRes = true
-		}
-		var newSrv *media.MediaServer
-		if srv == nil {
-			var err error
-			newSrv, err = media.NewMediaServer(res)
-			if err != nil {
-				return err
-			}
-			srv = newSrv
-		}
-
-		needOpenOffDB := curOffDir != bundleDir || curOffDB == nil
-		var openedOffDB *sql.DB
-		if needOpenOffDB && bundleDir != "" {
-			idxPath := filepath.Join(bundleDir, "db", "offline_media.sqlite")
-			if db, err := openOfflineReadOnlySQLite(idxPath); err == nil {
-				openedOffDB = db
-			}
-		}
-
-		var oldOffDB *sql.DB
-		var unusedSrv *media.MediaServer
-		e.mu.Lock()
-		if createdRes && e.resolver == nil {
-			e.resolver = res
-		} else if e.resolver != nil {
-			res = e.resolver
-		}
-		if newSrv != nil {
-			if e.mediaServer == nil {
-				e.mediaServer = newSrv
-				e.ownsMediaServer = true
-				srv = newSrv
-			} else {
-				unusedSrv = newSrv
-				srv = e.mediaServer
-			}
-		}
-		if needOpenOffDB {
-			oldOffDB = e.offlineMediaDB
-			e.offlineMediaDB = openedOffDB
-			e.offlineBundleDir = bundleDir
-		} else {
-			openedOffDB = e.offlineMediaDB
-		}
-		e.mu.Unlock()
-
-		if oldOffDB != nil {
-			_ = oldOffDB.Close()
-		}
-		if unusedSrv != nil {
-			_ = unusedSrv.Close()
-		}
-
-		res.SetOfflineBundle(bundleDir, openedOffDB)
-		if srv != nil {
-			srv.SetOfflineMode(true, filepath.Join(bundleDir, "avatars"))
-			srv.SetVideoCacheDir(platform.VideoCacheDir())
-		}
-		return nil
-	}
-
-	// Live mode: release any previously opened offline media index handle.
-	if curOffDB != nil || curOffDir != "" {
-		e.mu.Lock()
-		oldOffDB := e.offlineMediaDB
-		e.offlineMediaDB = nil
-		e.offlineBundleDir = ""
-		e.mu.Unlock()
-		if oldOffDB != nil {
-			_ = oldOffDB.Close()
-		}
-	}
 
 	var fmDB, siDB *sql.DB
 	var layout *platform.WeComLayout
@@ -295,8 +210,7 @@ func (e *Engine) ensureMedia() error {
 		res = media.NewResolver(cfg)
 		createdRes = true
 	} else {
-		wasOffline := res.IsOffline()
-		if layout != nil && (wasOffline || res.ContainerRoot() == "") {
+		if layout != nil && res.ContainerRoot() == "" {
 			res.ConfigureLive(media.ResolverConfig{
 				ContainerRoot:  layout.ContainerRoot,
 				WeComRoot:      layout.WeComRoot,
@@ -306,9 +220,6 @@ func (e *Engine) ensureMedia() error {
 				StorageIndexDB: siDB,
 			})
 		} else {
-			if wasOffline {
-				res.ClearOfflineBundle()
-			}
 			res.SetDBs(fmDB, siDB)
 		}
 	}
@@ -347,7 +258,6 @@ func (e *Engine) ensureMedia() error {
 	}
 
 	if srv != nil {
-		srv.SetOfflineMode(false, "")
 		if avatarCacheDir != "" {
 			srv.SetAvatarCacheDir(avatarCacheDir)
 		}
@@ -356,100 +266,20 @@ func (e *Engine) ensureMedia() error {
 	return nil
 }
 
-func openOfflineReadOnlySQLite(path string) (*sql.DB, error) {
-	st, err := os.Stat(path)
-	if err != nil || st.IsDir() {
-		return nil, os.ErrNotExist
-	}
-	return storage.OpenReadOnlySQLite(context.Background(), path, 4, 2)
-}
-
-// SwitchToOffline validates bundleDir, opens its plaintext SQLite databases read-only,
-// reconfigures media/avatar delivery into air-gapped offline mode, and reloads in-memory indexes.
-func (e *Engine) SwitchToOffline(ctx context.Context, bundleDir string) (*offline.Manifest, error) {
-	e.reloadMu.Lock()
-	defer e.reloadMu.Unlock()
-
-	if e.mgr == nil {
-		return nil, errors.New("镜像管理器未初始化")
-	}
-	manifest, err := offline.ValidateBundleDir(bundleDir)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.mgr.OpenOfflineBundle(ctx, bundleDir); err != nil {
-		return nil, err
-	}
-
-	e.mu.Lock()
-	oldOffDB := e.offlineMediaDB
-	e.offlineMediaDB = nil
-	e.offlineBundleDir = ""
-	e.stateEpoch++
-	e.glimmerStats = nil
-	e.mu.Unlock()
-	if oldOffDB != nil {
-		_ = oldOffDB.Close()
-	}
-
-	if err := e.reloadLocked(ctx); err != nil {
-		return nil, err
-	}
-	return manifest, nil
-}
-
-// SwitchToLive switches the underlying Manager back to live WeCom mirror mode,
-// closes any offline media index handle, reconfigures live media resolution, and reloads indexes.
-func (e *Engine) SwitchToLive(ctx context.Context) error {
-	e.reloadMu.Lock()
-	defer e.reloadMu.Unlock()
-
-	if e.mgr == nil {
-		return errors.New("镜像管理器未初始化")
-	}
-	if err := e.mgr.SwitchToLive(ctx); err != nil {
-		return err
-	}
-
-	e.mu.Lock()
-	oldOffDB := e.offlineMediaDB
-	e.offlineMediaDB = nil
-	e.offlineBundleDir = ""
-	e.stateEpoch++
-	e.glimmerStats = nil
-	e.mu.Unlock()
-	if oldOffDB != nil {
-		_ = oldOffDB.Close()
-	}
-
-	return e.reloadLocked(ctx)
-}
-
-// Close releases resources owned by Engine (such as the loopback MediaServer and offline media index DB).
+// Close releases resources owned by Engine (such as the loopback MediaServer).
 // It does not close mirror.Manager because ownership stays with the caller.
 func (e *Engine) Close() error {
 	e.mu.Lock()
 	srv := e.mediaServer
 	owns := e.ownsMediaServer
-	offDB := e.offlineMediaDB
 	e.mediaServer = nil
 	e.ownsMediaServer = false
-	e.offlineMediaDB = nil
-	e.offlineBundleDir = ""
 	e.mu.Unlock()
 
-	var firstErr error
-	if offDB != nil {
-		if err := offDB.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
 	if owns && srv != nil {
-		if err := srv.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		return srv.Close()
 	}
-	return firstErr
+	return nil
 }
 
 // Resolver returns the container media Resolver.
@@ -475,22 +305,6 @@ func (e *Engine) MediaBaseURL() string {
 		return ""
 	}
 	return srv.BaseURL()
-}
-
-// IsOffline reports whether the underlying mirror manager is serving a portable offline bundle.
-func (e *Engine) IsOffline() bool {
-	if e == nil || e.mgr == nil {
-		return false
-	}
-	return e.mgr.IsOffline()
-}
-
-// OfflineBundleDir returns the active offline bundle directory, or "" in live mode.
-func (e *Engine) OfflineBundleDir() string {
-	if e == nil || e.mgr == nil {
-		return ""
-	}
-	return e.mgr.OfflineBundleDir()
 }
 
 // Layout returns the active discovered WeCom layout, or nil if unavailable.
@@ -548,7 +362,7 @@ func (e *Engine) WatchMirror(ctx context.Context, period time.Duration, onChange
 		return
 	}
 	e.mgr.Watch(ctx, period, func(changed []string) {
-		if len(changed) == 0 || e.mgr.IsOffline() || ctx.Err() != nil {
+		if len(changed) == 0 || ctx.Err() != nil {
 			return
 		}
 		if err := e.Reload(ctx); err != nil {
@@ -559,23 +373,6 @@ func (e *Engine) WatchMirror(ctx context.Context, period time.Duration, onChange
 			onChanged(changed)
 		}
 	})
-}
-
-// ExportOfflineBundle exports a portable offline bundle from the active live mirror,
-// automatically precomputing Glimmer (拾光) stats and passing Engine's media resolver & avatar fetcher.
-func (e *Engine) ExportOfflineBundle(ctx context.Context, opts offline.ExportOptions) (*offline.Manifest, error) {
-	if e == nil || e.mgr == nil {
-		return nil, errors.New("镜像管理器未初始化")
-	}
-	insights, _ := e.GetGlimmerStats()
-	return offline.ExportBundle(
-		ctx,
-		e.mgr,
-		e.Resolver(),
-		e.MediaServer(),
-		insights,
-		opts,
-	)
 }
 
 // Counts returns high-level entity counts from the latest loaded snapshot.
@@ -637,8 +434,7 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 		return nil
 	}
 
-	isOffline := mgr.IsOffline()
-	if resolver != nil && !isOffline {
+	if resolver != nil {
 		resolver.SetDBs(mgr.DB(mirror.DBFileMapping), mgr.DB(mirror.DBLocalStorageIndex))
 	}
 
@@ -698,7 +494,7 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 	}
 
 	// Task D: Single ReadDir snapshot of Cache/temp filenames to avoid thousands of negative stat/EvalSymlinks calls
-	if resolver != nil && !isOffline {
+	if resolver != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1485,15 +1281,11 @@ func (e *Engine) userAvatarURL(st *engineState, uid int64) string {
 	}
 	e.mu.RLock()
 	mediaSrv := e.mediaServer
-	mgr := e.mgr
 	e.mu.RUnlock()
 	if mediaSrv == nil {
 		return ""
 	}
 	key := "u_" + strconv.FormatInt(uid, 10)
-	if mgr != nil && mgr.IsOffline() {
-		return mediaSrv.OfflineAvatarURL(key)
-	}
 	raw := st.userAvatars[uid]
 	if raw == "" {
 		return ""
@@ -1505,13 +1297,9 @@ func (e *Engine) remoteIconURL(key, rawURL string) string {
 	e.mu.RLock()
 	resolver := e.resolver
 	mediaSrv := e.mediaServer
-	mgr := e.mgr
 	e.mu.RUnlock()
 	if mediaSrv == nil {
 		return ""
-	}
-	if mgr != nil && mgr.IsOffline() {
-		return mediaSrv.OfflineAvatarURL(key)
 	}
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
@@ -1577,28 +1365,10 @@ func (e *Engine) resolveConvAvatarURL(
 	if mediaSrv == nil {
 		return ""
 	}
-	isOffline := e.mgr != nil && e.mgr.IsOffline()
 	switch convType {
 	case 0:
 		return e.userAvatarURL(st, rid)
 	case 1:
-		if isOffline {
-			if hasAtLeastTwoAvatarURLs(sortedAvatarURLs) {
-				if hash := media.GroupAvatarMD5(sortedAvatarURLs); hash != "" {
-					if u := mediaSrv.OfflineAvatarURL("grp_" + hash); u != "" {
-						return u
-					}
-				}
-			}
-			if hasAtLeastTwoAvatarURLs(rawAvatarURLs) {
-				if hash := media.GroupAvatarMD5(rawAvatarURLs); hash != "" {
-					if u := mediaSrv.OfflineAvatarURL("grp_" + hash); u != "" {
-						return u
-					}
-				}
-			}
-			return ""
-		}
 		if resolver == nil || len(tempFiles) == 0 {
 			return ""
 		}
@@ -1617,9 +1387,6 @@ func (e *Engine) resolveConvAvatarURL(
 			}
 		}
 	case 6:
-		if isOffline {
-			return mediaSrv.OfflineAvatarURL("app_" + strconv.FormatInt(rid, 10))
-		}
 		u := strings.TrimSpace(appIconURL)
 		if u == "" {
 			return ""

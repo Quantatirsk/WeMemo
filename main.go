@@ -37,22 +37,22 @@ var trayTemplateIconPNG []byte
 
 func main() {
 	var (
-		flagVersion            = flag.Bool("version", false, "打印版本信息")
-		flagSource             = flag.String("source", "", "指定三峡行云数据根目录（默认自动检测）")
-		flagPID                = flag.Int("pid", 0, "手动指定运行中的三峡行云进程 PID（可选，默认自动发现）")
-		flagOffline            = flag.String("offline", "", "直接打开指定目录的离线副本（只读免密钥）")
-		flagDoctor             = flag.Bool("doctor", false, "运行环境、签名与数据库密钥诊断")
-		flagKeyExtract         = flag.Bool("key-extract", false, "只读提取并缓存当前运行的三峡行云数据库密钥")
-		flagKeysOut            = flag.String("keys-out", "", "额外将校验后的 keys.json 导出一份到指定路径（便于跨机拷贝）")
-		flagKeyStatus          = flag.Bool("key-status", false, "查看本机密钥缓存命中状态")
-		flagKeyClear           = flag.Bool("key-clear", false, "清空本机主密钥缓存文件")
-		flagGlimmer            = flag.Bool("glimmer", false, "直接打开拾光窗口")
-		flagExportOffline      = flag.String("export-offline", "", "无界面一键导出完整便携离线副本到指定目录（支持旧版统信 Linux）")
-		flagIncludeLargeFiles  = flag.Bool("include-large-files", true, "离线副本包含超过 20 MiB 的大附件（默认 true）")
-		flagSkipNetworkAvatars = flag.Bool("skip-network-avatars", false, "跳过联网下载远程头像（内网/断网机器建议开启）")
-		flagNoKeyExtract       = flag.Bool("no-key-extract", false, "导出离线副本时不扫描进程内存，仅使用明文库或已有 keys.json")
-		flagFallbackWeb        = flag.Bool("fallback-web", false, "以本地浏览器离线采集引导页模式启动")
-		flagFallbackCLI        = flag.Bool("fallback-cli", false, "以终端交互式离线采集向导模式启动")
+		flagVersion       = flag.Bool("version", false, "打印版本信息")
+		flagSource        = flag.String("source", "", "指定三峡行云数据根目录（默认自动检测）")
+		flagPID           = flag.Int("pid", 0, "手动指定运行中的三峡行云进程 PID（可选，默认自动发现）")
+		flagDoctor        = flag.Bool("doctor", false, "运行环境、签名与数据库密钥诊断")
+		flagKeyExtract    = flag.Bool("key-extract", false, "只读提取并缓存当前运行的三峡行云数据库密钥")
+		flagKeysOut       = flag.String("keys-out", "", "额外将校验后的 keys.json 导出一份到指定路径（便于跨机拷贝）")
+		flagKeyStatus     = flag.Bool("key-status", false, "查看本机密钥缓存命中状态")
+		flagKeyClear      = flag.Bool("key-clear", false, "清空本机主密钥缓存文件")
+		flagGlimmer       = flag.Bool("glimmer", false, "直接打开拾光窗口")
+		flagExportHTML    = flag.String("export-html", "", "无界面一键导出离线 HTML 查看器与 JSONL 开放数据到指定目录（支持旧版统信 Linux 直接在浏览器打开）")
+		flagMediaMode     = flag.String("media-mode", "light", "离线 HTML 导出的媒体策略：light（默认，图片、语音与文档，跳过视频）/ full（全部媒体含视频）/ none（仅文本）")
+		flagIncludeCSV    = flag.Bool("include-csv", false, "离线 HTML 导出时同时生成 CSV 文件")
+		flagIncludeSQLite = flag.Bool("include-sqlite", false, "离线 HTML 导出时同时生成扁平 SQLite 分析库")
+		flagNoKeyExtract  = flag.Bool("no-key-extract", false, "导出时不扫描进程内存，仅使用明文库或已有 keys.json")
+		flagFallbackWeb   = flag.Bool("fallback-web", false, "以本地浏览器离线 HTML 导出引导页模式启动")
+		flagFallbackCLI   = flag.Bool("fallback-cli", false, "以终端交互式离线 HTML 导出向导模式启动")
 	)
 	flag.Parse()
 
@@ -83,31 +83,32 @@ func main() {
 		return
 	}
 
-	exportReq := session.ExportRequest{
-		SourceRoot:         *flagSource,
-		TargetDir:          *flagExportOffline,
-		KeysOut:            *flagKeysOut,
-		IncludeLargeFiles:  *flagIncludeLargeFiles,
-		SkipNetworkAvatars: *flagSkipNetworkAvatars,
-		NoKeyExtract:       *flagNoKeyExtract,
+	exportReq := session.HeadlessExportRequest{
+		SourceRoot:    *flagSource,
+		TargetDir:     *flagExportHTML,
+		KeysOut:       *flagKeysOut,
+		MediaMode:     *flagMediaMode,
+		IncludeCSV:    *flagIncludeCSV,
+		IncludeSQLite: *flagIncludeSQLite,
+		NoKeyExtract:  *flagNoKeyExtract,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if strings.TrimSpace(*flagExportOffline) != "" {
-		os.Exit(runCLIExportOffline(ctx, exportReq))
+	if strings.TrimSpace(*flagExportHTML) != "" {
+		os.Exit(runCLIExportHTML(ctx, exportReq))
 	}
 	if *flagFallbackWeb {
-		os.Exit(runFallbackWebGuide(ctx, "手动启用本地浏览器离线采集模式", exportReq))
+		os.Exit(runFallbackWebGuide(ctx, "手动启用本地浏览器离线 HTML 导出模式", exportReq))
 	}
 	if *flagFallbackCLI {
-		os.Exit(runInteractiveCLIFallback(ctx, "手动启用终端离线采集向导", exportReq))
+		os.Exit(runInteractiveCLIFallback(ctx, "手动启用终端离线 HTML 导出向导", exportReq))
 	}
 
 	// Preserve `MYGO_GENERATE=src/mygo.ts go run .` code generation path unconditionally.
 	if os.Getenv("MYGO_GENERATE") != "" {
-		if err := runDesktopApp(*flagSource, *flagOffline, *flagGlimmer); err != nil {
+		if err := runDesktopApp(*flagSource, *flagGlimmer); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -118,7 +119,7 @@ func main() {
 		os.Exit(runUnsupportedGUIFallback(ctx, reason, exportReq))
 	}
 
-	if err := runDesktopApp(*flagSource, *flagOffline, *flagGlimmer); err != nil {
+	if err := runDesktopApp(*flagSource, *flagGlimmer); err != nil {
 		if runtime.GOOS == "linux" && isDesktopGUIUnsupportedErr(err) {
 			os.Exit(runUnsupportedGUIFallback(ctx, err.Error(), exportReq))
 		}
@@ -139,7 +140,7 @@ func preflightDesktopGUISupport() string {
 	return ""
 }
 
-func runDesktopApp(sourceRoot string, offlineDir string, openGlimmerOnly bool) error {
+func runDesktopApp(sourceRoot string, openGlimmerOnly bool) error {
 	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 	if web, err := fs.Sub(distFS, "dist"); err == nil {
@@ -153,7 +154,6 @@ func runDesktopApp(sourceRoot string, offlineDir string, openGlimmerOnly bool) e
 		mirrorOpts: mirror.Options{
 			CustomRoot: sourceRoot,
 		},
-		initialOfflineDir: offlineDir,
 	})
 	mygo.Bind(svc)
 
@@ -224,11 +224,7 @@ func runDesktopApp(sourceRoot string, offlineDir string, openGlimmerOnly bool) e
 			}},
 			mygo.Separator(),
 			{Label: revealDataDirMenuLabel(), Click: func(*mygo.MenuItem, *mygo.Window) {
-				if svc.isOffline() {
-					_ = svc.OpenOfflineBundleDir("")
-				} else {
-					_ = svc.OpenWeComContainerDir()
-				}
+				_ = svc.OpenWeComContainerDir()
 			}},
 			mygo.Separator(),
 			{Label: "退出" + platform.AppName, Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -261,11 +257,7 @@ func runDesktopApp(sourceRoot string, offlineDir string, openGlimmerOnly bool) e
 				}},
 				mygo.Separator(),
 				{Label: revealDataDirMenuLabel(), Click: func(*mygo.MenuItem, *mygo.Window) {
-					if svc.isOffline() {
-						_ = svc.OpenOfflineBundleDir("")
-					} else {
-						_ = svc.OpenWeComContainerDir()
-					}
+					_ = svc.OpenWeComContainerDir()
 				}},
 				mygo.Separator(),
 				{Role: mygo.RoleClose},

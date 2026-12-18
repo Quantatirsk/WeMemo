@@ -63,19 +63,17 @@ type DBStatus struct {
 
 // MirrorStatus reports manager readiness, key state, timings, and per-DB status.
 type MirrorStatus struct {
-	State            MirrorState         `json:"state"`
-	Ready            bool                `json:"ready"`
-	NeedsKey         bool                `json:"needsKey"`
-	DataSourceMode   string              `json:"dataSourceMode"`
-	OfflineBundleDir string              `json:"offlineBundleDir,omitempty"`
-	ProfileHash      string              `json:"profileHash"`
-	SaasHash         string              `json:"saasHash,omitempty"`
-	CacheDir         string              `json:"cacheDir"`
-	LastRefreshUnix  int64               `json:"lastRefreshUnix"`
-	LastRefreshMs    int64               `json:"lastRefreshMs"`
-	DBStatuses       map[string]DBStatus `json:"dbStatuses"`
-	MissingKeyDBs    []string            `json:"missingKeyDbs,omitempty"`
-	LastError        string              `json:"lastError,omitempty"`
+	State           MirrorState         `json:"state"`
+	Ready           bool                `json:"ready"`
+	NeedsKey        bool                `json:"needsKey"`
+	ProfileHash     string              `json:"profileHash"`
+	SaasHash        string              `json:"saasHash,omitempty"`
+	CacheDir        string              `json:"cacheDir"`
+	LastRefreshUnix int64               `json:"lastRefreshUnix"`
+	LastRefreshMs   int64               `json:"lastRefreshMs"`
+	DBStatuses      map[string]DBStatus `json:"dbStatuses"`
+	MissingKeyDBs   []string            `json:"missingKeyDbs,omitempty"`
+	LastError       string              `json:"lastError,omitempty"`
 }
 
 // Options configures a mirror Manager.
@@ -139,23 +137,21 @@ type Manager struct {
 	refreshMu sync.Mutex
 	reapMu    sync.Mutex
 
-	mu               sync.RWMutex
-	mode             string
-	offlineBundleDir string
-	layout           *platform.WeComLayout
-	mirrorDir        string
-	slots            map[string]*dbSlot
-	retired          []retiredHandle
-	nextGen          uint64
-	reapTimer        *time.Timer
-	state            MirrorState
-	lastRefreshUnix  int64
-	lastRefreshMs    int64
-	lastError        string
-	closed           bool
+	mu              sync.RWMutex
+	layout          *platform.WeComLayout
+	mirrorDir       string
+	slots           map[string]*dbSlot
+	retired         []retiredHandle
+	nextGen         uint64
+	reapTimer       *time.Timer
+	state           MirrorState
+	lastRefreshUnix int64
+	lastRefreshMs   int64
+	lastError       string
+	closed          bool
 }
 
-// NewManager creates a new mirror Manager. Call Open(ctx) or OpenOfflineBundle(ctx, dir) to initialize.
+// NewManager creates a new mirror Manager. Call Open(ctx) to initialize.
 func NewManager(opts Options) *Manager {
 	cacheRoot := strings.TrimSpace(opts.CacheDir)
 	if cacheRoot == "" {
@@ -174,7 +170,6 @@ func NewManager(opts Options) *Manager {
 		cacheRoot:   cacheRoot,
 		keyStore:    ks,
 		gracePeriod: grace,
-		mode:        platform.DataSourceLive,
 		layout:      opts.Layout,
 		slots:       make(map[string]*dbSlot),
 		state:       StateUninitialized,
@@ -205,23 +200,6 @@ func (m *Manager) scheduleRetiredReapLocked() {
 	m.reapTimer = time.AfterFunc(delay, func() {
 		m.reapRetired(false)
 	})
-}
-
-// IsOffline reports whether the Manager is currently serving a portable offline bundle.
-func (m *Manager) IsOffline() bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.mode == platform.DataSourceOffline
-}
-
-// OfflineBundleDir returns the active offline bundle directory, or "" when in live mode.
-func (m *Manager) OfflineBundleDir() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.mode != platform.DataSourceOffline {
-		return ""
-	}
-	return m.offlineBundleDir
 }
 
 // Layout returns the discovered WeComLayout (may be nil before Open).
@@ -263,37 +241,6 @@ func (m *Manager) Open(ctx context.Context) error {
 			m.lastRefreshUnix = time.Now().Unix()
 			m.lastRefreshMs = time.Since(start).Milliseconds()
 			m.mu.Unlock()
-			return err
-		}
-		layout = discovered
-	}
-
-	return m.openLiveLocked(ctx, layout, start)
-}
-
-// SwitchToLive resets offline mode back to live mode, re-discovers WeComLayout
-// (or restores Options.Layout when explicitly configured), and opens live mirrors.
-func (m *Manager) SwitchToLive(ctx context.Context) error {
-	m.refreshMu.Lock()
-	defer m.refreshMu.Unlock()
-
-	start := time.Now()
-	m.reapRetired(false)
-
-	m.mu.RLock()
-	closed := m.closed
-	m.mu.RUnlock()
-	if closed {
-		return errors.New("mirror manager 已关闭")
-	}
-
-	var layout *platform.WeComLayout
-	if m.opts.Layout != nil {
-		cp := *m.opts.Layout
-		layout = &cp
-	} else {
-		discovered, err := platform.DiscoverWeComLayout(m.opts.CustomRoot)
-		if err != nil {
 			return err
 		}
 		layout = discovered
@@ -419,175 +366,9 @@ func (m *Manager) openLiveLocked(ctx context.Context, layout *platform.WeComLayo
 		}
 	}
 	m.slots = newSlots
-	m.mode = platform.DataSourceLive
-	m.offlineBundleDir = ""
 	m.lastRefreshUnix = now.Unix()
 	m.lastRefreshMs = time.Since(start).Milliseconds()
 	m.recomputeStateLocked()
-	m.scheduleRetiredReapLocked()
-	m.mu.Unlock()
-
-	return nil
-}
-
-// OpenOfflineBundle opens plaintext SQLite databases from a portable offline bundle directory
-// strictly read-only without requiring keys.json or a local WeCom installation.
-func (m *Manager) OpenOfflineBundle(ctx context.Context, bundleDir string) error {
-	m.refreshMu.Lock()
-	defer m.refreshMu.Unlock()
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	start := time.Now()
-	m.reapRetired(false)
-
-	m.mu.RLock()
-	closed := m.closed
-	m.mu.RUnlock()
-	if closed {
-		return errors.New("mirror manager 已关闭")
-	}
-
-	dir := strings.TrimSpace(bundleDir)
-	if dir == "" {
-		return errors.New("离线副本目录路径为空")
-	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = filepath.Clean(abs)
-	} else {
-		dir = filepath.Clean(dir)
-	}
-	st, err := os.Stat(dir)
-	if err != nil {
-		return fmt.Errorf("无法访问离线副本目录: %w", err)
-	}
-	if !st.IsDir() {
-		return errors.New("离线副本路径不是目录")
-	}
-
-	dbDir := filepath.Join(dir, "db")
-	for _, reqName := range []string{DBInfo, DBSession} {
-		reqPath := filepath.Join(dbDir, reqName+".sqlite")
-		if !crypto.IsPlaintextSQLite(reqPath) {
-			return fmt.Errorf("离线副本缺少或损坏明文数据库: db/%s.sqlite", reqName)
-		}
-	}
-
-	canonical := platform.CanonicalDBNames()
-	specs := make([]dbSpec, 0, len(canonical))
-	for _, name := range canonical {
-		specs = append(specs, dbSpec{
-			name:     name,
-			path:     filepath.Join(dbDir, name+".sqlite"),
-			required: platform.IsRequiredDB(name),
-		})
-	}
-
-	newSlots := make(map[string]*dbSlot, len(specs))
-	closeOpened := func() {
-		for _, slot := range newSlots {
-			if slot != nil && slot.db != nil {
-				_ = slot.db.Close()
-			}
-		}
-	}
-
-	for _, sp := range specs {
-		if err := ctx.Err(); err != nil {
-			closeOpened()
-			return err
-		}
-
-		slotStart := time.Now()
-		slot := &dbSlot{
-			name:        sp.name,
-			required:    sp.required,
-			srcPath:     sp.path,
-			plaintext:   true,
-			ownedMirror: false,
-			status: DBStatus{
-				Name:       sp.name,
-				SourcePath: sp.path,
-			},
-		}
-
-		fst, serr := os.Stat(sp.path)
-		if serr != nil || fst.IsDir() {
-			if sp.required {
-				closeOpened()
-				return fmt.Errorf("离线副本缺少必需数据库: db/%s.sqlite", sp.name)
-			}
-			slot.status.Mode = "missing"
-			newSlots[sp.name] = slot
-			continue
-		}
-
-		slot.status.Exists = true
-		slot.status.SourceSize = fst.Size()
-
-		if !crypto.IsPlaintextSQLite(sp.path) {
-			if sp.required {
-				closeOpened()
-				return fmt.Errorf("离线副本数据库不是有效的明文 SQLite: db/%s.sqlite", sp.name)
-			}
-			slot.status.Mode = "error"
-			slot.status.Error = "非明文 SQLite 数据库"
-			slot.status.LastSyncMs = time.Since(slotStart).Milliseconds()
-			newSlots[sp.name] = slot
-			continue
-		}
-
-		db, oerr := openMirrorSQLite(ctx, sp.path)
-		if oerr != nil {
-			if sp.required {
-				closeOpened()
-				return fmt.Errorf("打开离线数据库 db/%s.sqlite 失败: %w", sp.name, oerr)
-			}
-			slot.status.Mode = "error"
-			slot.status.Error = oerr.Error()
-			slot.status.LastSyncMs = time.Since(slotStart).Milliseconds()
-			newSlots[sp.name] = slot
-			continue
-		}
-
-		slot.db = db
-		slot.mirrorPath = sp.path
-		slot.status = DBStatus{
-			Name:         sp.name,
-			SourcePath:   sp.path,
-			MirrorPath:   sp.path,
-			Exists:       true,
-			Readable:     true,
-			Mode:         "plaintext",
-			SourceSize:   fst.Size(),
-			MirrorSize:   fst.Size(),
-			LastSyncMode: "offline",
-			LastSyncMs:   time.Since(slotStart).Milliseconds(),
-		}
-		newSlots[sp.name] = slot
-	}
-
-	now := time.Now()
-	m.mu.Lock()
-	for _, old := range m.slots {
-		if old.db != nil || (old.ownedMirror && old.mirrorPath != "") {
-			m.retired = append(m.retired, retiredHandle{
-				db:         old.db,
-				path:       old.mirrorPath,
-				removeFile: old.ownedMirror,
-				expireAt:   now.Add(m.gracePeriod),
-			})
-		}
-	}
-	m.slots = newSlots
-	m.mode = platform.DataSourceOffline
-	m.offlineBundleDir = dir
-	m.layout = nil
-	m.state = StateReady
-	m.lastRefreshUnix = now.Unix()
-	m.lastRefreshMs = time.Since(start).Milliseconds()
-	m.lastError = ""
 	m.scheduleRetiredReapLocked()
 	m.mu.Unlock()
 
@@ -609,10 +390,6 @@ func (m *Manager) Refresh(ctx context.Context) ([]string, error) {
 	if m.closed {
 		m.mu.RUnlock()
 		return nil, errors.New("mirror manager 已关闭")
-	}
-	if m.mode == platform.DataSourceOffline {
-		m.mu.RUnlock()
-		return nil, nil
 	}
 	mirrorDir := m.mirrorDir
 	if mirrorDir == "" || len(m.slots) == 0 {
@@ -915,6 +692,9 @@ func (m *Manager) Refresh(ctx context.Context) ([]string, error) {
 	m.lastRefreshUnix = now.Unix()
 	m.lastRefreshMs = time.Since(start).Milliseconds()
 	m.recomputeStateLocked()
+	if len(m.retired) > 0 {
+		m.scheduleRetiredReapLocked()
+	}
 	m.mu.Unlock()
 
 	sort.Strings(changed)
@@ -1000,29 +780,23 @@ func (m *Manager) Status() MirrorStatus {
 		saasHash = m.layout.SaasHash
 	}
 
-	mode := m.mode
-	if mode == "" {
-		mode = platform.DataSourceLive
-	}
 	return MirrorStatus{
-		State:            m.state,
-		Ready:            m.state == StateReady,
-		NeedsKey:         m.state == StateNeedsKeyExtraction,
-		DataSourceMode:   mode,
-		OfflineBundleDir: m.offlineBundleDir,
-		ProfileHash:      profHash,
-		SaasHash:         saasHash,
-		CacheDir:         m.mirrorDir,
-		LastRefreshUnix:  m.lastRefreshUnix,
-		LastRefreshMs:    m.lastRefreshMs,
-		DBStatuses:       statuses,
-		MissingKeyDBs:    missingKeys,
-		LastError:        m.lastError,
+		State:           m.state,
+		Ready:           m.state == StateReady,
+		NeedsKey:        m.state == StateNeedsKeyExtraction,
+		ProfileHash:     profHash,
+		SaasHash:        saasHash,
+		CacheDir:        m.mirrorDir,
+		LastRefreshUnix: m.lastRefreshUnix,
+		LastRefreshMs:   m.lastRefreshMs,
+		DBStatuses:      statuses,
+		MissingKeyDBs:   missingKeys,
+		LastError:       m.lastError,
 	}
 }
 
 // Close closes all active and retired SQLite connections and cleans up local mirror files.
-// Never touches any source WeCom files or user offline bundle files.
+// Never touches any source WeCom files.
 func (m *Manager) Close() error {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()

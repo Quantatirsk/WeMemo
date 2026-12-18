@@ -106,38 +106,7 @@ func ExtractKeys(sourceRoot, keysOut string, checkCancel func() error) ExtractKe
 		}
 	}
 
-	// Include encrypted DBs from sibling candidate profiles in the same memory scan pass
-	// so multi-account/multi-directory installations always unlock the currently active profile.
-	scanTargets := append([]string(nil), encrypted...)
-	seen := make(map[string]struct{}, len(scanTargets))
-	for _, p := range scanTargets {
-		seen[p] = struct{}{}
-	}
-	for _, cand := range layout.CandidateProfiles {
-		if cand.Selected || cand.Dir == "" {
-			continue
-		}
-		alt, aerr := platform.DiscoverWeComLayout(cand.Dir)
-		if aerr != nil || alt == nil {
-			continue
-		}
-		for _, d := range alt.DBDescriptors() {
-			p := d.Path
-			if p == "" {
-				continue
-			}
-			if _, dup := seen[p]; dup {
-				continue
-			}
-			if st, serr := os.Stat(p); serr != nil || st.IsDir() {
-				continue
-			}
-			if !crypto.IsPlaintextSQLite(p) {
-				seen[p] = struct{}{}
-				scanTargets = append(scanTargets, p)
-			}
-		}
-	}
+	scanTargets := collectMultiProfileEncryptedDBs(layout, encrypted)
 
 	if len(scanTargets) == 0 {
 		return ExtractKeysResult{
@@ -288,4 +257,42 @@ func FormatProfileCandidatesSummary(layout *platform.WeComLayout) string {
 			tag, i+1, c.Scope, c.Hash, float64(c.SizeBytes)/(1024*1024), sidecar, modStr, selLabel))
 	}
 	return sb.String()
+}
+
+// collectMultiProfileEncryptedDBs collects encrypted DBs from the selected profile plus sibling candidates.
+func collectMultiProfileEncryptedDBs(layout *platform.WeComLayout, primaryEncrypted []string) []string {
+	scanTargets := append([]string(nil), primaryEncrypted...)
+	if layout == nil {
+		return scanTargets
+	}
+	seen := make(map[string]struct{}, len(scanTargets))
+	for _, p := range scanTargets {
+		seen[p] = struct{}{}
+	}
+	for _, cand := range layout.CandidateProfiles {
+		if cand.Selected || cand.Dir == "" {
+			continue
+		}
+		alt, aerr := platform.DiscoverWeComLayout(cand.Dir)
+		if aerr != nil || alt == nil {
+			continue
+		}
+		for _, d := range alt.DBDescriptors() {
+			p := d.Path
+			if p == "" {
+				continue
+			}
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			if st, serr := os.Stat(p); serr != nil || st.IsDir() {
+				continue
+			}
+			if !crypto.IsPlaintextSQLite(p) {
+				seen[p] = struct{}{}
+				scanTargets = append(scanTargets, p)
+			}
+		}
+	}
+	return scanTargets
 }

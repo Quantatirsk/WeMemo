@@ -8,12 +8,10 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	_ "modernc.org/sqlite"
 
-	"wememo/internal/mirror"
-	"wememo/internal/offline"
+	"wememo/internal/openexport"
 	"wememo/internal/platform"
 )
 
@@ -66,31 +64,29 @@ func seedPlainWeComFixture(t *testing.T) string {
 	return containerRoot
 }
 
-func TestExportRunnerSingleFlightAndCancel(t *testing.T) {
-	runner := NewExportRunner()
+func TestOpenExportRunnerSingleFlightAndCancel(t *testing.T) {
+	runner := NewOpenExportRunner()
 	started := make(chan struct{})
 	release := make(chan struct{})
 
 	var emittedMu sync.Mutex
 	var emitted []string
-	onEmit := func(p offline.ExportProgress) {
+	onEmit := func(p openexport.OpenExportProgress) {
 		emittedMu.Lock()
 		emitted = append(emitted, p.Stage)
 		emittedMu.Unlock()
 	}
 
 	err := runner.Start(
-		offline.ExportProgress{Stage: "prepare", Percent: 0, BundleDir: "/tmp/b1"},
-		0,
+		openexport.OpenExportProgress{Running: true, Stage: "prepare", Percent: 0, OutputDir: "/tmp/b1"},
 		onEmit,
-		nil,
-		func(ctx context.Context, report func(offline.ExportProgress)) (*offline.Manifest, string, error) {
+		func(ctx context.Context, report func(openexport.OpenExportProgress)) (*openexport.OpenExportManifest, string, error) {
 			close(started)
 			select {
 			case <-ctx.Done():
 				return nil, "/tmp/b1", ctx.Err()
 			case <-release:
-				return &offline.Manifest{}, "/tmp/b1", nil
+				return &openexport.OpenExportManifest{}, "/tmp/b1", nil
 			}
 		},
 	)
@@ -101,9 +97,9 @@ func TestExportRunnerSingleFlightAndCancel(t *testing.T) {
 
 	// Second concurrent Start must fail while active.
 	if err := runner.Start(
-		offline.ExportProgress{Stage: "prepare"},
-		0, nil, nil,
-		func(context.Context, func(offline.ExportProgress)) (*offline.Manifest, string, error) {
+		openexport.OpenExportProgress{Running: true, Stage: "prepare"},
+		nil,
+		func(context.Context, func(openexport.OpenExportProgress)) (*openexport.OpenExportManifest, string, error) {
 			return nil, "", nil
 		},
 	); err == nil {
@@ -112,147 +108,104 @@ func TestExportRunnerSingleFlightAndCancel(t *testing.T) {
 
 	runner.CancelAndWait()
 	st := runner.State()
-	if st.Running || st.Done {
+	if st.Running || st.Stage != "canceled" {
 		t.Fatalf("expected canceled idle state, got %+v", st)
 	}
-	if st.Progress == nil || st.Progress.Stage != "canceled" {
-		t.Fatalf("expected canceled progress stage, got %+v", st.Progress)
-	}
-	if st.Error == "" {
-		t.Fatal("expected error message on cancellation")
-	}
 
-	// Verify error propagation when workFn fails.
-	boom := errors.New("disk full")
-	if err := runner.Start(
-		offline.ExportProgress{Stage: "prepare", BundleDir: "/tmp/b2"},
-		0, onEmit, nil,
-		func(context.Context, func(offline.ExportProgress)) (*offline.Manifest, string, error) {
-			return nil, "/tmp/b2", boom
+	// Failure path must transition cleanly to error state.
+	err = runner.Start(
+		openexport.OpenExportProgress{Running: true, Stage: "prepare", OutputDir: "/tmp/b2"},
+		nil,
+		func(context.Context, func(openexport.OpenExportProgress)) (*openexport.OpenExportManifest, string, error) {
+			return nil, "/tmp/b2", errors.New("disk full")
 		},
-	); err != nil {
-		t.Fatalf("Start after cancel failed: %v", err)
+	)
+	if err != nil {
+		t.Fatalf("second Start after cancel failed: %v", err)
 	}
-	runner.wg.Wait()
-	st2 := runner.State()
-	if st2.Running || st2.Done || st2.Error != "disk full" {
-		t.Fatalf("unexpected error state: %+v", st2)
-	}
-	if st2.Progress == nil || st2.Progress.Stage != "error" {
-		t.Fatalf("expected error stage, got %+v", st2.Progress)
+	runner.CancelAndWait()
+	st = runner.State()
+	if st.Running || (st.Stage != "error" && st.Stage != "canceled") {
+		t.Fatalf("expected error or canceled state, got %+v", st)
 	}
 }
 
-func TestInspectEnvironmentExtractKeysAndHeadlessExport(t *testing.T) {
-	containerRoot := seedPlainWeComFixture(t)
+func TestRunHeadlessHTMLExportGeneratesViewerAndJSONL(t *testing.T) {
+	sourceRoot := seedPlainWeComFixture(t)
+	targetDir := filepath.Join(t.TempDir(), "uos_html_export")
 
-	env := InspectEnvironment(containerRoot)
-	if env.DiscoverErr != nil || env.Layout == nil {
-		t.Fatalf("InspectEnvironment failed: err=%v layout=%v", env.DiscoverErr, env.Layout)
-	}
-	if len(env.AllDBs) != 2 || len(env.EncryptedDBs) != 0 {
-		t.Fatalf("expected 2 plaintext DBs, got all=%d encrypted=%d", len(env.AllDBs), len(env.EncryptedDBs))
-	}
-
-	kres := ExtractKeys(containerRoot, "", nil)
-	if !kres.OK || !kres.AllPlaintext || kres.TotalDBs != 2 {
-		t.Fatalf("unexpected ExtractKeys result: %+v", kres)
-	}
-
-	outDir := filepath.Join(t.TempDir(), "headless-bundle")
 	var stages []string
-	manifest, actualDir, err := RunHeadlessExport(context.Background(), ExportRequest{
-		SourceRoot:         containerRoot,
-		TargetDir:          outDir,
-		IncludeLargeFiles:  true,
-		SkipNetworkAvatars: true,
-		NoKeyExtract:       true,
-	}, func(p offline.ExportProgress) {
+	manifest, outDir, err := RunHeadlessHTMLExport(context.Background(), HeadlessExportRequest{
+		SourceRoot: sourceRoot,
+		TargetDir:  targetDir,
+		MediaMode:  openexport.MediaModeLight,
+		IncludeCSV: true,
+	}, func(p openexport.OpenExportProgress) {
 		stages = append(stages, p.Stage)
 	})
 	if err != nil {
-		t.Fatalf("RunHeadlessExport failed: %v", err)
+		t.Fatalf("RunHeadlessHTMLExport failed: %v", err)
 	}
-	if actualDir != outDir {
-		t.Fatalf("actualDir=%q want %q", actualDir, outDir)
+	if outDir != targetDir || manifest == nil || manifest.MessageCount != 1 {
+		t.Fatalf("unexpected headless HTML export result: outDir=%q manifest=%+v", outDir, manifest)
 	}
-	if manifest.Conversations != 1 || manifest.Messages != 1 {
-		t.Fatalf("unexpected manifest counts: %+v", manifest)
+	for _, fname := range []string{"viewer.html", "messages.jsonl", "messages.csv", "manifest.json"} {
+		if _, err := os.Stat(filepath.Join(outDir, fname)); err != nil {
+			t.Fatalf("expected %s in %s: %v", fname, outDir, err)
+		}
 	}
-	if len(stages) == 0 || stages[len(stages)-1] != "done" {
-		t.Fatalf("expected terminal done progress, got %v", stages)
-	}
-	if _, err := offline.ValidateBundleDir(outDir); err != nil {
-		t.Fatalf("ValidateBundleDir failed: %v", err)
+	if len(stages) == 0 {
+		t.Fatal("expected progress callbacks during headless HTML export")
 	}
 }
 
-func TestControllerAutoFallbackToOfflineWhenClientAbsent(t *testing.T) {
-	containerRoot := seedPlainWeComFixture(t)
-	bundleDir := filepath.Join(t.TempDir(), "portable-bundle")
-	if _, _, err := RunHeadlessExport(context.Background(), ExportRequest{
-		SourceRoot:         containerRoot,
-		TargetDir:          bundleDir,
-		IncludeLargeFiles:  true,
-		SkipNetworkAvatars: true,
-		NoKeyExtract:       true,
-	}, nil); err != nil {
-		t.Fatalf("seed offline bundle failed: %v", err)
+func TestMCPTokenPersistenceAndRotation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	seed := platform.AppConfig{
+		KG: &platform.KGConfig{
+			EnableMCP: true,
+		},
+	}
+	if err := platform.SaveAppConfigTo(cfgPath, seed); err != nil {
+		t.Fatalf("seed SaveAppConfigTo: %v", err)
 	}
 
-	var liveUpdates []LiveUpdate
-	var mu sync.Mutex
-	var openedDir string
-
 	ctrl := New(Options{
-		MirrorOpts: mirror.Options{
-			CustomRoot: filepath.Join(t.TempDir(), "nonexistent-wecom"),
-			CacheDir:   filepath.Join(t.TempDir(), "mirror-cache"),
-		},
-		ConfigPath:        filepath.Join(t.TempDir(), "config.json"),
-		DefaultOfflineDir: bundleDir,
-		DisableWatch:      true,
+		ConfigPath:   cfgPath,
+		DisableWatch: true,
 		ClientProbe: func() platform.ClientStatus {
 			return platform.ClientStatus{Installed: false}
-		},
-		OpenPath: func(p string) error {
-			openedDir = p
-			return nil
-		},
-		OnLiveUpdate: func(u LiveUpdate) {
-			mu.Lock()
-			liveUpdates = append(liveUpdates, u)
-			mu.Unlock()
 		},
 	})
 	t.Cleanup(ctrl.Shutdown)
 
-	if err := ctrl.Init(context.Background()); err != nil {
-		t.Fatalf("expected Init to auto-open default offline bundle when client absent, got err: %v", err)
-	}
-	if !ctrl.IsOffline() {
-		t.Fatal("expected controller to be in offline mode")
-	}
-	st := ctrl.GetAppStatus()
-	if st.DataSourceMode != platform.DataSourceOffline || st.Counts.Messages != 1 {
-		t.Fatalf("unexpected offline AppStatus: %+v", st)
+	loaded := platform.LoadAppConfigFrom(cfgPath)
+	firstToken := loaded.EffectiveKG().MCPToken
+	if len(firstToken) != 64 {
+		t.Fatalf("expected 64-char persisted MCPToken, got %q (len=%d)", firstToken, len(firstToken))
 	}
 
-	// OpenOfflineBundleDir opens the active bundle and rejects .app paths.
-	if err := ctrl.OpenOfflineBundleDir(""); err != nil || openedDir != bundleDir {
-		t.Fatalf("OpenOfflineBundleDir failed: err=%v opened=%q", err, openedDir)
-	}
-	fakeApp := filepath.Join(t.TempDir(), "Evil.app")
-	_ = os.MkdirAll(fakeApp, 0o755)
-	if err := ctrl.OpenOfflineBundleDir(fakeApp); err == nil {
-		t.Fatal("expected OpenOfflineBundleDir to reject .app path")
+	ctrl2 := New(Options{
+		ConfigPath:   cfgPath,
+		DisableWatch: true,
+		ClientProbe: func() platform.ClientStatus {
+			return platform.ClientStatus{Installed: false}
+		},
+	})
+	t.Cleanup(ctrl2.Shutdown)
+	if got := ctrl2.KG().Status(context.Background(), false).MCPToken; got != firstToken {
+		t.Fatalf("expected second controller to keep persisted token %q, got %q", firstToken, got)
 	}
 
-	// Verify idle RefreshLive in offline mode returns cleanly.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	ref, err := ctrl.RefreshLive(ctx)
-	if err != nil || len(ref.Changed) != 0 || ref.Counts.Messages != 1 {
-		t.Fatalf("unexpected offline RefreshLive: res=%+v err=%v", ref, err)
+	st, err := ctrl2.RotateKGMCPToken(context.Background())
+	if err != nil {
+		t.Fatalf("RotateKGMCPToken: %v", err)
+	}
+	if len(st.MCPToken) != 64 || st.MCPToken == firstToken {
+		t.Fatalf("expected new 64-char rotated token != %q, got %q", firstToken, st.MCPToken)
+	}
+	reloaded := platform.LoadAppConfigFrom(cfgPath)
+	if got := reloaded.EffectiveKG().MCPToken; got != st.MCPToken {
+		t.Fatalf("expected persisted rotated token %q, got %q", st.MCPToken, got)
 	}
 }

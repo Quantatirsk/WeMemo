@@ -460,115 +460,9 @@ func TestCloneOrCopyFile(t *testing.T) {
 	}
 }
 
-func TestManagerOfflineBundleAndSwitchToLive(t *testing.T) {
-	ctx := context.Background()
-	tmp := t.TempDir()
-
-	// 1. Seed a standalone offline bundle with zero keys.json and zero WeCom layout.
-	bundleDir := filepath.Join(tmp, "offline_bundle")
-	dbDir := filepath.Join(bundleDir, "db")
-	if err := os.MkdirAll(dbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	infoOffline := filepath.Join(dbDir, "info.sqlite")
-	sessOffline := filepath.Join(dbDir, "session.sqlite")
-	colOffline := filepath.Join(dbDir, "collection.sqlite")
-
-	createPlainDB(t, infoOffline, `
-		CREATE TABLE MESSAGE (LID INTEGER PRIMARY KEY, body TEXT);
-		INSERT INTO MESSAGE VALUES (1, 'offline-msg-1'), (2, 'offline-msg-2');
-	`)
-	createPlainDB(t, sessOffline, `
-		CREATE TABLE USER (RID INTEGER PRIMARY KEY, name TEXT);
-		INSERT INTO USER VALUES (10, '离线用户');
-	`)
-	createPlainDB(t, colOffline, `
-		CREATE TABLE tb_favorite (local_id INTEGER PRIMARY KEY);
-		INSERT INTO tb_favorite VALUES (100);
-	`)
-
-	// 2. Also seed a live plaintext WeCom container for SwitchToLive testing.
-	liveRoot := filepath.Join(tmp, "live_container")
-	liveInfo := filepath.Join(liveRoot, "Library", "Application Support", "com.tencent.wecom", "Profiles", "P1", "Messages1", "Info.db")
-	liveSess := filepath.Join(liveRoot, "Library", "Application Support", "com.tencent.wecom", "Profiles", "P1", "Messages1", "Session.db")
-	_ = os.MkdirAll(filepath.Dir(liveInfo), 0o755)
-	createPlainDB(t, liveInfo, `
-		CREATE TABLE MESSAGE (LID INTEGER PRIMARY KEY, body TEXT);
-		INSERT INTO MESSAGE VALUES (99, 'live-msg-1');
-	`)
-	createPlainDB(t, liveSess, `
-		CREATE TABLE USER (RID INTEGER PRIMARY KEY, name TEXT);
-		INSERT INTO USER VALUES (20, '实时用户');
-	`)
-
-	mgr := NewManager(Options{
-		CustomRoot:  liveRoot,
-		CacheDir:    filepath.Join(tmp, "cache"),
-		KeyStore:    crypto.NewKeyStoreWithPaths(filepath.Join(tmp, "nonexistent_keys.json")),
-		GracePeriod: 20 * time.Millisecond,
-	})
-
-	// Open offline bundle BEFORE any live Open (zero keys, zero WeCom needed).
-	if err := mgr.OpenOfflineBundle(ctx, bundleDir); err != nil {
-		t.Fatalf("OpenOfflineBundle: %v", err)
-	}
-	if !mgr.IsOffline() || mgr.OfflineBundleDir() != bundleDir {
-		t.Fatalf("expected offline mode %q, got isOffline=%v dir=%q", bundleDir, mgr.IsOffline(), mgr.OfflineBundleDir())
-	}
-	st := mgr.Status()
-	if !st.Ready || st.NeedsKey || st.DataSourceMode != platform.DataSourceOffline || st.OfflineBundleDir != bundleDir {
-		t.Fatalf("unexpected offline status: %+v", st)
-	}
-
-	var cnt int
-	if err := mgr.DB(DBInfo).QueryRow(`SELECT COUNT(*) FROM MESSAGE`).Scan(&cnt); err != nil || cnt != 2 {
-		t.Fatalf("offline info query failed: cnt=%d err=%v", cnt, err)
-	}
-	if err := mgr.DB(DBCollection).QueryRow(`SELECT COUNT(*) FROM tb_favorite`).Scan(&cnt); err != nil || cnt != 1 {
-		t.Fatalf("offline collection query failed: cnt=%d err=%v", cnt, err)
-	}
-	// Verify strictly read-only on offline DB.
-	if _, err := mgr.DB(DBInfo).Exec(`INSERT INTO MESSAGE VALUES (999, 'mutate')`); err == nil {
-		t.Fatal("expected read-only error when attempting write on offline DB")
-	}
-
-	// Refresh in offline mode must be a safe no-op.
-	changed, err := mgr.Refresh(ctx)
-	if err != nil || len(changed) != 0 {
-		t.Fatalf("expected no-op Refresh in offline mode, got changed=%v err=%v", changed, err)
-	}
-
-	// SwitchToLive must restore live mode and NEVER delete offline bundle DB files after grace period.
-	if err := mgr.SwitchToLive(ctx); err != nil {
-		t.Fatalf("SwitchToLive: %v", err)
-	}
-	if mgr.IsOffline() || mgr.OfflineBundleDir() != "" {
-		t.Fatalf("expected live mode after SwitchToLive")
-	}
-	stLive := mgr.Status()
-	if !stLive.Ready || stLive.DataSourceMode != platform.DataSourceLive {
-		t.Fatalf("unexpected live status: %+v", stLive)
-	}
-	if err := mgr.DB(DBInfo).QueryRow(`SELECT COUNT(*) FROM MESSAGE`).Scan(&cnt); err != nil || cnt != 1 {
-		t.Fatalf("live info query failed: cnt=%d err=%v", cnt, err)
-	}
-
-	// Wait past grace period and trigger Refresh + Close; user's offline DB files MUST still exist!
-	time.Sleep(40 * time.Millisecond)
-	_, _ = mgr.Refresh(ctx)
-	if err := mgr.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	for _, p := range []string{infoOffline, sessOffline, colOffline} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("CRITICAL: offline bundle file %q was deleted or inaccessible after SwitchToLive/Close: %v", p, err)
-		}
-	}
-}
-
-func seedLiveAndOfflinePair(t *testing.T, tmp string) (liveRoot, bundleDir string) {
+func seedLiveContainer(t *testing.T, tmp string) string {
 	t.Helper()
-	liveRoot = filepath.Join(tmp, "live_container")
+	liveRoot := filepath.Join(tmp, "live_container")
 	profDir := filepath.Join(liveRoot, "Library", "Application Support", "com.tencent.wecom", "Profiles", "P1")
 	createPlainDB(t, filepath.Join(profDir, "Messages1", "Info.db"), `
 		CREATE TABLE MESSAGE (LID INTEGER PRIMARY KEY, body TEXT);
@@ -586,80 +480,13 @@ func seedLiveAndOfflinePair(t *testing.T, tmp string) (liveRoot, bundleDir strin
 		CREATE TABLE file_mapping (businessid INTEGER, filepath TEXT);
 		INSERT INTO file_mapping VALUES (1, 'a.png');
 	`)
-
-	bundleDir = filepath.Join(tmp, "offline_bundle")
-	dbDir := filepath.Join(bundleDir, "db")
-	createPlainDB(t, filepath.Join(dbDir, "info.sqlite"), `
-		CREATE TABLE MESSAGE (LID INTEGER PRIMARY KEY, body TEXT);
-		INSERT INTO MESSAGE VALUES (101, 'offline-1');
-	`)
-	createPlainDB(t, filepath.Join(dbDir, "session.sqlite"), `
-		CREATE TABLE USER (RID INTEGER PRIMARY KEY, name TEXT);
-		INSERT INTO USER VALUES (20, '离线用户');
-	`)
-	return liveRoot, bundleDir
-}
-
-func TestRapidLiveOfflineLiveNoGenerationCollision(t *testing.T) {
-	ctx := context.Background()
-	tmp := t.TempDir()
-	liveRoot, bundleDir := seedLiveAndOfflinePair(t, tmp)
-
-	mgr := NewManager(Options{
-		CustomRoot:  liveRoot,
-		CacheDir:    filepath.Join(tmp, "cache"),
-		KeyStore:    crypto.NewKeyStoreWithPaths(filepath.Join(tmp, "keys.json")),
-		GracePeriod: 150 * time.Millisecond,
-	})
-	defer mgr.Close()
-
-	// 1. Live
-	if err := mgr.Open(ctx); err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	firstInfoPath := mgr.Status().DBStatuses[DBInfo].MirrorPath
-	if firstInfoPath == "" {
-		t.Fatal("expected non-empty initial Info mirror path")
-	}
-
-	// 2. Rapid Live -> Offline -> Live well within GracePeriod.
-	if err := mgr.OpenOfflineBundle(ctx, bundleDir); err != nil {
-		t.Fatalf("OpenOfflineBundle: %v", err)
-	}
-	if err := mgr.SwitchToLive(ctx); err != nil {
-		t.Fatalf("SwitchToLive: %v", err)
-	}
-	secondInfoPath := mgr.Status().DBStatuses[DBInfo].MirrorPath
-	if secondInfoPath == "" {
-		t.Fatal("expected non-empty second Info mirror path")
-	}
-	if secondInfoPath == firstInfoPath {
-		t.Fatalf("generation collision: Live -> Offline -> Live reused retired mirror path %q", secondInfoPath)
-	}
-
-	// 3. Wait past GracePeriod and explicitly reap retired handles.
-	time.Sleep(180 * time.Millisecond)
-	mgr.reapRetired(false)
-
-	if _, err := os.Stat(firstInfoPath); !os.IsNotExist(err) {
-		t.Fatalf("expected retired mirror %q to be reaped, stat err=%v", firstInfoPath, err)
-	}
-	if _, err := os.Stat(secondInfoPath); err != nil {
-		t.Fatalf("active live mirror %q was deleted or missing after reapRetired: %v", secondInfoPath, err)
-	}
-
-	var cnt int
-	if err := mgr.WithDB(DBInfo, func(db *sql.DB) error {
-		return db.QueryRow(`SELECT COUNT(*) FROM MESSAGE`).Scan(&cnt)
-	}); err != nil || cnt != 3 {
-		t.Fatalf("active live mirror query failed after reapRetired: cnt=%d err=%v", cnt, err)
-	}
+	return liveRoot
 }
 
 func TestRefreshMidFlightContextCancelNoRaceOrLeak(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	liveRoot, _ := seedLiveAndOfflinePair(t, tmp)
+	liveRoot := seedLiveContainer(t, tmp)
 	cacheDir := filepath.Join(tmp, "cache")
 
 	mgr := NewManager(Options{
@@ -729,63 +556,6 @@ func TestRefreshMidFlightContextCancelNoRaceOrLeak(t *testing.T) {
 			names = append(names, e.Name())
 		}
 		t.Fatalf("expected zero leaked mirror files after cancelled Refresh + Close, found: %v", names)
-	}
-}
-
-func TestRetiredLiveMirrorAutoReapedInOfflineMode(t *testing.T) {
-	ctx := context.Background()
-	tmp := t.TempDir()
-	liveRoot, bundleDir := seedLiveAndOfflinePair(t, tmp)
-
-	mgr := NewManager(Options{
-		CustomRoot:  liveRoot,
-		CacheDir:    filepath.Join(tmp, "cache"),
-		KeyStore:    crypto.NewKeyStoreWithPaths(filepath.Join(tmp, "keys.json")),
-		GracePeriod: 60 * time.Millisecond,
-	})
-	defer mgr.Close()
-
-	if err := mgr.Open(ctx); err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	liveInfoPath := mgr.Status().DBStatuses[DBInfo].MirrorPath
-	if _, err := os.Stat(liveInfoPath); err != nil {
-		t.Fatalf("expected live mirror %q to exist: %v", liveInfoPath, err)
-	}
-
-	// Transition to Offline mode and stay there without calling Refresh or reapRetired.
-	if err := mgr.OpenOfflineBundle(ctx, bundleDir); err != nil {
-		t.Fatalf("OpenOfflineBundle: %v", err)
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		_, statErr := os.Stat(liveInfoPath)
-		mgr.mu.RLock()
-		retiredLen := len(mgr.retired)
-		mgr.mu.RUnlock()
-		if os.IsNotExist(statErr) && retiredLen == 0 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	if _, err := os.Stat(liveInfoPath); !os.IsNotExist(err) {
-		t.Fatalf("retired live mirror %q was NOT automatically reaped while in Offline mode (stat err=%v)", liveInfoPath, err)
-	}
-	mgr.mu.RLock()
-	retiredLen := len(mgr.retired)
-	mgr.mu.RUnlock()
-	if retiredLen != 0 {
-		t.Fatalf("expected 0 retired handles after grace period in Offline mode, got %d", retiredLen)
-	}
-
-	// Offline bundle must remain healthy and queryable.
-	var cnt int
-	if err := mgr.WithDB(DBInfo, func(db *sql.DB) error {
-		return db.QueryRow(`SELECT COUNT(*) FROM MESSAGE`).Scan(&cnt)
-	}); err != nil || cnt != 1 {
-		t.Fatalf("offline query failed after auto-reap: cnt=%d err=%v", cnt, err)
 	}
 }
 
