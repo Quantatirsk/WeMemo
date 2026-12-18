@@ -33,6 +33,7 @@ import { NativeService, type SearchHit } from "../mygo";
 import { hasId } from "../lib/format";
 import { TrafficLights } from "../components/TrafficLights";
 import { KineticNumber } from "./KineticNumber";
+import { SemanticChapter } from "./SemanticChapter";
 import { buildDemoDataset, normalizeGlimmerPayload } from "./data";
 import type { GlimmerDataset, GlimmerSnapshot } from "./types";
 
@@ -45,7 +46,8 @@ const CHAPTERS = [
   { id: 2, code: "03", nav: "波形", short: "拾光波形", en: "TEMPORAL CALENDAR" },
   { id: 3, code: "04", nav: "关系", short: "引力网络", en: "GRAVITY NETWORK" },
   { id: 4, code: "05", nav: "词频", short: "介质词频", en: "MEDIA & LEXICON" },
-  { id: 5, code: "06", nav: "印记", short: "拾光印记", en: "GLIMMER SIGNATURE" },
+  { id: 5, code: "06", nav: "语义", short: "语义透视", en: "SEMANTIC INTELLIGENCE" },
+  { id: 6, code: "07", nav: "印记", short: "拾光印记", en: "GLIMMER SIGNATURE" },
 ] as const;
 
 const AURA_STATES = [
@@ -54,6 +56,7 @@ const AURA_STATES = [
   { x: -95, y: -24, scale: 1.12, rotate: 76 },
   { x: 90, y: 28, scale: 0.96, rotate: 118 },
   { x: -105, y: 12, scale: 1.04, rotate: 154 },
+  { x: 75, y: -20, scale: 1.06, rotate: 175 },
   { x: 16, y: -16, scale: 1.14, rotate: 192 },
 ] as const;
 
@@ -177,9 +180,10 @@ function isInsideScrollableArea(el: HTMLElement | null, deltaY: number): boolean
 export interface GlimmerViewProps {
   onBack?: () => void;
   onJumpToChat?: (convLid: string, msgLid?: string) => void;
+  onOpenKnowledge?: () => void;
 }
 
-export function GlimmerView({ onBack, onJumpToChat }: GlimmerViewProps = {}) {
+export function GlimmerView({ onBack, onJumpToChat, onOpenKnowledge }: GlimmerViewProps = {}) {
   const [dataset, setDataset] = useState<GlimmerDataset>(() => buildDemoDataset());
   const [selectedYear, setSelectedYear] = useState<string>("2026");
 
@@ -211,6 +215,7 @@ export function GlimmerView({ onBack, onJumpToChat }: GlimmerViewProps = {}) {
       onSelectYear={setSelectedYear}
       onBack={onBack}
       onJumpToChat={onJumpToChat}
+      onOpenKnowledge={onOpenKnowledge}
     />
   );
 }
@@ -223,6 +228,7 @@ function WarmInsightStudio({
   onSelectYear,
   onBack,
   onJumpToChat,
+  onOpenKnowledge,
 }: {
   data: GlimmerSnapshot;
   isRealData: boolean;
@@ -231,6 +237,7 @@ function WarmInsightStudio({
   onSelectYear: (y: string) => void;
   onBack?: () => void;
   onJumpToChat?: (convLid: string, msgLid?: string) => void;
+  onOpenKnowledge?: () => void;
 }) {
   const [[activeChapter, direction], setSlide] = useState<[number, number]>([0, 1]);
   const [hoverHour, setHoverHour] = useState<number>(data.peakHour);
@@ -331,7 +338,7 @@ function WarmInsightStudio({
       } else if (e.key === "End") {
         e.preventDefault();
         goToChapter(CHAPTERS.length - 1, 1);
-      } else if (e.key >= "1" && e.key <= "6") {
+      } else if (e.key >= "1" && e.key <= "7") {
         e.preventDefault();
         goToChapter(Number(e.key) - 1);
       }
@@ -587,7 +594,7 @@ function WarmInsightStudio({
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
             <span className="text-[11px] font-mono text-[#5c5248] px-1.5 tabular-nums">
-              {String(activeChapter + 1).padStart(2, "0")} / 06
+              {String(activeChapter + 1).padStart(2, "0")} / {String(CHAPTERS.length).padStart(2, "0")}
             </span>
             <button
               type="button"
@@ -1418,11 +1425,22 @@ function WarmInsightStudio({
             )}
 
             {/* ============================================================
-                VIEW 06 — 拾光印记 (3D 暖金黑曜铭牌 + 四维遥测)
+                VIEW 06 — 语义透视 (Phase 3: 运营原型雷达 + 主题演化河 + 协作谱系)
                ============================================================ */}
             {activeChapter === 5 && (
+              <SemanticChapter
+                year={data.year}
+                onJumpToChat={handleJump}
+                onOpenKnowledge={onOpenKnowledge}
+              />
+            )}
+
+            {/* ============================================================
+                VIEW 07 — 拾光印记 (3D 暖金黑曜铭牌 + 四维遥测)
+               ============================================================ */}
+            {activeChapter === 6 && (
               <div className="min-h-full w-full max-w-5xl mx-auto px-8 py-6 flex flex-col items-center justify-center">
-                <div className="text-[11px] font-mono tracking-[0.22em] text-[#c86240] mb-6">06 / GLIMMER SIGNATURE</div>
+                <div className="text-[11px] font-mono tracking-[0.22em] text-[#c86240] mb-6">07 / GLIMMER SIGNATURE</div>
 
                 <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                   <div style={{ perspective: 1100 }} className="lg:col-span-7 flex justify-center">

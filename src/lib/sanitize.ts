@@ -4,7 +4,7 @@ const SAFE_HTTP_URL_RE = /^https?:/i;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
 
 const BLOCKED_TAGS_SELECTOR =
-  "script, iframe, object, embed, style, meta, base, link, svg, math, form, input, button, textarea, select, template";
+  "script, noscript, noembed, noframes, xmp, title, plaintext, iframe, object, embed, style, meta, base, link, svg, math, form, input, button, textarea, select, template";
 
 const BLOCKED_ATTRS = new Set([
   "formaction",

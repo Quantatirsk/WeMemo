@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 
 import { events, NativeService, type FavoriteItem } from "../mygo";
-import { extOf, formatBytes, hasId, hashColor, initials, isOfficeDocument } from "../lib/format";
+import { extOf, formatBytes, hasId, hashColor, initials } from "../lib/format";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { replaceWecomEmojisPlain } from "../lib/wecomEmoji";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -446,7 +446,6 @@ export function FavoritesView({
                       {/* File Attachment Favorite */}
                       {isFile && (() => {
                         const fName = item.media?.fileName || item.title || "未命名文件";
-                        const openDirect = isOfficeDocument(fName, item.media?.localPath, extOf(fName), item.media?.mediaMime);
                         return (
                           <div
                             onClick={() => item.media?.mediaExists && handleOpenMediaPreview(item)}
@@ -467,9 +466,7 @@ export function FavoritesView({
                                 )}
                                 <span>
                                   {item.media?.mediaExists
-                                    ? openDirect
-                                      ? "本地已缓存 · 点击用默认程序打开"
-                                      : "本地已缓存 · 点击预览"
+                                    ? "本地已缓存 · 点击用默认程序打开"
                                     : "本地未缓存"}
                                 </span>
                               </div>
@@ -484,8 +481,8 @@ export function FavoritesView({
                                   onClick={() => handleOpenMediaPreview(item)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EDF5FF] hover:bg-[#2683F5] text-[#2683F5] hover:text-white text-[12px] font-medium transition-colors cursor-pointer"
                                 >
-                                  {openDirect ? <ExternalLink className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                                  <span>{openDirect ? "打开" : "预览"}</span>
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                  <span>打开</span>
                                 </button>
                               )}
                               {item.media?.mediaExists && item.media.localPath && (

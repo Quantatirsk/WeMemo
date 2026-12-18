@@ -16,45 +16,6 @@ const PALETTE = [
 export const IMG_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic", "avif", "jfif", "tif", "tiff"]);
 export const AUD_EXT = new Set(["mp3", "wav", "m4a", "ogg", "aac", "amr", "silk", "opus", "flac", "wma"]);
 export const VID_EXT = new Set(["mp4", "mov", "mkv", "avi", "webm", "flv", "wmv", "3gp", "m4v"]);
-export const OFFICE_EXT = new Set([
-  "pdf",
-  "doc", "docx", "wps", "rtf", "odt", "pages",
-  "xls", "xlsx", "xlsm", "xlsb", "csv", "tsv", "et", "ods", "numbers",
-  "ppt", "pptx", "pps", "ppsx", "dps", "odp", "key",
-]);
-const TEXT_EXT = new Set([
-  "txt", "log", "json", "xml", "yaml", "yml", "toml", "ini", "conf", "cfg",
-  "sql", "sh", "bash", "zsh", "py", "go", "ts", "tsx", "js", "jsx", "css",
-  "java", "c", "h", "cpp", "rs", "rb", "php", "swift", "kt", "vue", "env",
-]);
-
-export type PreviewKind =
-  | "markdown"
-  | "html"
-  | "text"
-  | "zip"
-  | "image"
-  | "video"
-  | "audio"
-  | "other";
-
-export function isOfficeDocument(fileName?: string, localPath?: string, ext?: string, mediaMime?: string): boolean {
-  const e = (ext || "").replace(/^\./, "").toLowerCase() || extOf(fileName || "") || extOf(localPath || "");
-  if (e && OFFICE_EXT.has(e)) return true;
-  const mime = (mediaMime || "").toLowerCase();
-  return (
-    mime === "application/pdf" ||
-    mime.includes("wordprocessingml") ||
-    mime.includes("msword") ||
-    mime.includes("spreadsheetml") ||
-    mime.includes("ms-excel") ||
-    mime.includes("presentationml") ||
-    mime.includes("ms-powerpoint") ||
-    mime.includes("opendocument") ||
-    mime === "text/csv" ||
-    mime === "text/tab-separated-values"
-  );
-}
 
 export function extOf(path: string): string {
   const clean = (path || "").split("?")[0].split("#")[0];
@@ -67,18 +28,6 @@ export function baseName(path: string): string {
   const clean = (path || "").replace(/\\/g, "/");
   const name = clean.slice(clean.lastIndexOf("/") + 1);
   return name.replace(/^\d{6}_/, "") || name;
-}
-
-export function classifyPreviewKind(relPath: string, displayName?: string): PreviewKind {
-  const ext = extOf(displayName || relPath) || extOf(relPath);
-  if (ext === "md" || ext === "markdown") return "markdown";
-  if (ext === "html" || ext === "htm") return "html";
-  if (ext === "zip") return "zip";
-  if (IMG_EXT.has(ext)) return "image";
-  if (VID_EXT.has(ext)) return "video";
-  if (AUD_EXT.has(ext)) return "audio";
-  if (TEXT_EXT.has(ext)) return "text";
-  return "other";
 }
 
 export interface FileBadgeMeta {

@@ -27,7 +27,6 @@
     "motion": "^15.0.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-resizable-panels": "^3.0.3",
     "react-virtuoso": "^4.12.3",
     "silk-wasm": "^3.7.1"
   },

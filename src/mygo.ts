@@ -31,13 +31,27 @@ export interface AppStatus {
   selfUser?: MiniUser;
   dbStatuses?: Record<string, DBStatus>;
   lastError?: string;
-  dataSourceMode: string;
-  offlineBundleDir?: string;
-  defaultOfflineDir: string;
   lastExportDir?: string;
-  offlineManifest?: Manifest;
-  exportingOffline: boolean;
-  exportProgress?: ExportProgress;
+}
+
+export interface ArchetypeEpisode {
+  epId: string;
+  convLid: string;
+  convTitle: string;
+  msgLid: string;
+  timeText: string;
+  snippet: string;
+  score: number;
+}
+
+export interface ArchetypeScore {
+  key: string;
+  label: string;
+  subtitle: string;
+  score: number;
+  hitCount: number;
+  share: number;
+  topEpisodes: ArchetypeEpisode[];
 }
 
 export interface ArticleItem {
@@ -45,6 +59,30 @@ export interface ArticleItem {
   desc?: string;
   url?: string;
   coverUrl?: string;
+}
+
+export interface AssetPropagation {
+  md5: string;
+  fileName: string;
+  modality: string;
+  convCount: number;
+  shareCount: number;
+  originConv: string;
+  targetConvs: string[];
+  firstTime: string;
+  lastTime: string;
+  sampleMsgLid?: string;
+  sampleConvLid?: string;
+}
+
+export interface BridgePerson {
+  uid: string;
+  name: string;
+  dept?: string;
+  convCount: number;
+  episodeCount: number;
+  assetCount: number;
+  mentionedCount: number;
 }
 
 export interface CardItem {
@@ -85,6 +123,17 @@ export interface ClientStatus {
   openDbs?: number;
   openDbsKnown?: boolean;
   message: string;
+}
+
+export interface CollabPair {
+  uid1: string;
+  name1: string;
+  uid2: string;
+  name2: string;
+  sharedEpisodes: number;
+  mentions: number;
+  replies: number;
+  score: number;
 }
 
 export interface ContactCardItem {
@@ -204,6 +253,23 @@ export interface ConvTabCounts {
   archived: number;
 }
 
+export interface Counts {
+  persons: number;
+  conversations: number;
+  episodes: number;
+  assets: number;
+  embeddedEpisodes: number;
+  embeddedImages: number;
+  embeddedAudios: number;
+  embeddedVideos: number;
+  docUnits: number;
+  docTextChunks: number;
+  docVisualPages: number;
+  docEmbeddedImages: number;
+  edges: number;
+  storeBytes: number;
+}
+
 export interface DBStatus {
   name: string;
   sourcePath?: string;
@@ -237,16 +303,10 @@ export interface EngineCounts {
   favorites: number;
 }
 
-export interface ExportProgress {
-  stage: string;
-  stageLabel: string;
-  percent: number;
-  detail: string;
-  done: number;
-  total: number;
+export interface ExpertResp {
+  topic: string;
+  experts: TopicExpert[];
   elapsedMs: number;
-  bundleDir: string;
-  error?: string;
 }
 
 export interface FavoriteItem {
@@ -332,10 +392,58 @@ export interface HeatEntry {
   laugh: number[];
 }
 
+export interface Hit {
+  kind: string;
+  modality: string;
+  id: string;
+  assetId?: string;
+  score: number;
+  convLid: string;
+  convTitle: string;
+  senderUid?: string;
+  senderName?: string;
+  msgLid: string;
+  sendTime: number;
+  timeText: string;
+  snippet: string;
+  mediaUrl?: string;
+  localPath?: string;
+  fileName?: string;
+  fileExt?: string;
+  unitKind?: string;
+  pageNum?: number;
+  matchReason?: string;
+}
+
+export interface InsightsResp {
+  topPairs: CollabPair[];
+  bridges: BridgePerson[];
+  assetPropagations: AssetPropagation[];
+  versionLineages: VersionLineage[];
+  elapsedMs: number;
+}
+
 /** JumpTarget identifies a conversation LID and optional message LID to focus in the main window. */
 export interface JumpTarget {
   convLid: string;
   msgLid: string;
+}
+
+export interface KGConfig {
+  enabled: boolean;
+  endpoint: string;
+  model: string;
+  dimensions: number;
+  apiKey?: string;
+  enableMcp: boolean;
+  mcpPort: number;
+  mcpToken?: string;
+  autoSyncMinutes: number;
+  indexImages: boolean;
+  indexAudio: boolean;
+  indexVideo: boolean;
+  indexDocs: boolean;
+  maxDocVisualPages: number;
 }
 
 /** KeyExtractActionResult summarizes an in-app key extraction attempt. */
@@ -366,6 +474,20 @@ export interface LocationMeta {
   zoom?: number;
 }
 
+export interface MCPProbeResp {
+  reachable: boolean;
+  url?: string;
+  readOnly: boolean;
+  latencyMs: number;
+  tools: MCPToolInfo[];
+  error?: string;
+}
+
+export interface MCPToolInfo {
+  name: string;
+  description?: string;
+}
+
 /**
  * MacPermissionsStatus reports OS-level permission & memory-protection readiness across
  * macOS (Full Disk Access + SIP), Windows (UAC / AV), and Linux/UOS (Yama ptrace_scope + Polkit).
@@ -391,30 +513,6 @@ export interface MacPermissionsStatus {
   hasPkexec: boolean;
   isRoot: boolean;
   canElevateInApp: boolean;
-}
-
-export interface Manifest {
-  formatVersion: number;
-  appVersion: string;
-  createdAt: number;
-  updatedAt: number;
-  updatedAtText: string;
-  createdOnOs: string;
-  profileHash?: string;
-  includeLargeFiles: boolean;
-  maxFileSizeBytes: number;
-  dbFiles: string[];
-  conversations: number;
-  messages: number;
-  users: number;
-  departments: number;
-  favorites: number;
-  weDriveFiles: number;
-  mediaCount: number;
-  mediaBytes: number;
-  avatarCount: number;
-  skippedLargeFiles: number;
-  hasInsights: boolean;
 }
 
 export interface MemberItem {
@@ -537,10 +635,57 @@ export interface MixedItem {
   media?: MessageMedia;
 }
 
-export interface OfflineExportReq {
-  targetDir: string;
-  includeLargeFiles: boolean;
-  skipNetworkAvatars?: boolean;
+export interface MonthlyDrift {
+  fromYm: string;
+  toYm: string;
+  driftPct: number;
+}
+
+export interface NearDuplicatePair {
+  assetId1: string;
+  assetId2: string;
+  similarity: number;
+  fileName1: string;
+  fileName2: string;
+  convTitle1: string;
+  convTitle2: string;
+  convLid1: string;
+  convLid2: string;
+  msgLid1: string;
+  msgLid2: string;
+  timeText1: string;
+  timeText2: string;
+  mediaUrl1?: string;
+  mediaUrl2?: string;
+}
+
+export interface OpenExportProgress {
+  running: boolean;
+  stage: string;
+  stageLabel: string;
+  percent: number;
+  done: number;
+  total: number;
+  detail?: string;
+  outputDir?: string;
+  files?: string[];
+  messageCount: number;
+  convCount: number;
+  mediaCount: number;
+  mediaBytes: number;
+  elapsedMs: number;
+  error?: string;
+}
+
+export interface OpenExportRequest {
+  targetDir?: string;
+  convLids?: string[];
+  startDate?: string;
+  endDate?: string;
+  includeCsv: boolean;
+  includeSqlite: boolean;
+  includeHtml: boolean;
+  mediaMode?: string;
 }
 
 export interface OrgChildrenResp {
@@ -620,6 +765,40 @@ export interface SearchHit {
   timeText: string;
 }
 
+export interface SearchReq {
+  query: string;
+  imageBase64?: string;
+  modality?: string;
+  convLid?: string;
+  senderUid?: string;
+  year?: string;
+  mode?: string;
+  limit?: number;
+}
+
+export interface SearchResult {
+  items: Hit[];
+  elapsedMs: number;
+  mode: string;
+  usedVector: boolean;
+  usedFulltext: boolean;
+  fallbackNote?: string;
+}
+
+export interface SemanticInsightsResp {
+  ready: boolean;
+  year?: string;
+  episodeCount: number;
+  months: string[];
+  topics: TopicCluster[];
+  drifts: MonthlyDrift[];
+  archetypesAvailable: boolean;
+  archetypesNote?: string;
+  archetypes: ArchetypeScore[];
+  nearDuplicates: NearDuplicatePair[];
+  elapsedMs: number;
+}
+
 export interface SenderOption {
   uid: string;
   name: string;
@@ -660,10 +839,79 @@ export interface Stats {
   links: boolean;
 }
 
+export interface Status {
+  state: string;
+  config: KGConfig;
+  relateBin?: string;
+  relateAvailable: boolean;
+  relateVersion?: string;
+  anydocAvailable: boolean;
+  anydocVersion?: string;
+  pdfRenderer?: string;
+  storePath?: string;
+  mcpUrl?: string;
+  mcpToken?: string;
+  mcpReadOnly: boolean;
+  mcpError?: string;
+  endpointHealthy: boolean;
+  endpointModel?: string;
+  endpointLatencyMs?: number;
+  endpointError?: string;
+  counts: Counts;
+  sync: SyncProgress;
+  nextAutoSyncText?: string;
+  lastError?: string;
+}
+
 export interface StreakInfo {
   days: number;
   start: string;
   end: string;
+}
+
+export interface SyncProgress {
+  running: boolean;
+  stage: string;
+  stageLabel: string;
+  percent: number;
+  done: number;
+  total: number;
+  detail?: string;
+  lastSyncUnix: number;
+  lastSyncText?: string;
+  lastSyncedLid: number;
+  lastError?: string;
+}
+
+export interface TopicCluster {
+  id: number;
+  label: string;
+  keywords: string[];
+  count: number;
+  share: number;
+  topConvTitle?: string;
+  sampleSnippet?: string;
+  sampleConvLid?: string;
+  sampleMsgLid?: string;
+  monthly: TopicMonthPoint[];
+}
+
+export interface TopicExpert {
+  uid: string;
+  name: string;
+  dept?: string;
+  episodeHits: number;
+  assetHits: number;
+  score: number;
+  topConvTitle?: string;
+  sampleMsgLid?: string;
+  sampleConvLid?: string;
+}
+
+export interface TopicMonthPoint {
+  ym: string;
+  count: number;
+  share: number;
 }
 
 export interface UserCustomField {
@@ -707,6 +955,18 @@ export interface UserWorkStatus {
   text?: string;
   setTime?: number;
   statusId?: string;
+}
+
+export interface VersionLineage {
+  stem: string;
+  fileExt: string;
+  versionCount: number;
+  convCount: number;
+  files: string[];
+  firstTime: string;
+  lastTime: string;
+  latestMsgLid?: string;
+  latestConvLid?: string;
 }
 
 export interface WeDocPreviewItem {
@@ -792,8 +1052,10 @@ export interface ZipListing {
 
 /** NativeService is the MyGo RPC and native-window adapter backed by session.Controller. */
 export const NativeService = {
-  /** CancelOfflineExport cancels an active background offline bundle export if one is running. */
-  cancelOfflineExport: bind<[], void>("NativeService.CancelOfflineExport", () => []),
+  /** CancelKGSync cancels an active background KG sync job if running. */
+  cancelKGSync: bind<[], void>("NativeService.CancelKGSync", () => []),
+  /** CancelOpenExport cancels an active background open data export if running. */
+  cancelOpenExport: bind<[], void>("NativeService.CancelOpenExport", () => []),
   /** ClosePermissionGuide dismisses any active macOS floating permission guide panel. */
   closePermissionGuide: bind<[], void>("NativeService.ClosePermissionGuide", () => []),
   /**
@@ -801,7 +1063,9 @@ export const NativeService = {
    * (triggering macOS native Touch ID / administrator password dialog when needed) and refreshes live mirrors on success.
    */
   extractKeysInApp: bind<[], KeyExtractActionResult>("NativeService.ExtractKeysInApp", () => []),
-  /** GetAppStatus returns live Xingyun client status, mirror readiness, offline bundle status, key guidance, media origin URL, and counts. */
+  /** FindKGExperts locates domain experts for a topic using semantic vectors + graph participation. */
+  findKGExperts: bind<[string, number], ExpertResp>("NativeService.FindKGExperts", (topic: string, limit: number) => [topic, limit]),
+  /** GetAppStatus returns live Xingyun client status, mirror readiness, key guidance, media origin URL, and counts. */
   getAppStatus: bind<[], AppStatus>("NativeService.GetAppStatus", () => []),
   /** GetConvFilterMeta returns available Beijing years and top senders inside convLID. */
   getConvFilterMeta: bind<[string], FilterMeta>("NativeService.GetConvFilterMeta", (convLID: string) => [convLID]),
@@ -822,10 +1086,23 @@ export const NativeService = {
   getGlobalFilterMeta: bind<[], FilterMeta>("NativeService.GetGlobalFilterMeta", () => []),
   /** GetHotContacts returns frequent colleagues from SessionFTS.db (or most active DM peers). */
   getHotContacts: bind<[number], ContactItem[]>("NativeService.GetHotContacts", (limit: number) => [limit]),
+  /** GetKGInsights returns SNA collaboration pairs, cross-group bridges, MD5 propagations, and document version lineages. */
+  getKGInsights: bind<[], InsightsResp>("NativeService.GetKGInsights", () => []),
+  /**
+   * GetKGSemanticInsights computes Phase 3 Topic Evolution River, 5-Axis Operational Archetype Radar,
+   * and Cross-MD5 Visual Near-Duplicates from RelateDB's stored FLOAT16 vectors.
+   */
+  getKGSemanticInsights: bind<[string], SemanticInsightsResp>("NativeService.GetKGSemanticInsights", (year: string) => [year]),
+  /** GetKGStatus returns the current RelateDB knowledge graph & WeMM-Embedding-Omni-3B status snapshot. */
+  getKGStatus: bind<[boolean], Status>("NativeService.GetKGStatus", (probeEndpoint: boolean) => [probeEndpoint]),
   /** GetMacPermissions reports macOS Full Disk Access status, floating drag guide state, SIP status, and in-app elevation capability. */
   getMacPermissions: bind<[], MacPermissionsStatus>("NativeService.GetMacPermissions", () => []),
   /** GetMessageWindow returns a contiguous virtual-scroll slice of decoded, media-resolved messages. */
   getMessageWindow: bind<[MessageWindowReq], MessageWindowResp>("NativeService.GetMessageWindow", (req: MessageWindowReq) => [req]),
+  /** GetOpenExportDefaultDir returns a fresh timestamped default output directory for open data export. */
+  getOpenExportDefaultDir: bind<[], string>("NativeService.GetOpenExportDefaultDir", () => []),
+  /** GetOpenExportState returns the latest snapshot of the background open data export task. */
+  getOpenExportState: bind<[], OpenExportProgress>("NativeService.GetOpenExportState", () => []),
   /** GetOrgChildren lazy-loads child departments and direct members under parentDeptID. */
   getOrgChildren: bind<[string], OrgChildrenResp>("NativeService.GetOrgChildren", (parentDeptID: string) => [parentDeptID]),
   /** GetReadReceipts returns resolved read and unread user lists for msgLID. */
@@ -837,8 +1114,6 @@ export const NativeService = {
    * draggable app companion panel beside System Settings so users can drag 企微拾光.app directly into the list.
    */
   guideFullDiskAccess: bind<[], void>("NativeService.GuideFullDiskAccess", () => []),
-  /** InspectOfflineBundle validates dir as a portable offline bundle and returns its manifest metadata. */
-  inspectOfflineBundle: bind<[string], Manifest | null>("NativeService.InspectOfflineBundle", (dir: string) => [dir]),
   /** InspectZip inspects a ZIP archive's Central Directory after validating localPath strictly inside the WeCom container. */
   inspectZip: bind<[string], ZipListing>("NativeService.InspectZip", (localPath: string) => [localPath]),
   /** JumpToChatWindow broadcasts a nav:jump event and focuses the main desktop window. */
@@ -849,6 +1124,8 @@ export const NativeService = {
   listConversations: bind<[ConvFilter], ConvPage>("NativeService.ListConversations", (req: ConvFilter) => [req]),
   /** ListFavorites returns saved favorites from Collection.db with resolved jump targets and media. */
   listFavorites: bind<[string, string], FavoriteItem[]>("NativeService.ListFavorites", (filterType: string, query: string) => [filterType, query]),
+  /** OpenExportedPath opens a validated open data export directory or its standalone viewer.html. */
+  openExportedPath: bind<[string, boolean], void>("NativeService.OpenExportedPath", (dir: string, openViewerHTML: boolean) => [dir, openViewerHTML]),
   /** OpenFavoriteForwardWindow opens a native desktop child window displaying a merged-forward record saved in Collection.db. */
   openFavoriteForwardWindow: bind<[string], void>("NativeService.OpenFavoriteForwardWindow", (localID: string) => [localID]),
   /** OpenForwardWindow opens a native desktop child window displaying a merged-forward record. */
@@ -857,18 +1134,10 @@ export const NativeService = {
   openGlimmer: bind<[], void>("NativeService.OpenGlimmer", () => []),
   /** OpenLocalFile validates localPath strictly inside the WeCom container and opens it with the OS default application. */
   openLocalFile: bind<[string], void>("NativeService.OpenLocalFile", (localPath: string) => [localPath]),
-  /**
-   * OpenOfflineBundleDir opens the specified (or active/default) offline bundle directory in the OS file manager.
-   * Only validated offline bundle directories or known configured bundle paths are allowed (never macOS .app bundles).
-   */
-  openOfflineBundleDir: bind<[string], void>("NativeService.OpenOfflineBundleDir", (dir: string) => [dir]),
   /** OpenWeComContainerDir reveals the read-only WeCom container root directory in Finder / File Explorer. */
   openWeComContainerDir: bind<[], void>("NativeService.OpenWeComContainerDir", () => []),
-  /**
-   * PickOfflineDirectory opens a native OS folder picker for selecting an offline bundle destination ("export")
-   * or an existing offline bundle directory ("open"). Returns "" if the user cancels.
-   */
-  pickOfflineDirectory: bind<[string], string>("NativeService.PickOfflineDirectory", (purpose: string) => [purpose]),
+  /** PickOpenExportDirectory opens a native OS folder picker for choosing an open data export output directory. */
+  pickOpenExportDirectory: bind<[], string>("NativeService.PickOpenExportDirectory", () => []),
   /** RefreshLive triggers an immediate read-only WAL/mirror refresh, reloads warm indexes, and broadcasts LiveUpdated. */
   refreshLive: bind<[], RefreshResult>("NativeService.RefreshLive", () => []),
   /** RelaunchApp relaunches the desktop application cleanly (useful after toggling macOS Full Disk Access). */
@@ -880,20 +1149,22 @@ export const NativeService = {
   revealCurrentApp: bind<[], void>("NativeService.RevealCurrentApp", () => []),
   /** RevealLocalFile validates localPath strictly inside the WeCom container and reveals it in Finder / File Explorer. */
   revealLocalFile: bind<[string], void>("NativeService.RevealLocalFile", (localPath: string) => [localPath]),
+  /** RotateKGMCPToken mints a fresh 256-bit persistent MCP Bearer token, saves it to config.json, and restarts the MCP gateway. */
+  rotateKGMCPToken: bind<[], Status>("NativeService.RotateKGMCPToken", () => []),
+  /** SaveKGConfig persists KG & multimodal vector configuration and applies it immediately to the runtime engine. */
+  saveKGConfig: bind<[KGConfig], Status>("NativeService.SaveKGConfig", (cfg: KGConfig) => [cfg]),
   /** SearchContacts searches colleagues and departments in Session.db. */
   searchContacts: bind<[string, number], ContactSearchResp>("NativeService.SearchContacts", (query: string, limit: number) => [query, limit]),
+  /** SearchKG executes unified 5-modality (text/image/audio/video/file) and graph-constrained hybrid WRRF search. */
+  searchKG: bind<[SearchReq], SearchResult>("NativeService.SearchKG", (req: SearchReq) => [req]),
   /** SearchMessages performs fast archive-wide message search across VMCONTENT_content and MESSAGE. */
   searchMessages: bind<[GlobalSearchReq], SearchHit[]>("NativeService.SearchMessages", (req: GlobalSearchReq) => [req]),
-  /**
-   * StartOfflineExport launches an asynchronous, cancellable portable offline bundle export from
-   * the active live mirrors, streaming throttled progress via the offline:progress event.
-   */
-  startOfflineExport: bind<[OfflineExportReq], void>("NativeService.StartOfflineExport", (req: OfflineExportReq) => [req]),
-  /**
-   * SwitchDataSource switches cleanly between "live" WeCom mirrors and "offline" portable bundle mode,
-   * persisting the user's choice in config.json and broadcasting LiveUpdated.
-   */
-  switchDataSource: bind<[string, string], AppStatus>("NativeService.SwitchDataSource", (mode: string, bundleDir: string) => [mode, bundleDir]),
+  /** StartKGSync begins an incremental (or full rebuild) graph & 5-modality vector synchronization job. */
+  startKGSync: bind<[boolean], void>("NativeService.StartKGSync", (fullRebuild: boolean) => [fullRebuild]),
+  /** StartOpenExport launches an asynchronous, cancellable open data export (JSONL / CSV / SQLite / viewer.html / media). */
+  startOpenExport: bind<[OpenExportRequest], void>("NativeService.StartOpenExport", (req: OpenExportRequest) => [req]),
+  /** TestKGMCP probes the running local read-only RelateDB Streamable HTTP MCP server (`initialize` + `tools/list`). */
+  testKGMCP: bind<[], MCPProbeResp>("NativeService.TestKGMCP", () => []),
 } as const;
 
 // ---- Events ----
@@ -902,6 +1173,7 @@ export const NativeService = {
 export const events = {
   liveUpdated: event<LiveUpdate>("live:updated"),
   navJump: event<JumpTarget>("nav:jump"),
-  offlineProgress: event<ExportProgress>("offline:progress"),
+  openexportProgress: event<OpenExportProgress>("openexport:progress"),
   permissionsChanged: event<MacPermissionsStatus>("permissions:changed"),
+  kgProgress: event<SyncProgress>("kg:progress"),
 } as const;

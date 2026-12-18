@@ -14,11 +14,10 @@ import {
 } from "lucide-react";
 
 import { NativeService, type ForwardDetail, type ForwardEntryItem } from "../mygo";
-import { baseName, extOf, fileBadgeMeta, formatBytes, hasId, IMG_EXT, isOfficeDocument } from "../lib/format";
+import { baseName, extOf, fileBadgeMeta, formatBytes, hasId, IMG_EXT } from "../lib/format";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { safeExternalUrl } from "../lib/sanitize";
 import { Avatar } from "./Avatar";
-import { DocumentPreviewPanel } from "./DocumentPreviewPanel";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { MediaLightbox } from "./MediaLightbox";
 import { ContactCardBlock, LocationCardBlock, RichCardMarkupLines } from "./message/MessageCards";
@@ -312,16 +311,11 @@ export function ForwardRecordView({ msgLid, favLocalId }: ForwardRecordViewProps
   const [record, setRecord] = useState<ForwardDetail | null>(null);
   const [error, setError] = useState("");
   const [lightbox, setLightbox] = useState<LightboxTarget | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   const handlePreviewFile = (target: PreviewTarget) => {
-    if (isOfficeDocument(target.fileName, target.localPath, target.ext, target.mediaMime)) {
-      if (target.localPath) {
-        void NativeService.openLocalFile(target.localPath).catch(() => {});
-      }
-      return;
+    if (target.localPath) {
+      void NativeService.openLocalFile(target.localPath).catch(() => {});
     }
-    setPreviewTarget(target);
   };
 
   useEffect(() => {
@@ -366,7 +360,7 @@ export function ForwardRecordView({ msgLid, favLocalId }: ForwardRecordViewProps
         </div>
       </header>
 
-      {/* Main split body (timeline + optional inline file previewer) */}
+      {/* Main body */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <main className="flex-1 overflow-y-auto thin-scroll px-6 pb-8 min-w-0">
           {!record && !error && (
@@ -405,12 +399,6 @@ export function ForwardRecordView({ msgLid, favLocalId }: ForwardRecordViewProps
               </section>
             ))}
         </main>
-
-        {previewTarget && (
-          <div className="w-[46%] min-w-[320px] max-w-[560px] h-full shrink-0 border-l border-[#eaecef]">
-            <DocumentPreviewPanel target={previewTarget} onClose={() => setPreviewTarget(null)} />
-          </div>
-        )}
       </div>
 
       <MediaLightbox target={lightbox} onClose={() => setLightbox(null)} />

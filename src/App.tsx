@@ -10,13 +10,13 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  FileOutput,
   FolderOpen,
-  HardDrive,
-  HardDriveDownload,
   Info,
   KeyRound,
   Loader2,
   Menu,
+  Network,
   Pin,
   QrCode,
   RefreshCw,
@@ -29,7 +29,6 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { Virtuoso } from "react-virtuoso";
 
 import {
@@ -38,15 +37,14 @@ import {
   type AppStatus,
   type ConvSummary,
   type ConvTabCounts,
-  type ExportProgress,
   type FilterMeta,
   type KeyExtractActionResult,
   type MacPermissionsStatus,
+  type OpenExportProgress,
   type SearchHit,
 } from "./mygo";
 import type { LightboxTarget, PreviewTarget } from "./lib/previewTypes";
-import { formatConvTime, hasId, isOfficeDocument } from "./lib/format";
-import { useDataSourceActions } from "./lib/useDataSourceActions";
+import { formatConvTime, hasId } from "./lib/format";
 import {
   bumpMessageWindowCacheGen,
   clearMessageWindowCache,
@@ -78,17 +76,17 @@ import {
   APP_REPO_NAME,
   APP_REPO_URL,
 } from "./components/AboutModal";
-import { OfflineBundleModal } from "./components/OfflineBundleModal";
+import { OpenExportModal } from "./components/OpenExportModal";
 import { UserProfileModal } from "./components/UserProfileModal";
 
-const DocumentPreviewPanel = lazy(() =>
-  import("./components/DocumentPreviewPanel").then((m) => ({ default: m.DocumentPreviewPanel })),
-);
 const GlimmerView = lazy(() =>
   import("./glimmer/GlimmerView").then((m) => ({ default: m.GlimmerView })),
 );
+const KnowledgeView = lazy(() =>
+  import("./components/KnowledgeView").then((m) => ({ default: m.KnowledgeView })),
+);
 
-type WorkspaceKey = "messages" | "contacts" | "favorites";
+type WorkspaceKey = "messages" | "contacts" | "favorites" | "knowledge";
 type ConvTabKey = "all" | "dm" | "group" | "app" | "wedoc" | "pinned" | "muted" | "archived";
 
 const CONV_PAGE_SIZE = 150;
@@ -118,7 +116,7 @@ const STATUS_CONV_TABS: { key: ConvTabKey; label: string; countKey: keyof ConvTa
   { key: "archived", label: "已归档", countKey: "archived" },
 ];
 
-const WORKSPACE_ORDER: WorkspaceKey[] = ["messages", "contacts", "favorites"];
+const WORKSPACE_ORDER: WorkspaceKey[] = ["messages", "contacts", "favorites", "knowledge"];
 
 const CONV_LIST_COMPONENTS = {
   Footer: () => <div className="h-2" />,
@@ -179,13 +177,12 @@ export function App() {
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [profileUid, setProfileUid] = useState<string | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [lightboxTarget, setLightboxTarget] = useState<LightboxTarget | null>(null);
-  const [offlineModalOpen, setOfflineModalOpen] = useState(false);
+  const [openExportModalOpen, setOpenExportModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showGlimmer, setShowGlimmer] = useState(false);
-  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const [openExportProgress, setOpenExportProgress] = useState<OpenExportProgress | null>(null);
   const [macPerms, setMacPerms] = useState<MacPermissionsStatus | null>(null);
   const [extractingKeys, setExtractingKeys] = useState(false);
   const [extractResult, setExtractResult] = useState<KeyExtractActionResult | null>(null);
@@ -244,7 +241,6 @@ export function App() {
       const [next] = await Promise.all([NativeService.getAppStatus(), loadMacPermissions()]);
       if (seq !== statusSeqRef.current) return null;
       setStatus(next);
-      setExportProgress(next.exportProgress ?? null);
       return next;
     } catch {
       return null;
@@ -253,22 +249,30 @@ export function App() {
     }
   }, [loadMacPermissions]);
 
-  // Initial status fetch
+  // Initial status fetch + hydrate any in-flight/last open data export state
   useEffect(() => {
     void loadStatus();
+    void NativeService.getOpenExportState()
+      .then((st) => {
+        if (st && st.stage && st.stage !== "idle") {
+          setOpenExportProgress(st);
+        }
+      })
+      .catch(() => {});
   }, [loadStatus]);
 
   const isReady = Boolean(status?.ready && !status?.needsKey);
   const needsOnboarding = !loading && Boolean(!status || status.needsKey || !status.ready);
-  const isOfflineMode = status?.dataSourceMode === "offline";
-  const isExportingOffline = Boolean(
-    status?.exportingOffline ||
-      (exportProgress &&
-        exportProgress.stage !== "" &&
-        exportProgress.stage !== "done" &&
-        exportProgress.stage !== "error" &&
-        exportProgress.stage !== "canceled"),
+  const isExportingOpen = Boolean(
+    openExportProgress &&
+      (openExportProgress.running ||
+        (openExportProgress.stage !== "" &&
+          openExportProgress.stage !== "idle" &&
+          openExportProgress.stage !== "done" &&
+          openExportProgress.stage !== "error" &&
+          openExportProgress.stage !== "canceled")),
   );
+  const openExportPercent = Math.max(0, Math.min(100, Math.round(openExportProgress?.percent ?? 0)));
   const isSearchActive = searchQuery !== "" || hasDateYmd(globalDate) || globalSender !== "";
 
   // Debounce sidebar search input
@@ -485,58 +489,9 @@ export function App() {
     setLightboxTarget(target);
   }, []);
 
-  const handleDataSourceChanged = useCallback(
-    (next: AppStatus) => {
-      statusSeqRef.current += 1;
-      jumpSeqRef.current += 1;
-      clearMessageWindowCache();
-      setStatus(next);
-      setExportProgress(next.exportProgress ?? null);
-      setPreviewTarget(null);
-      setLightboxTarget(null);
-      setProfileUid(null);
-      setInspectorOpen(false);
-      setSearchInput("");
-      setSearchQuery("");
-      setGlobalDate(EMPTY_DATE_YMD);
-      setGlobalSender("");
-      activeConvRef.current = null;
-      setActiveConv(null);
-      setJumpTarget(null);
-      setRefreshNonce((n) => n + 1);
-      if (next.ready && !next.needsKey) {
-        void fetchConversations(convTab, "", false);
-      }
-    },
-    [convTab, fetchConversations],
-  );
-
-  const {
-    switching: switchingSource,
-    switchToLive: handleSwitchBackToLive,
-    switchToOffline,
-    pickAndSwitchOffline: handleOpenOfflineFromOnboarding,
-  } = useDataSourceActions({
-    disabled: isExportingOffline,
-    onStatusChanged: handleDataSourceChanged,
-    onNotify: showToast,
-  });
-
-  const handleLoadLocalOfflineBundle = useCallback(
-    () => switchToOffline("", "已加载本机离线副本"),
-    [switchToOffline],
-  );
-
   // Manual RefreshLive (from rail button, onboarding CTA, or ⌘R)
   const handleRefreshLive = useCallback(
     async (fromOnboarding = false) => {
-      if (!fromOnboarding && status?.dataSourceMode === "offline") {
-        showToast("info", "当前为离线副本只读模式，未连接实时行云", {
-          label: "管理数据源",
-          onClick: () => setOfflineModalOpen(true),
-        });
-        return;
-      }
       if (refreshing) return;
       setRefreshing(true);
       try {
@@ -566,7 +521,7 @@ export function App() {
         setRefreshing(false);
       }
     },
-    [status?.dataSourceMode, refreshing, loadStatus, fetchConversations, convTab, searchQuery, showToast],
+    [refreshing, loadStatus, fetchConversations, convTab, searchQuery, showToast],
   );
 
   const handleLaunchXingyun = useCallback(async () => {
@@ -589,30 +544,22 @@ export function App() {
 
   const handleOpenContainerDir = useCallback(async () => {
     try {
-      if (status?.dataSourceMode === "offline") {
-        await NativeService.openOfflineBundleDir(status.offlineBundleDir || "");
-      } else {
-        await NativeService.openWeComContainerDir();
-      }
+      await NativeService.openWeComContainerDir();
     } catch (e) {
       showToast("err", e instanceof Error ? e.message : String(e));
     }
-  }, [status?.dataSourceMode, status?.offlineBundleDir, showToast]);
+  }, [showToast]);
 
-  // Open PDF and office documents (pdf, docx, xlsx, pptx, etc.) directly with the OS default app.
+  // Always open files with the OS default application (never render an in-app right-side preview panel).
   const handlePreviewFile = useCallback(
     (target: PreviewTarget) => {
-      if (isOfficeDocument(target.fileName, target.localPath, target.ext, target.mediaMime)) {
-        if (target.localPath) {
-          void NativeService.openLocalFile(target.localPath).catch((e) => {
-            showToast("err", e instanceof Error ? e.message : "调用系统默认程序打开失败");
-          });
-        } else {
-          showToast("warn", "原文件未缓存到本地，无法打开");
-        }
-        return;
+      if (target.localPath) {
+        void NativeService.openLocalFile(target.localPath).catch((e) => {
+          showToast("err", e instanceof Error ? e.message : "调用系统默认程序打开失败");
+        });
+      } else {
+        showToast("warn", "原文件未缓存到本地，无法打开");
       }
-      setPreviewTarget(target);
     },
     [showToast],
   );
@@ -688,11 +635,15 @@ export function App() {
     }
   }, [extractingKeys, loadStatus, showToast]);
 
-  // Listen to macOS permission guide state updates and auto-refresh once Full Disk Access is granted.
+  const prevFdaStateRef = useRef<string | undefined>(undefined);
+
+  // Listen to macOS permission guide state updates and auto-refresh once Full Disk Access transitions to granted.
   useEffect(() => {
     const off = events.permissionsChanged.on((next) => {
+      const prev = prevFdaStateRef.current;
+      prevFdaStateRef.current = next.fullDiskAccess;
       setMacPerms(next);
-      if (next.fullDiskAccess === "granted") {
+      if (next.fullDiskAccess === "granted" && prev !== "granted") {
         void handleRefreshLive(true);
       }
     });
@@ -704,25 +655,23 @@ export function App() {
   // Re-probe macOS permissions whenever the onboarding window regains focus from System Settings.
   useEffect(() => {
     if (!needsOnboarding) return;
+    prevFdaStateRef.current = macPerms?.fullDiskAccess;
     const onFocus = () => {
       void loadMacPermissions().then((next) => {
-        if (next?.fullDiskAccess === "granted") {
+        const prev = prevFdaStateRef.current;
+        prevFdaStateRef.current = next?.fullDiskAccess;
+        if (next?.fullDiskAccess === "granted" && prev !== "granted") {
           void handleRefreshLive(true);
         }
       });
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [needsOnboarding, loadMacPermissions, handleRefreshLive]);
+  }, [needsOnboarding, macPerms?.fullDiskAccess, loadMacPermissions, handleRefreshLive]);
 
-  // Subscribe to MyGo Go->JS live events (silent 30s background sync + nav:jump + offline:progress)
+  // Subscribe to MyGo Go->JS live events (silent 30s background sync + nav:jump + openexport:progress)
   useEffect(() => {
     const offLive = events.liveUpdated.on((payload) => {
-      if (payload.changedDbs?.includes("datasource")) {
-        clearMessageWindowCache();
-        void loadStatus();
-        return;
-      }
       bumpMessageWindowCacheGen();
       setStatus((prev) =>
         prev
@@ -749,37 +698,29 @@ export function App() {
       void handleJumpToChat(target.convLid, hasId(target.msgLid) ? target.msgLid : "");
     });
 
-    const offOffline = events.offlineProgress.on((prog) => {
+    const offOpenExport = events.openexportProgress.on((prog) => {
       if (!prog) return;
-      setExportProgress(prog);
-      const isTerminal =
-        prog.stage === "done" || prog.stage === "error" || prog.stage === "canceled";
-      setStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              exportingOffline: !isTerminal,
-              exportProgress: prog,
-            }
-          : prev,
-      );
+      setOpenExportProgress(prog);
       if (prog.stage === "done") {
-        void loadStatus();
-        showToast("ok", "离线副本已生成，可随时切换查看");
+        showToast("ok", `离线归档已导出 (${prog.messageCount.toLocaleString()} 条消息)`, {
+          label: "打开目录",
+          onClick: () => {
+            if (prog.outputDir) {
+              void NativeService.openExportedPath(prog.outputDir, false);
+            }
+          },
+        });
       } else if (prog.stage === "error") {
-        void loadStatus();
-        showToast("err", prog.error || prog.detail || "离线副本导出失败");
-      } else if (prog.stage === "canceled") {
-        void loadStatus();
+        showToast("err", prog.error || prog.detail || "离线归档导出失败");
       }
     });
 
     return () => {
       offLive();
       offJump();
-      offOffline();
+      offOpenExport();
     };
-  }, [isReady, convTab, searchQuery, fetchConversations, handleJumpToChat, loadStatus, showToast]);
+  }, [isReady, convTab, searchQuery, fetchConversations, handleJumpToChat, showToast]);
 
   // Refresh client status on window focus, and gently poll while on onboarding screen
   useEffect(() => {
@@ -804,7 +745,7 @@ export function App() {
       const mod = e.metaKey || e.ctrlKey;
 
       if (e.key === "Escape") {
-        if (showGlimmer || offlineModalOpen || aboutModalOpen) {
+        if (showGlimmer || openExportModalOpen || aboutModalOpen) {
           return;
         }
         if (lightboxTarget) {
@@ -813,9 +754,6 @@ export function App() {
         } else if (profileUid !== null) {
           e.preventDefault();
           setProfileUid(null);
-        } else if (previewTarget) {
-          e.preventDefault();
-          setPreviewTarget(null);
         } else if (inspectorOpen) {
           e.preventDefault();
           setInspectorOpen(false);
@@ -849,7 +787,7 @@ export function App() {
         return;
       }
 
-      if (!e.shiftKey && e.key >= "1" && e.key <= "3") {
+      if (!e.shiftKey && e.key >= "1" && e.key <= "4") {
         const idx = Number(e.key) - 1;
         const targetWs = WORKSPACE_ORDER[idx];
         if (targetWs) {
@@ -866,11 +804,10 @@ export function App() {
     needsOnboarding,
     workspace,
     showGlimmer,
-    offlineModalOpen,
+    openExportModalOpen,
     aboutModalOpen,
     lightboxTarget,
     profileUid,
-    previewTarget,
     inspectorOpen,
     handleRefreshLive,
   ]);
@@ -888,26 +825,11 @@ export function App() {
         ? `通讯录 · ${counts.users.toLocaleString()} 位同事 · ${counts.departments.toLocaleString()} 个部门 (⌘2)`
         : "通讯录 (⌘2)",
       favorites: counts ? `收藏 · ${counts.favorites.toLocaleString()} 条收藏 (⌘3)` : "收藏 (⌘3)",
+      knowledge: "知识图谱与全模态检索 · WeMM-Omni × RelateDB (⌘4)",
     };
   }, [counts]);
 
-  const exportPercent = Math.max(0, Math.min(100, Math.round(exportProgress?.percent ?? 0)));
-
-  const offlineButtonTooltip = useMemo(() => {
-    if (isExportingOffline) {
-      return `正在生成离线副本 (${exportPercent}%) · 点击查看进度`;
-    }
-    if (isOfflineMode) {
-      const dirLine = status?.offlineBundleDir ? `\n${status.offlineBundleDir}` : "";
-      return `当前处于离线副本只读模式${dirLine}\n点击管理离线副本或切回实时直读`;
-    }
-    return "一键转为离线副本或切换离线数据";
-  }, [isExportingOffline, exportPercent, isOfflineMode, status?.offlineBundleDir]);
-
   const refreshTooltip = useMemo(() => {
-    if (isOfflineMode) {
-      return "当前为离线副本只读模式\n点击打开数据源管理";
-    }
     const stateText = clientLoggedIn
       ? "三峡行云运行中（已登录 · 每 30 秒后台静默同步）"
       : clientRunning
@@ -915,7 +837,7 @@ export function App() {
         : "离线直读本地镜像";
     const timePart = status?.lastRefreshText ? ` · 上次刷新 ${status.lastRefreshText}` : "";
     return `立即刷新数据 (⌘R)\n${stateText}${timePart}`;
-  }, [isOfflineMode, clientLoggedIn, clientRunning, status?.lastRefreshText]);
+  }, [clientLoggedIn, clientRunning, status?.lastRefreshText]);
 
   const handleSelectConv = useCallback((conv: ConvSummary) => {
     jumpSeqRef.current += 1;
@@ -997,7 +919,6 @@ export function App() {
           macPerms={macPerms}
           refreshing={refreshing}
           launchingClient={launchingClient}
-          switchingOffline={switchingSource}
           extractingKeys={extractingKeys}
           extractResult={extractResult}
           fdaGuideOpened={fdaGuideOpened}
@@ -1011,8 +932,6 @@ export function App() {
           onExtractKeysInApp={() => void handleExtractKeysInApp()}
           onOpenContainerDir={() => void handleOpenContainerDir()}
           onOpenGlimmer={() => void handleOpenGlimmer()}
-          onOpenOfflineBundle={() => void handleOpenOfflineFromOnboarding()}
-          onLoadLocalOffline={() => void handleLoadLocalOfflineBundle()}
           onOpenAbout={() => setAboutModalOpen(true)}
         />
       ) : (
@@ -1061,6 +980,13 @@ export function App() {
                 icon={<WeComFavoritesIcon />}
                 onClick={() => setWorkspace("favorites")}
               />
+              <RailButton
+                active={workspace === "knowledge"}
+                label="图谱"
+                title={railTooltips.knowledge}
+                icon={<Network className="w-[18px] h-[18px]" strokeWidth={1.9} />}
+                onClick={() => setWorkspace("knowledge")}
+              />
             </div>
 
             {/* Subtle Divider + Glimmer (拾光) Trigger */}
@@ -1078,46 +1004,44 @@ export function App() {
 
             <div className="flex-1" />
 
-            {/* Bottom Collapsed Data Menu: Refresh + Offline Bundle + Data Directory */}
+            {/* Bottom Collapsed Data Menu: Refresh + Open HTML Export + Data Directory */}
             <div ref={moreMenuRef} className="relative w-full px-1.5 flex flex-col items-center no-drag">
               <button
                 type="button"
                 onClick={() => setMoreMenuOpen((v) => !v)}
                 aria-expanded={moreMenuOpen}
                 aria-label="数据与更多选项"
-                title={isOfflineMode ? offlineButtonTooltip : refreshTooltip}
+                title={refreshTooltip}
                 className={`relative w-full py-1.5 rounded-[8px] flex flex-col items-center justify-center gap-0.5 transition-all duration-150 cursor-pointer ${
-                  moreMenuOpen || isExportingOffline || isOfflineMode
+                  moreMenuOpen || isExportingOpen
                     ? "bg-[#DCE4F0] text-[#2181F6] shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
                     : "text-[#7B889B] hover:bg-[#DCE4F0]/85 hover:text-[#2181F6] hover:shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
                 }`}
               >
                 <div className="relative">
-                  {isExportingOffline || refreshing ? (
+                  {isExportingOpen || refreshing ? (
                     <Loader2 className="w-[17px] h-[17px] animate-spin" strokeWidth={1.9} />
                   ) : (
                     <Menu className="w-[17px] h-[17px]" strokeWidth={1.9} />
                   )}
-                  {!isExportingOffline && !refreshing && (
+                  {!isExportingOpen && !refreshing && (
                     <span className="absolute -top-0.5 -right-1 flex h-[6.5px] w-[6.5px]">
                       <span
                         className={`relative inline-flex rounded-full h-[6.5px] w-[6.5px] ring-[1.5px] ${
-                          moreMenuOpen || isOfflineMode ? "ring-[#DCE9FB]" : "ring-[#E9EEF5]"
+                          moreMenuOpen ? "ring-[#DCE9FB]" : "ring-[#E9EEF5]"
                         } ${
-                          isOfflineMode
-                            ? "bg-[#2683F5]"
-                            : clientRunning && clientLoggedIn
-                              ? "bg-emerald-500"
-                              : clientRunning
-                                ? "bg-amber-400"
-                                : "bg-[#98A4B3]"
+                          clientRunning && clientLoggedIn
+                            ? "bg-emerald-500"
+                            : clientRunning
+                              ? "bg-amber-400"
+                              : "bg-[#98A4B3]"
                         }`}
                       />
                     </span>
                   )}
                 </div>
                 <span className="text-[10px] leading-tight font-medium tabular-nums">
-                  {isExportingOffline ? `${exportPercent}%` : "更多"}
+                  {isExportingOpen ? `${openExportPercent}%` : "更多"}
                 </span>
               </button>
 
@@ -1134,24 +1058,18 @@ export function App() {
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5C6470] truncate">
                         <span
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isOfflineMode
-                              ? "bg-[#2683F5]"
-                              : clientRunning && clientLoggedIn
-                                ? "bg-emerald-500"
-                                : clientRunning
-                                  ? "bg-amber-400"
-                                  : "bg-[#98A4B3]"
+                            clientRunning && clientLoggedIn
+                              ? "bg-emerald-500"
+                              : clientRunning
+                                ? "bg-amber-400"
+                                : "bg-[#98A4B3]"
                           }`}
                         />
                         <span className="truncate">
-                          {isOfflineMode
-                            ? "离线副本模式"
-                            : clientRunning && clientLoggedIn
-                              ? "实时直读 · 已连接"
-                              : "实时直读"}
+                          {clientRunning && clientLoggedIn ? "实时直读 · 已连接" : "实时直读"}
                         </span>
                       </span>
-                      {status?.lastRefreshText && !isOfflineMode && (
+                      {status?.lastRefreshText && (
                         <span className="text-[10px] text-[#98A1AE] tabular-nums shrink-0">
                           {status.lastRefreshText.slice(11, 16) || status.lastRefreshText}
                         </span>
@@ -1181,25 +1099,22 @@ export function App() {
                       type="button"
                       onClick={() => {
                         setMoreMenuOpen(false);
-                        setOfflineModalOpen(true);
+                        setOpenExportModalOpen(true);
                       }}
-                      title={offlineButtonTooltip}
+                      title="导出为离线 HTML 查看器（viewer.html）及 JSONL / CSV / SQLite 开放数据"
                       className="w-full px-2.5 py-2 rounded-[7px] flex items-center justify-between gap-2 text-[12.5px] text-[#1F2329] hover:bg-[#F3F6FA] transition cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-2.5 min-w-0">
-                        {isExportingOffline ? (
+                        {isExportingOpen ? (
                           <Loader2 className="w-[15px] h-[15px] animate-spin text-[#2683F5] shrink-0" strokeWidth={1.9} />
                         ) : (
-                          <HardDriveDownload
-                            className={`w-[15px] h-[15px] shrink-0 ${isOfflineMode ? "text-[#2683F5]" : "text-[#5C6470]"}`}
-                            strokeWidth={1.85}
-                          />
+                          <FileOutput className="w-[15px] h-[15px] text-[#5C6470] shrink-0" strokeWidth={1.85} />
                         )}
-                        <span className="truncate">离线数据副本</span>
+                        <span className="truncate">离线归档与数据导出</span>
                       </span>
-                      {(isExportingOffline || isOfflineMode) && (
+                      {isExportingOpen && (
                         <span className="px-1.5 py-0.5 rounded bg-[#EBF3FE] text-[#2683F5] text-[10px] font-medium tabular-nums shrink-0">
-                          {isExportingOffline ? `${exportPercent}%` : "使用中"}
+                          {openExportPercent}%
                         </span>
                       )}
                     </button>
@@ -1210,12 +1125,12 @@ export function App() {
                         setMoreMenuOpen(false);
                         void handleOpenContainerDir();
                       }}
-                      title={isOfflineMode ? "打开当前离线副本目录" : "在访达中打开三峡行云只读数据目录"}
+                      title="在文件管理器中打开三峡行云只读数据目录"
                       className="w-full px-2.5 py-2 rounded-[7px] flex items-center justify-between gap-2 text-[12.5px] text-[#1F2329] hover:bg-[#F3F6FA] transition cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-2.5 min-w-0">
                         <FolderOpen className="w-[15px] h-[15px] text-[#5C6470] shrink-0" strokeWidth={1.85} />
-                        <span className="truncate">{isOfflineMode ? "打开离线副本目录" : "打开数据目录"}</span>
+                        <span className="truncate">打开数据目录</span>
                       </span>
                     </button>
 
@@ -1419,28 +1334,6 @@ export function App() {
 
                   {/* Conversation List OR Global Search Results */}
                   <div className="flex-1 min-h-0 flex flex-col bg-white">
-                    {isOfflineMode && (
-                      <div className="h-[26px] shrink-0 px-2.5 bg-[#EEF5FF] border-b border-[#DCE9FA] flex items-center justify-between gap-1.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setOfflineModalOpen(true)}
-                          title={status?.offlineBundleDir || "查看离线副本详情"}
-                          className="inline-flex items-center gap-1.5 min-w-0 text-[#1D6FD8] hover:text-[#1557B0] font-medium truncate cursor-pointer transition"
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#2683F5] shrink-0" />
-                          <span className="truncate">离线副本只读模式</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleSwitchBackToLive()}
-                          disabled={switchingSource || isExportingOffline}
-                          className="shrink-0 text-[#2683F5] hover:text-[#1458B5] font-medium hover:underline underline-offset-2 disabled:opacity-50 cursor-pointer transition"
-                        >
-                          {switchingSource ? "切换中…" : "切回实时"}
-                        </button>
-                      </div>
-                    )}
-
                     {/* Lightweight Active Filter Chips (only rendered when a filter is active) */}
                     {hasSidebarFilter && (
                       <div className="shrink-0 px-2.5 py-1.5 border-b border-[#F0F2F5] bg-[#FAFBFD] flex items-center gap-1.5 flex-wrap">
@@ -1592,38 +1485,22 @@ export function App() {
                   </div>
                 </aside>
 
-                {/* Right Chat Area: Resizable ChatStage + Optional DocumentPreview + Optional 320px GroupInspector */}
+                {/* Right Chat Area: ChatStage + Optional 320px GroupInspector */}
                 <div className="flex-1 min-w-0 h-full flex overflow-hidden">
-                  <PanelGroup direction="horizontal" className="flex-1 min-w-0 h-full">
-                    <Panel id="chat-stage" order={1} minSize={35} className="min-w-0 h-full">
-                      <ChatStage
-                        conv={activeConv}
-                        jumpTarget={jumpTarget}
-                        refreshNonce={refreshNonce}
-                        inspectorOpen={inspectorOpen}
-                        showMembersRail={Boolean(activeConv && activeConv.category === "group" && !inspectorOpen && !previewTarget)}
-                        onToggleInspector={handleToggleInspector}
-                        onSelectUser={handleSelectUser}
-                        onJumpToMessage={handleJumpToMessage}
-                        onPreviewFile={handlePreviewFile}
-                        onOpenLightbox={handleOpenLightbox}
-                      />
-                    </Panel>
-
-                    {previewTarget && (
-                      <>
-                        <PanelResizeHandle className="w-px bg-[#E6EAF0] hover:bg-[#2683F5] transition-colors cursor-col-resize" />
-                        <Panel id="messages-doc-preview" order={2} defaultSize={38} minSize={24} maxSize={58} className="min-w-0 h-full">
-                          <Suspense fallback={<PreviewPanelFallback />}>
-                            <DocumentPreviewPanel
-                              target={previewTarget}
-                              onClose={() => setPreviewTarget(null)}
-                            />
-                          </Suspense>
-                        </Panel>
-                      </>
-                    )}
-                  </PanelGroup>
+                  <div className="flex-1 min-w-0 h-full">
+                    <ChatStage
+                      conv={activeConv}
+                      jumpTarget={jumpTarget}
+                      refreshNonce={refreshNonce}
+                      inspectorOpen={inspectorOpen}
+                      showMembersRail={Boolean(activeConv && activeConv.category === "group" && !inspectorOpen)}
+                      onToggleInspector={handleToggleInspector}
+                      onSelectUser={handleSelectUser}
+                      onJumpToMessage={handleJumpToMessage}
+                      onPreviewFile={handlePreviewFile}
+                      onOpenLightbox={handleOpenLightbox}
+                    />
+                  </div>
 
                   {inspectorOpen && activeConv && (
                     <aside className="w-[320px] shrink-0 h-full border-l border-[#E6EAF0] bg-white overflow-hidden">
@@ -1640,47 +1517,41 @@ export function App() {
                 </div>
               </div>
             ) : (
-              /* Secondary Workspaces (Contacts / Favorites) sharing global DocumentPreviewPanel */
-              <PanelGroup direction="horizontal" className="flex-1 min-w-0 h-full">
-                <Panel id="secondary-workspace" order={1} minSize={40} className="min-w-0 h-full">
-                  <motion.div
-                    key={`${workspace}-${status?.dataSourceMode || "live"}-${status?.offlineBundleDir || ""}`}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.14 }}
-                    className="h-full w-full overflow-hidden"
-                  >
-                    {workspace === "contacts" && (
-                      <ContactsView
-                        onJumpToChat={(convLid: string, msgLid?: string) => void handleJumpToChat(convLid, msgLid)}
-                        onSelectUser={(uid: string) => setProfileUid(uid)}
-                      />
-                    )}
-                    {workspace === "favorites" && (
-                      <FavoritesView
+              /* Secondary Workspaces (Contacts / Favorites / Knowledge) */
+              <div className="flex-1 min-w-0 h-full">
+                <motion.div
+                  key={workspace}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.14 }}
+                  className="h-full w-full overflow-hidden"
+                >
+                  {workspace === "contacts" && (
+                    <ContactsView
+                      onJumpToChat={(convLid: string, msgLid?: string) => void handleJumpToChat(convLid, msgLid)}
+                      onSelectUser={(uid: string) => setProfileUid(uid)}
+                    />
+                  )}
+                  {workspace === "favorites" && (
+                    <FavoritesView
+                      onPreviewFile={handlePreviewFile}
+                      onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
+                      onJumpToMessage={handleJumpToMessage}
+                      onSelectUser={(uid: string) => setProfileUid(uid)}
+                    />
+                  )}
+                  {workspace === "knowledge" && (
+                    <Suspense fallback={<PreviewPanelFallback />}>
+                      <KnowledgeView
+                        onJumpToMessage={handleJumpToMessage}
                         onPreviewFile={handlePreviewFile}
                         onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
-                        onJumpToMessage={handleJumpToMessage}
                         onSelectUser={(uid: string) => setProfileUid(uid)}
                       />
-                    )}
-                  </motion.div>
-                </Panel>
-
-                {previewTarget && (
-                  <>
-                    <PanelResizeHandle className="w-px bg-[#E6EAF0] hover:bg-[#2683F5] transition-colors cursor-col-resize" />
-                    <Panel id="workspace-doc-preview" order={2} defaultSize={38} minSize={24} maxSize={58} className="min-w-0 h-full">
-                      <Suspense fallback={<PreviewPanelFallback />}>
-                        <DocumentPreviewPanel
-                          target={previewTarget}
-                          onClose={() => setPreviewTarget(null)}
-                        />
-                      </Suspense>
-                    </Panel>
-                  </>
-                )}
-              </PanelGroup>
+                    </Suspense>
+                  )}
+                </motion.div>
+              </div>
             )}
           </div>
         </>
@@ -1689,13 +1560,11 @@ export function App() {
       {/* Global About & Author Info Modal */}
       <AboutModal open={aboutModalOpen} onClose={() => setAboutModalOpen(false)} />
 
-      {/* Global Offline Bundle Management Modal */}
-      <OfflineBundleModal
-        open={offlineModalOpen}
-        status={status}
-        exportProgress={exportProgress}
-        onClose={() => setOfflineModalOpen(false)}
-        onStatusChanged={handleDataSourceChanged}
+      {/* Global Open Data & Offline HTML Viewer Export Modal */}
+      <OpenExportModal
+        open={openExportModalOpen}
+        progress={openExportProgress}
+        onClose={() => setOpenExportModalOpen(false)}
         onNotify={showToast}
       />
 
@@ -1733,6 +1602,10 @@ export function App() {
                 onJumpToChat={(convLid, msgLid) => {
                   setShowGlimmer(false);
                   void handleJumpToChat(convLid, msgLid);
+                }}
+                onOpenKnowledge={() => {
+                  setShowGlimmer(false);
+                  setWorkspace("knowledge");
                 }}
               />
             </Suspense>
@@ -1898,52 +1771,48 @@ const ConversationRow = memo(function ConversationRow({
   const draftText = conv.draft ? replaceWecomEmojisPlain(conv.draft).trim() : "";
   const hasMention = Boolean(conv.mentionCount && conv.mentionCount > 0);
   const timeLabel = formatConvTime(conv.sortTime, conv.lastTimeText);
+  const showPinnedDivider = Boolean(isLastPinned);
   const showRowDivider = !conv.isSticky && !active && !nextActive && !isLast;
 
   return (
-    <div
-      className={`relative ${conv.isSticky ? "bg-[#F2F4F7]" : "bg-white"} ${
-        isLastPinned ? "border-b border-[#E6E9EF]" : ""
-      }`}
-    >
-      <div className={active ? "px-1.5 py-[2px]" : ""}>
-        <button
-          type="button"
-          onMouseEnter={() => {
-            if (active) return;
-            if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-            hoverTimerRef.current = setTimeout(() => {
-              hoverTimerRef.current = null;
-              void prefetchMessageWindow(conv.lid).catch(() => {});
-            }, 25);
-          }}
-          onMouseLeave={() => {
-            if (hoverTimerRef.current) {
-              clearTimeout(hoverTimerRef.current);
-              hoverTimerRef.current = null;
-            }
-          }}
-          onMouseDown={(e) => {
-            if (e.button === 0 && !active) {
-              selectedOnMouseDownRef.current = true;
-              onClick();
-            }
-          }}
-          onClick={() => {
-            if (selectedOnMouseDownRef.current) {
-              selectedOnMouseDownRef.current = false;
-              return;
-            }
+    <div className={`relative px-[4px] py-[1px] ${conv.isSticky ? "bg-[#F2F4F7]" : "bg-white"}`}>
+      <button
+        type="button"
+        onMouseEnter={() => {
+          if (active) return;
+          if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = setTimeout(() => {
+            hoverTimerRef.current = null;
+            void prefetchMessageWindow(conv.lid).catch(() => {});
+          }, 25);
+        }}
+        onMouseLeave={() => {
+          if (hoverTimerRef.current) {
+            clearTimeout(hoverTimerRef.current);
+            hoverTimerRef.current = null;
+          }
+        }}
+        onMouseDown={(e) => {
+          if (e.button === 0 && !active) {
+            selectedOnMouseDownRef.current = true;
             onClick();
-          }}
-          className={`w-full flex items-center gap-2.5 text-left transition cursor-pointer ${
-            active
-              ? "px-[8px] py-[8px] rounded-[7px] bg-[#2683F5] text-white conv-active"
-              : conv.isSticky
-                ? "px-[14px] py-[10px] hover:bg-[#E9EDF3] text-[#1F2329]"
-                : "px-[14px] py-[10px] hover:bg-[#F5F7FA] text-[#1F2329]"
-          }`}
-        >
+          }
+        }}
+        onClick={() => {
+          if (selectedOnMouseDownRef.current) {
+            selectedOnMouseDownRef.current = false;
+            return;
+          }
+          onClick();
+        }}
+        className={`w-full px-[10px] py-[9px] rounded-[7px] flex items-center gap-2.5 text-left transition-colors duration-100 cursor-pointer ${
+          active
+            ? "bg-[#2683F5] text-white conv-active"
+            : conv.isSticky
+              ? "hover:bg-[#E7ECF2] text-[#1F2329]"
+              : "hover:bg-[#F3F5F8] text-[#1F2329]"
+        }`}
+      >
           <Avatar
             name={conv.title}
             avatarUrl={conv.avatarUrl}
@@ -2018,12 +1887,17 @@ const ConversationRow = memo(function ConversationRow({
               )}
             </div>
           </div>
-        </button>
-      </div>
+      </button>
+      {showPinnedDivider && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 inset-x-0 border-b border-[#E6E9EF]"
+        />
+      )}
       {showRowDivider && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute bottom-0 left-[62px] right-0 border-b border-[#F2F4F7]"
+          className="pointer-events-none absolute bottom-0 left-[62px] right-[14px] border-b border-[#F2F4F7]"
         />
       )}
     </div>
@@ -2034,7 +1908,7 @@ function PreviewPanelFallback() {
   return (
     <div className="h-full w-full bg-[#FAFBFD] flex items-center justify-center gap-2 text-[12px] text-[#98A1AE]">
       <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2683F5]" />
-      <span>正在加载预览组件…</span>
+      <span>正在加载模块…</span>
     </div>
   );
 }
@@ -2100,7 +1974,6 @@ function OnboardingStage({
   macPerms,
   refreshing,
   launchingClient,
-  switchingOffline,
   extractingKeys,
   extractResult,
   fdaGuideOpened,
@@ -2114,15 +1987,12 @@ function OnboardingStage({
   onExtractKeysInApp,
   onOpenContainerDir,
   onOpenGlimmer,
-  onOpenOfflineBundle,
-  onLoadLocalOffline,
   onOpenAbout,
 }: {
   status: AppStatus | null;
   macPerms: MacPermissionsStatus | null;
   refreshing: boolean;
   launchingClient: boolean;
-  switchingOffline: boolean;
   extractingKeys: boolean;
   extractResult: KeyExtractActionResult | null;
   fdaGuideOpened: boolean;
@@ -2136,8 +2006,6 @@ function OnboardingStage({
   onExtractKeysInApp: () => void;
   onOpenContainerDir: () => void;
   onOpenGlimmer: () => void;
-  onOpenOfflineBundle: () => void;
-  onLoadLocalOffline: () => void;
   onOpenAbout: () => void;
 }) {
   const [showManualCmd, setShowManualCmd] = useState(false);
@@ -2146,7 +2014,6 @@ function OnboardingStage({
   const state = client?.state || "not_running";
   const loggedIn = Boolean(client?.loggedIn);
   const keyCmd = status?.keyExtractCmd || "sudo ./wememo --key-extract";
-  const localManifest = status?.offlineManifest ?? null;
 
   const platformOs = macPerms?.platformOs || (macPerms?.supported ? "darwin" : "");
   const isMac = platformOs === "darwin" || Boolean(macPerms?.supported);
@@ -2356,7 +2223,6 @@ function OnboardingStage({
                   {extractingKeys ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
                   <span>{extractingKeys ? "正在验证提取…" : "已放行 SIP，立即管理员密码提取"}</span>
                 </button>
-                <span className="text-[11px] text-[#9A6A42]">不想改动 SIP？也可直接打开其他设备导出的离线副本</span>
               </div>
             </div>
           ) : activeProtectionKind === "windows_uac_or_av" ? (
@@ -2449,7 +2315,7 @@ function OnboardingStage({
                   <button
                     type="button"
                     onClick={onExtractKeysInApp}
-                    disabled={extractingKeys || refreshing || switchingOffline}
+                    disabled={extractingKeys || refreshing}
                     className="h-9 px-4 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] disabled:bg-[#93C0FA] text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-2xs transition cursor-pointer disabled:cursor-default"
                   >
                     {extractingKeys ? (
@@ -2515,37 +2381,12 @@ function OnboardingStage({
           )
         )}
 
-        {/* Detected Local Offline Bundle 1-Click Shortcut */}
-        {localManifest && (
-          <div className="w-full max-w-lg rounded-xl border border-[#CFE0FA] bg-[#F3F8FF] px-3.5 py-3 mb-3.5 flex items-center justify-between gap-3 text-left">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#1C4D99]">
-                <HardDrive className="w-3.5 h-3.5 text-[#2683F5] shrink-0" />
-                <span>已检测到本机离线副本</span>
-              </div>
-              <div className="text-[11.5px] text-[#45638D] truncate mt-0.5 tabular-nums">
-                {localManifest.messages.toLocaleString()} 条消息 · {localManifest.mediaCount.toLocaleString()} 项媒体
-                {localManifest.updatedAtText ? ` · 更新于 ${localManifest.updatedAtText}` : ""}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onLoadLocalOffline}
-              disabled={switchingOffline}
-              className="h-8 px-3 rounded-[7px] bg-[#2683F5] hover:bg-[#1A73E8] disabled:bg-[#93C0FA] text-white text-[12px] font-medium shrink-0 inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer disabled:cursor-default"
-            >
-              {switchingOffline && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{switchingOffline ? "加载中…" : "直接加载本机离线副本"}</span>
-            </button>
-          </div>
-        )}
-
-        {/* Secondary Reconnect CTA + Open Existing Offline Bundle */}
+        {/* Secondary Reconnect CTA */}
         <div className="flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
             onClick={onRefresh}
-            disabled={refreshing || switchingOffline || extractingKeys}
+            disabled={refreshing || extractingKeys}
             className={`h-9.5 px-5 rounded-[8px] text-[13px] font-medium inline-flex items-center gap-2 transition cursor-pointer disabled:cursor-default ${
               needsFullDiskAccess || status?.needsKey
                 ? "border border-[#D4DCE8] bg-white hover:bg-[#F5F8FC] hover:border-[#BAC8DC] disabled:opacity-55 text-[#1F2329]"
@@ -2554,20 +2395,6 @@ function OnboardingStage({
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
             <span>{refreshing ? "正在检测连接…" : "重新检测连接"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenOfflineBundle}
-            disabled={switchingOffline || refreshing || extractingKeys}
-            className="h-9.5 px-5 rounded-[8px] border border-[#D4DCE8] bg-white hover:bg-[#F5F8FC] hover:border-[#BAC8DC] disabled:opacity-55 text-[#1F2329] text-[13px] font-medium inline-flex items-center gap-2 transition cursor-pointer disabled:cursor-default"
-          >
-            {switchingOffline ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#2683F5]" />
-            ) : (
-              <HardDriveDownload className="w-4 h-4 text-[#2683F5]" />
-            )}
-            <span>打开已有离线副本</span>
           </button>
         </div>
       </div>
