@@ -32,6 +32,7 @@ import {
   type UserProfile,
 } from "../mygo";
 import { hasId } from "../lib/format";
+import { useLatestSeq } from "../lib/latestSeq";
 import { Avatar } from "./Avatar";
 
 export interface ContactsViewProps {
@@ -315,9 +316,9 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
   // Refs for smooth scroll-into-view when jumping to a searched department & async race guards
   const deptRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const mountedRef = useRef(true);
-  const hotSeqRef = useRef(0);
-  const searchSeqRef = useRef(0);
-  const expandDeptSeqRef = useRef(0);
+  const hotSeq = useLatestSeq();
+  const searchSeq = useLatestSeq();
+  const expandDeptSeq = useLatestSeq();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -387,21 +388,21 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
   );
 
   const loadHotContacts = useCallback(async (silent = false) => {
-    const seq = ++hotSeqRef.current;
+    const ticket = hotSeq.next();
     if (!silent) setHotLoading(true);
     try {
       const items = await NativeService.getHotContacts(80);
-      if (!mountedRef.current || seq !== hotSeqRef.current) return;
+      if (!mountedRef.current || !ticket.isCurrent()) return;
       setHotContacts(items || []);
     } catch {
-      if (!mountedRef.current || seq !== hotSeqRef.current) return;
+      if (!mountedRef.current || !ticket.isCurrent()) return;
       if (!silent) setHotContacts([]);
     } finally {
-      if (!silent && mountedRef.current && seq === hotSeqRef.current) {
+      if (!silent && mountedRef.current && ticket.isCurrent()) {
         setHotLoading(false);
       }
     }
-  }, []);
+  }, [hotSeq]);
 
   // Initial parallel load: Org Tree root (priority) + Hot Contacts (ready for instant switch)
   useEffect(() => {
@@ -425,7 +426,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
   // Debounced search (180ms)
   useEffect(() => {
     const trimmed = searchInput.trim();
-    const seq = ++searchSeqRef.current;
+    const ticket = searchSeq.next();
     if (!trimmed) {
       setSearchQuery("");
       setSearchRes(null);
@@ -435,19 +436,19 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
     setSearchLoading(true);
     let canceled = false;
     const timer = window.setTimeout(() => {
-      if (canceled || seq !== searchSeqRef.current) return;
+      if (canceled || !ticket.isCurrent()) return;
       setSearchQuery(trimmed);
       void NativeService.searchContacts(trimmed, 50)
         .then((res) => {
-          if (canceled || seq !== searchSeqRef.current) return;
+          if (canceled || !ticket.isCurrent()) return;
           setSearchRes(res);
         })
         .catch(() => {
-          if (canceled || seq !== searchSeqRef.current) return;
+          if (canceled || !ticket.isCurrent()) return;
           setSearchRes({ users: [], departments: [] });
         })
         .finally(() => {
-          if (!canceled && seq === searchSeqRef.current) {
+          if (!canceled && ticket.isCurrent()) {
             setSearchLoading(false);
           }
         });
@@ -456,7 +457,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
       canceled = true;
       window.clearTimeout(timer);
     };
-  }, [searchInput]);
+  }, [searchInput, searchSeq]);
 
   // Fetch full colleague profile whenever selectedUid changes
   useEffect(() => {
@@ -544,7 +545,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
   // Clicking a department row selects it AND expands inline (or collapses if clicking already-selected expanded dept)
   const handleDeptRowClick = useCallback(
     (dept: DeptNode) => {
-      expandDeptSeqRef.current += 1;
+      expandDeptSeq.invalidate();
       const wasSelected = !hasId(selectedUid) && selectedDept?.rid === dept.rid;
       const isExpanded = expandedDeptsRef.current.has(dept.rid);
       setSelectedUid("");
@@ -571,7 +572,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
   // Jump straight to any department (from search result or Column 3 breadcrumb), expanding all ancestors
   const expandAndSelectDepartment = useCallback(
     async (dept: DeptNode) => {
-      const seq = ++expandDeptSeqRef.current;
+      const ticket = expandDeptSeq.next();
       setSearchInput("");
       setSearchQuery("");
       setSearchRes(null);
@@ -580,7 +581,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
       setSelectedDept(dept);
 
       const resp = await fetchOrgNode(dept.rid);
-      if (!mountedRef.current || seq !== expandDeptSeqRef.current) return;
+      if (!mountedRef.current || !ticket.isCurrent()) return;
       const crumbs = resp.breadcrumbs ?? [];
 
       // Fetch any uncached ancestor nodes in parallel so the full progressive chain renders immediately
@@ -588,7 +589,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
         .map((c) => c.rid)
         .filter((rid) => hasId(rid) && rid !== dept.rid);
       await Promise.all(ancestorRids.map((rid) => fetchOrgNode(rid)));
-      if (!mountedRef.current || seq !== expandDeptSeqRef.current) return;
+      if (!mountedRef.current || !ticket.isCurrent()) return;
 
       setExpandedDepts((prev) => {
         const next = new Set(prev);
@@ -608,12 +609,12 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
       }
 
       window.requestAnimationFrame(() => {
-        if (!mountedRef.current || seq !== expandDeptSeqRef.current) return;
+        if (!mountedRef.current || !ticket.isCurrent()) return;
         const el = deptRowRefs.current[dept.rid];
         el?.scrollIntoView({ block: "center", behavior: "smooth" });
       });
     },
-    [fetchOrgNode, singleRootDept]
+    [fetchOrgNode, singleRootDept, expandDeptSeq]
   );
 
   const handleCollapseAll = () => {

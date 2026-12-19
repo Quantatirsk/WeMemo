@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	AlertTriangle,
+	ArrowUpRight,
 	Loader2,
 	Network,
+	Pause,
+	Play,
 	PlugZap,
 	RefreshCw,
 	Search,
 	Settings2,
 	Sparkles,
-	Square,
 	Trash2,
 	X,
 } from "lucide-react";
@@ -22,6 +24,7 @@ import {
 	type Status as KGStatus,
 	type SyncProgress,
 } from "../mygo";
+import { useLatestSeq } from "../lib/latestSeq";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { GraphInsightsPanel } from "./knowledge/GraphInsightsPanel";
 import { MCPPanel } from "./knowledge/MCPPanel";
@@ -31,17 +34,30 @@ import { SettingsPanel } from "./knowledge/SettingsPanel";
 type SubTab = "search" | "insights" | "mcp" | "settings";
 
 export function KnowledgeView({
+	active = true,
+	fallbackYears,
 	onJumpToMessage,
 	onPreviewFile,
 	onOpenLightbox,
 	onSelectUser,
+	onOpenGlimmer,
 }: {
+	active?: boolean;
+	fallbackYears?: number[];
 	onJumpToMessage: (convLid: string, msgLid: string) => void;
 	onPreviewFile?: (target: PreviewTarget) => void;
 	onOpenLightbox?: (target: LightboxTarget) => void;
 	onSelectUser?: (uid: string) => void;
+	onOpenGlimmer?: () => void;
 }) {
 	const [subTab, setSubTab] = useState<SubTab>("search");
+	const mainScrollRef = useRef<HTMLDivElement>(null);
+	const scrollByTabRef = useRef<Record<SubTab, number>>({
+		search: 0,
+		insights: 0,
+		mcp: 0,
+		settings: 0,
+	});
 	const [status, setStatus] = useState<KGStatus | null>(null);
 	const [loadingStatus, setLoadingStatus] = useState(true);
 	const [savingCfg, setSavingCfg] = useState(false);
@@ -53,16 +69,16 @@ export function KnowledgeView({
 	const [intelYear, setIntelYear] = useState<string>(String(new Date().getFullYear()));
 	const [intelScope, setIntelScope] = useState<"ego" | "all">("ego");
 	const [loadingIntel, setLoadingIntel] = useState(false);
-	const intelSeqRef = useRef(0);
+	const intelSeq = useLatestSeq();
 	const intelLoadedKeyRef = useRef("");
-	const statusSeqRef = useRef(0);
+	const statusSeq = useLatestSeq();
 
 	const loadStatus = useCallback(async (probeEndpoint = true) => {
-		const seq = ++statusSeqRef.current;
+		const ticket = statusSeq.next();
 		setLoadingStatus(true);
 		try {
 			const st = await NativeService.getKGStatus(probeEndpoint);
-			if (seq !== statusSeqRef.current) return;
+			if (!ticket.isCurrent()) return;
 			setStatus((prev) => {
 				if (!probeEndpoint && prev) {
 					return {
@@ -77,15 +93,15 @@ export function KnowledgeView({
 			});
 			setCfgDraft((prev) => prev ?? st.config);
 		} catch (e) {
-			if (seq === statusSeqRef.current) {
-				setNotice({ tone: "err", text: `读取知识图谱状态失败: ${String(e)}` });
+			if (ticket.isCurrent()) {
+				setNotice({ tone: "err", text: `读取拾光图谱状态失败: ${String(e)}` });
 			}
 		} finally {
-			if (seq === statusSeqRef.current) {
+			if (ticket.isCurrent()) {
 				setLoadingStatus(false);
 			}
 		}
-	}, []);
+	}, [statusSeq]);
 
 	useEffect(() => {
 		void loadStatus(true);
@@ -103,8 +119,11 @@ export function KnowledgeView({
 			} else if (prog.stage === "error") {
 				setNotice({ tone: "err", text: prog.lastError || prog.detail || "图谱同步失败" });
 				void loadStatus(false);
+			} else if (prog.stage === "paused") {
+				setNotice({ tone: "info", text: "已暂停，当前进度已保存，可随时继续" });
+				void loadStatus(false);
 			} else if (prog.stage === "canceled") {
-				setNotice({ tone: "info", text: "已取消同步" });
+				setNotice({ tone: "info", text: "已暂停" });
 				void loadStatus(false);
 			}
 		});
@@ -132,13 +151,21 @@ export function KnowledgeView({
 		};
 	}, [loadStatus]);
 
+	useLayoutEffect(() => {
+		if (!active) return;
+		const el = mainScrollRef.current;
+		if (el) {
+			el.scrollTop = scrollByTabRef.current[subTab] ?? 0;
+		}
+	}, [active, subTab]);
+
 	const loadIntelligence = useCallback(async (yr: string, sc: "ego" | "all", force = false) => {
-		const seq = ++intelSeqRef.current;
+		const ticket = intelSeq.next();
 		setLoadingIntel(true);
 		try {
 			let res = await NativeService.getKGIntelligence(yr, sc, force);
 			// If the initial default year has 0 episodes but archive has other years, auto-fallback smoothly.
-			if (seq === intelSeqRef.current && !res.ready && yr !== "" && res.availableYears && res.availableYears.length > 0 && !res.availableYears.includes(yr)) {
+			if (ticket.isCurrent() && !res.ready && yr !== "" && res.availableYears && res.availableYears.length > 0 && !res.availableYears.includes(yr)) {
 				const fallbackYr = res.availableYears[0];
 				setIntelYear(fallbackYr);
 				res = await NativeService.getKGIntelligence(fallbackYr, sc, force);
@@ -146,18 +173,18 @@ export function KnowledgeView({
 			} else {
 				intelLoadedKeyRef.current = `${yr}|${sc}`;
 			}
-			if (seq !== intelSeqRef.current) return;
+			if (!ticket.isCurrent()) return;
 			setIntel(res);
 		} catch (e) {
-			if (seq === intelSeqRef.current) {
+			if (ticket.isCurrent()) {
 				setNotice({ tone: "err", text: `加载知识洞察失败: ${String(e)}` });
 			}
 		} finally {
-			if (seq === intelSeqRef.current) {
+			if (ticket.isCurrent()) {
 				setLoadingIntel(false);
 			}
 		}
-	}, []);
+	}, [intelSeq]);
 
 	useEffect(() => {
 		if (subTab !== "insights" || status?.state !== "ready") return;
@@ -170,12 +197,12 @@ export function KnowledgeView({
 	const handleSaveConfig = async (override?: KGConfig) => {
 		const target = override ?? cfgDraft;
 		if (!target) return;
-		const seq = ++statusSeqRef.current;
+		const ticket = statusSeq.next();
 		setSavingCfg(true);
 		setNotice(null);
 		try {
 			const next = await NativeService.saveKGConfig(target);
-			if (seq !== statusSeqRef.current) return;
+			if (!ticket.isCurrent()) return;
 			setStatus(next);
 			setCfgDraft(next.config);
 			if (next.indexMismatch) {
@@ -187,10 +214,10 @@ export function KnowledgeView({
 				setNotice({
 					tone: "ok",
 					text: next.config.enabled
-						? next.state === "empty"
+						? next.state === "empty" || (next.counts?.episodes ?? 0) === 0
 							? next.endpointHealthy
-								? "配置已保存，点击「开始同步」即可建立索引"
-								: "配置已保存，请先确认模型就绪后再开始同步"
+								? "配置已保存，点击「开始构建」即可建立索引"
+								: "配置已保存，请先确认模型就绪后再开始构建"
 							: next.endpointHealthy
 								? `配置已保存 · 连接正常 (${next.endpointLatencyMs ?? 0}ms)`
 								: "配置已保存（模型暂不可用，将使用关键词检索）"
@@ -230,7 +257,12 @@ export function KnowledgeView({
 	};
 
 	const handleStartSync = async (fullRebuild = false) => {
-		setNotice({ tone: "info", text: fullRebuild ? "正在重建索引…" : "正在同步数据…" });
+		if (status?.sync?.running && !fullRebuild) return;
+		const initialBuild = (status?.counts?.episodes ?? 0) === 0;
+		setNotice({
+			tone: "info",
+			text: fullRebuild ? "正在重建索引…" : initialBuild ? "正在构建索引…" : "正在同步数据…",
+		});
 		try {
 			const shouldPersistDraft = fullRebuild || status?.state === "empty" || status?.state === "disabled";
 			if (shouldPersistDraft && cfgDraft) {
@@ -247,7 +279,10 @@ export function KnowledgeView({
 				void loadStatus(false);
 			}
 		} catch (e) {
-			setNotice({ tone: "err", text: `${fullRebuild ? "全量重建" : "启动同步"}失败: ${String(e)}` });
+			setNotice({
+				tone: "err",
+				text: `${fullRebuild ? "全量重建" : initialBuild ? "启动构建" : "启动同步"}失败: ${String(e)}`,
+			});
 		}
 	};
 
@@ -282,6 +317,14 @@ export function KnowledgeView({
 	const isSyncing = Boolean(status?.sync?.running);
 	const isReady = status?.state === "ready";
 	const hasIndexData = (status?.counts?.episodes ?? 0) > 0;
+	const pendingEpisodes = status?.counts?.pendingEpisodes ?? 0;
+	const embeddedEpisodes = status?.counts?.embeddedEpisodes ?? 0;
+	const isPaused =
+		!isSyncing &&
+		(status?.sync?.stage === "paused" ||
+			(pendingEpisodes > 0 && embeddedEpisodes > 0 && (status?.sync?.lastSyncUnix ?? 0) === 0));
+	const initialBuildDone =
+		(status?.sync?.lastSyncUnix ?? 0) > 0 || (hasIndexData && pendingEpisodes === 0 && !isPaused);
 	const mediaCount =
 		(status?.counts?.embeddedImages ?? 0) +
 		(status?.counts?.embeddedAudios ?? 0) +
@@ -297,36 +340,44 @@ export function KnowledgeView({
 					</div>
 					<div className="min-w-0">
 						<div className="flex items-center gap-2">
-							<h2 className="text-[14px] font-semibold text-[#111827] truncate">知识图谱</h2>
+							<h2 className="text-[14px] font-semibold text-[#111827] truncate">拾光图谱</h2>
 							<span
 								className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
-									status?.indexMismatch || status?.state === "error"
+									status?.indexMismatch || status?.state === "error" || isPaused
 										? "bg-[#fffbeb] text-[#b45309]"
-										: isReady && hasIndexData
-											? "bg-[#ecfdf5] text-[#059669]"
-											: "bg-[#f3f4f6] text-[#6b7280]"
+										: isSyncing
+											? "bg-[#eff6ff] text-[#2563eb]"
+											: isReady && hasIndexData
+												? "bg-[#ecfdf5] text-[#059669]"
+												: "bg-[#f3f4f6] text-[#6b7280]"
 								}`}
 							>
 								<span
 									className={`w-1.5 h-1.5 rounded-full ${
-										status?.indexMismatch || status?.state === "error"
+										status?.indexMismatch || status?.state === "error" || isPaused
 											? "bg-[#f59e0b]"
-											: isReady && hasIndexData
-												? "bg-[#10b981]"
-												: "bg-[#9ca3af]"
+											: isSyncing
+												? "bg-[#2683f5]"
+												: isReady && hasIndexData
+													? "bg-[#10b981]"
+													: "bg-[#9ca3af]"
 									}`}
 								/>
 								{status?.indexMismatch || status?.state === "error"
 									? "需重建"
 									: isSyncing
-										? "同步中"
-										: isReady && hasIndexData
-											? "已就绪"
-											: status?.state === "empty"
-												? "已清空"
-												: status?.config?.enabled
-													? "待同步"
-													: "未启用"}
+										? initialBuildDone
+											? "同步中"
+											: "构建中"
+										: isPaused
+											? "已暂停"
+											: isReady && hasIndexData
+												? "已就绪"
+												: status?.state === "empty"
+													? "已清空"
+													: status?.config?.enabled
+														? "待构建"
+														: "未启用"}
 							</span>
 						</div>
 						<div className="text-[11px] text-[#6b7280] truncate">
@@ -339,8 +390,24 @@ export function KnowledgeView({
 					</div>
 				</div>
 
-				{/* Sub-Tabs & Sync Controls */}
+				{/* Glimmer Portal, Sub-Tabs & Build/Sync Controls */}
 				<div className="flex items-center gap-2 shrink-0 no-drag">
+					{onOpenGlimmer && (
+						<>
+							<button
+								type="button"
+								onClick={onOpenGlimmer}
+								title="打开全屏拾光年度多维洞察 (⌘Y)"
+								className="group relative h-8 px-3.5 rounded-lg bg-[linear-gradient(135deg,#1c1917_0%,#2b231d_52%,#3d2e22_100%)] hover:brightness-110 active:scale-[0.985] text-[#faf6ef] text-[12px] font-medium tracking-[0.02em] inline-flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_3px_rgba(28,25,23,0.16)] ring-1 ring-[#1c1917]/80 transition-all duration-150 cursor-pointer"
+							>
+								<Sparkles className="w-3.5 h-3.5 text-[#f3be8a] shrink-0 transition-transform duration-200 group-hover:rotate-12" />
+								<span>拾光洞察</span>
+								<ArrowUpRight className="w-3 h-3 text-[#d6c3b0] shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+							</button>
+							<div className="w-px h-4 bg-[#e5e7eb] mx-0.5" />
+						</>
+					)}
+
 					<div className="flex items-center bg-[#f3f4f6] p-0.5 rounded-lg text-[12px]">
 						{(
 							[
@@ -372,10 +439,10 @@ export function KnowledgeView({
 						<button
 							type="button"
 							onClick={() => void handleCancelSync()}
-							className="h-8 px-3 rounded-lg bg-[#fee2e2] hover:bg-[#fecaca] text-[#b91c1c] text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+							className="h-8 px-3 rounded-lg bg-[#fff7ed] hover:bg-[#ffedd5] border border-[#fed7aa] text-[#c2410c] text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
 						>
-							<Square className="w-3 h-3 fill-current" />
-							停止 ({status?.sync.percent ?? 0}%)
+							<Pause className="w-3.5 h-3.5" />
+							暂停 ({status?.sync.percent ?? 0}%)
 						</button>
 					) : status?.indexMismatch ? (
 						<button
@@ -387,6 +454,16 @@ export function KnowledgeView({
 							<RefreshCw className="w-3.5 h-3.5" />
 							重建索引
 						</button>
+					) : isPaused ? (
+						<button
+							type="button"
+							disabled={clearingStore}
+							onClick={() => void handleStartSync(false)}
+							className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+						>
+							<Play className="w-3.5 h-3.5 fill-current" />
+							{!initialBuildDone ? "继续构建" : "继续同步"}
+						</button>
 					) : (
 						<button
 							type="button"
@@ -395,18 +472,46 @@ export function KnowledgeView({
 							className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
 						>
 							<RefreshCw className="w-3.5 h-3.5" />
-							{!hasIndexData ? "开始同步" : "同步"}
+							{!hasIndexData ? "开始构建" : "同步数据"}
 						</button>
 					)}
 				</div>
 			</header>
 
-			{/* Sync Progress Bar */}
-			{isSyncing && status?.sync && (
+			{/* Paused Banner (shown when paused with partial data already queryable) */}
+			{isPaused && hasIndexData && !status?.indexMismatch && (
+				<div className="px-5 py-2 bg-[#fffbeb] border-b border-[#fde68a] flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#92400e]">
+					<div className="flex items-center gap-2 min-w-0">
+						<Pause className="w-3.5 h-3.5 text-[#d97706] shrink-0" />
+						<span className="truncate">
+							{pendingEpisodes > 0
+								? `已暂停 · 已完成 ${embeddedEpisodes} / ${embeddedEpisodes + pendingEpisodes} 段对话向量（已建内容可正常检索）`
+								: "任务已暂停，已保存当前进度（已建内容可正常检索）"}
+						</span>
+					</div>
+					<button
+						type="button"
+						disabled={clearingStore}
+						onClick={() => void handleStartSync(false)}
+						className="h-7 px-3 rounded-md bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[11.5px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+					>
+						<Play className="w-3 h-3 fill-current" />
+						{!initialBuildDone ? "继续构建" : "继续同步"}
+					</button>
+				</div>
+			)}
+
+			{/* Sync Progress Bar (hidden when Search/Insights already shows the centered first-sync card) */}
+			{isSyncing && status?.sync && (hasIndexData || (subTab !== "search" && subTab !== "insights")) && (
 				<div className="px-5 py-2 bg-[#eff6ff] border-b border-[#dbeafe] flex items-center gap-3 text-[12px] text-[#1e40af]">
 					<Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
 					<span className="font-medium shrink-0">{status.sync.stageLabel}</span>
 					<span className="text-[#3b82f6] truncate flex-1">{status.sync.detail}</span>
+					{status.sync.etaText && (
+						<span className="text-[11.5px] text-[#1d4ed8] bg-white/75 border border-[#bfdbfe] px-2 py-0.5 rounded-full shrink-0 tabular-nums">
+							{status.sync.etaText}
+						</span>
+					)}
 					<div className="w-32 h-1.5 rounded-full bg-[#bfdbfe] overflow-hidden shrink-0">
 						<div
 							className="h-full bg-[#2563eb] transition-all duration-300"
@@ -471,18 +576,27 @@ export function KnowledgeView({
 			)}
 
 			{/* Main Content */}
-			<div className="flex-1 overflow-y-auto">
-				{subTab === "search" && (
+			<div
+				ref={mainScrollRef}
+				onScroll={(e) => {
+					if (!active) return;
+					scrollByTabRef.current[subTab] = e.currentTarget.scrollTop;
+				}}
+				className="flex-1 overflow-y-auto"
+			>
+				<div className={subTab === "search" ? "" : "hidden"}>
 					<SearchPanel
 						status={status}
+						fallbackYears={fallbackYears}
 						onJumpToMessage={onJumpToMessage}
 						onPreviewFile={onPreviewFile}
 						onOpenLightbox={onOpenLightbox}
 						onOpenSettings={() => setSubTab("settings")}
 						onStartSync={() => void handleStartSync(false)}
+						onCancelSync={() => void handleCancelSync()}
 						onNotice={setNotice}
 					/>
-				)}
+				</div>
 
 				{subTab === "insights" && (
 					<GraphInsightsPanel
@@ -496,6 +610,7 @@ export function KnowledgeView({
 						onRefresh={(force) => void loadIntelligence(intelYear, intelScope, force)}
 						onOpenSettings={() => setSubTab("settings")}
 						onStartSync={() => void handleStartSync(false)}
+						onCancelSync={() => void handleCancelSync()}
 						onJumpToMessage={onJumpToMessage}
 						onPreviewFile={onPreviewFile}
 						onOpenLightbox={onOpenLightbox}

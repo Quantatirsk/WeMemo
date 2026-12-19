@@ -179,7 +179,7 @@ export function SettingsPanel({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
                 <Cloud className="w-4 h-4 text-[#6366f1]" />
-                远程服务
+                云端模型
               </span>
               <span className="px-2 py-0.5 rounded-full bg-[#f3f4f6] text-[#4b5563] text-[10.5px] font-medium">
                 自定义接口
@@ -202,7 +202,7 @@ export function SettingsPanel({
                       ? "本地模型已就绪"
                       : localAI?.modelInstalled
                         ? "已检测到模型，还需下载运行组件"
-                        : "首次使用需下载本地模型（约 1.35 GB）"}
+                        : "首次使用需下载本地模型（约 1.28 GB）"}
                   </span>
                   {localAI?.running && (
                     <span className="px-2 py-0.5 rounded-full bg-[#ecfdf5] text-[#059669] text-[10.5px]">
@@ -391,21 +391,6 @@ export function SettingsPanel({
                     {!isLocalMode && <option value={2048}>2048 维</option>}
                   </select>
                 </label>
-
-                {isLocalMode && (
-                  <label className="space-y-1 block">
-                    <span className="text-[#4b5563] font-medium">图片索引范围</span>
-                    <select
-                      value={cfgDraft.localRecentDays ?? 0}
-                      onChange={(e) => onChangeDraft({ ...cfgDraft, localRecentDays: Number(e.target.value) })}
-                      className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] bg-white text-[12.5px] focus:outline-none focus:border-[#2683f5]"
-                    >
-                      <option value={0}>最近 1 年 + 全部收藏（推荐）</option>
-                      <option value={90}>最近 90 天 + 全部收藏</option>
-                      <option value={-1}>全部历史图片</option>
-                    </select>
-                  </label>
-                )}
 
                 <label className="space-y-1 block">
                   <span className="text-[#4b5563] font-medium">扫描 PDF 最多识别页数</span>

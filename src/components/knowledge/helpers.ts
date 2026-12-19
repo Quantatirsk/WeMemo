@@ -27,71 +27,16 @@ export function modalityLabel(mod: string): string {
   }
 }
 
-export type MCPClientKind = "metaagent" | "claude" | "cursor" | "codex";
-
-export interface MCPClientSnippet {
-  id: MCPClientKind;
-  name: string;
-  hint: string;
-  code: string;
-}
-
-export function buildMCPClientSnippets(mcpUrl: string, mcpToken = ""): MCPClientSnippet[] {
+export function buildMCPAgentPrompt(mcpUrl: string, mcpToken = ""): string {
   const url = mcpUrl || "http://127.0.0.1:17475";
   const token = mcpToken || "<WEMEMO_MCP_TOKEN>";
-  const authHeader = `Bearer ${token}`;
   return [
-    {
-      id: "metaagent",
-      name: "MetaAgent / 通用",
-      hint: "在 MetaAgent 或支持 HTTP MCP 的客户端配置中粘贴：",
-      code: JSON.stringify(
-        {
-          mcpServers: {
-            wememo: {
-              type: "http",
-              url,
-              headers: {
-                Authorization: authHeader,
-              },
-              description: "企微拾光本地只读知识图谱",
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    },
-    {
-      id: "claude",
-      name: "Claude Code",
-      hint: "在终端执行一条命令即可将本地企微知识图谱挂载为只读记忆：",
-      code: `claude mcp add --transport http --header "Authorization: ${authHeader}" wememo ${url}`,
-    },
-    {
-      id: "cursor",
-      name: "Cursor / Windsurf",
-      hint: "写入 ~/.cursor/mcp.json 或项目 .cursor/mcp.json：",
-      code: JSON.stringify(
-        {
-          mcpServers: {
-            "wememo-kg": {
-              url,
-              headers: {
-                Authorization: authHeader,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    },
-    {
-      id: "codex",
-      name: "Codex / Antigravity",
-      hint: "在 ~/.codex/config.toml 或 MCP 配置中添加 Streamable HTTP 端点：",
-      code: `[mcp_servers.wememo]\nurl = "${url}"\nhttp_headers = { Authorization = "${authHeader}" }\n`,
-    },
-  ];
+    "请帮我配置并接入本地「企微拾光」只读知识图谱 MCP 服务：",
+    "- 服务名称：wememo",
+    "- 传输协议：Streamable HTTP (type: http)",
+    `- 服务地址：${url}`,
+    `- 请求头：Authorization: Bearer ${token}`,
+    "",
+    "请将其写入你当前环境的 MCP 配置文件并验证连接。",
+  ].join("\n");
 }

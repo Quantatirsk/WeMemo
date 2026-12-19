@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Loader2, RefreshCw, Search, X } from "lucide-react";
 
 import { events, NativeService, type Archive, type SearchHit } from "../mygo";
@@ -12,6 +12,7 @@ import { SignatureChapter } from "./chapters/SignatureChapter";
 import { ALMANAC, CHAPTER_DEFS, MONO, SERIF, capabilitySummary, fmtNum } from "./theme";
 
 export interface GlimmerViewProps {
+  active?: boolean;
   onBack?: () => void;
   onJumpToChat?: (convLid: string, msgLid?: string) => void;
   onOpenKnowledge?: () => void;
@@ -24,7 +25,7 @@ interface WordDrilldown {
   hits: SearchHit[];
 }
 
-export function GlimmerView({ onBack, onJumpToChat, onOpenKnowledge }: GlimmerViewProps = {}) {
+export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowledge }: GlimmerViewProps = {}) {
   const [scope, setScope] = useState<string>("all");
   const [archive, setArchive] = useState<Archive | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -34,6 +35,9 @@ export function GlimmerView({ onBack, onJumpToChat, onOpenKnowledge }: GlimmerVi
   const [drilldown, setDrilldown] = useState<WordDrilldown | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const savedScrollTopRef = useRef<number>(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const isStandalone = !onBack;
@@ -80,11 +84,21 @@ export function GlimmerView({ onBack, onJumpToChat, onOpenKnowledge }: GlimmerVi
     }
   }, []);
 
+  useLayoutEffect(() => {
+    if (!active) return;
+    const root = scrollerRef.current;
+    if (root) {
+      root.scrollTop = savedScrollTopRef.current;
+    }
+  }, [active]);
+
   // Scroll-spy for left Table of Contents
   useEffect(() => {
     const root = scrollerRef.current;
     if (!root || !archive?.hasData) return;
     const handleScroll = () => {
+      if (!activeRef.current) return;
+      savedScrollTopRef.current = root.scrollTop;
       const top = root.getBoundingClientRect().top + 110;
       let current = 0;
       for (let i = 0; i < CHAPTER_DEFS.length; i++) {
@@ -101,6 +115,7 @@ export function GlimmerView({ onBack, onJumpToChat, onOpenKnowledge }: GlimmerVi
 
   // Keyboard shortcuts: 1..9 jump to chapters 1..9, 0 jumps to chapter 10, Escape closes drawers
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === "Escape") {
@@ -119,7 +134,7 @@ export function GlimmerView({ onBack, onJumpToChat, onOpenKnowledge }: GlimmerVi
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [drilldown, drawerPerson, onBack, scrollToChapter]);
+  }, [active, drilldown, drawerPerson, onBack, scrollToChapter]);
 
   const handleJumpToChat = useCallback(
     (convLid: string, msgLid?: string) => {

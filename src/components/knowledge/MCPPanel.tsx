@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   Copy,
+  Database,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   PlugZap,
   RefreshCw,
   ShieldCheck,
-  Terminal,
+  Sparkles,
+  Wrench,
   XCircle,
 } from "lucide-react";
 
@@ -20,7 +24,59 @@ import {
   type MCPProbeResp,
   type Status as KGStatus,
 } from "../../mygo";
-import { buildMCPClientSnippets, type MCPClientKind } from "./helpers";
+import { buildMCPAgentPrompt } from "./helpers";
+
+interface MCPToolCatalogItem {
+  name: string;
+  tag: string;
+  params: string;
+  desc: string;
+}
+
+const MCP_TOOL_CATALOG: MCPToolCatalogItem[] = [
+  {
+    name: "wememo_hybrid_search",
+    tag: "混合检索",
+    params: "query, modality?, mode?, year?, ego_only?, limit?",
+    desc: "融合语义向量与中文关键词，跨聊天对话、图片/截图、文档切片、扫描 PDF 页及音视频检索历史内容。",
+  },
+  {
+    name: "wememo_topic_dossier",
+    tag: "项目卷宗",
+    params: "query, year?, scope?, limit?",
+    desc: "按项目名或业务主题，一键汇编时间线、核心讨论、关联文档、相关截图与关键参与人。",
+  },
+  {
+    name: "wememo_find_experts",
+    tag: "专家定位",
+    params: "topic, year?, limit?",
+    desc: "综合对话讨论、文档撰写与附件贡献，识别熟悉某领域的同事，并区分产出型、推进型与双核型角色。",
+  },
+  {
+    name: "wememo_person_profile",
+    tag: "协作画像",
+    params: "uid, year?",
+    desc: "分析与指定同事的月度互动趋势、双向回复频次、响应速度、共同参与的话题及互传文件。",
+  },
+  {
+    name: "wememo_workspace_overview",
+    tag: "全景洞察",
+    params: "year?, scope?",
+    desc: "获取指定年份或全量的重点主题、工作重心分布、核心协作伙伴、跨部门互动矩阵与高热度文档。",
+  },
+  {
+    name: "read_cypher",
+    tag: "图谱查询",
+    params: "query, params?",
+    desc: "执行只读 Cypher 图查询，适合多跳人际关系遍历、群组交集分析与自定义聚合统计（所有写操作均被拦截）。",
+  },
+  {
+    name: "get_schema",
+    tag: "数据结构",
+    params: "无参数",
+    desc: "返回图谱节点（联系人、部门、会话、对话段、附件、文档单元）、关系边定义与字段查询指南。",
+  },
+];
 
 export interface MCPPanelProps {
   status: KGStatus | null;
@@ -43,7 +99,6 @@ export function MCPPanel({
   onOpenSettings,
   onNotice,
 }: MCPPanelProps) {
-  const [mcpClientTab, setMcpClientTab] = useState<MCPClientKind>("metaagent");
   const [copiedId, setCopiedId] = useState<string>("");
   const [showToken, setShowToken] = useState<boolean>(false);
   const [testingMCP, setTestingMCP] = useState<boolean>(false);
@@ -58,14 +113,18 @@ export function MCPPanel({
     };
   }, []);
 
-  const mcpSnippets = useMemo(
-    () => buildMCPClientSnippets(status?.mcpUrl || "", status?.mcpToken || ""),
+  const agentPrompt = useMemo(
+    () => buildMCPAgentPrompt(status?.mcpUrl || "", status?.mcpToken || ""),
     [status?.mcpUrl, status?.mcpToken],
   );
-  const activeSnippet = useMemo(
-    () => mcpSnippets.find((s) => s.id === mcpClientTab) ?? mcpSnippets[0],
-    [mcpSnippets, mcpClientTab],
-  );
+
+  const probedToolSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of mcpProbe?.tools ?? []) {
+      set.add(t.name);
+    }
+    return set;
+  }, [mcpProbe]);
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -105,11 +164,11 @@ export function MCPPanel({
   const isGraphReady = status?.state === "ready";
 
   return (
-    <div className="max-w-3xl mx-auto px-6 py-5 space-y-4">
+    <div className="max-w-4xl mx-auto px-6 py-5 space-y-4">
       {!isGraphReady && (
         <div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 flex items-center justify-between gap-3 text-[12.5px]">
           <span className="text-[#4b5563]">
-            需先完成模型配置并建立索引，外部 AI 才能检索你的聊天内容。
+            需先完成模型配置并建立索引，外部 AI 助手才能检索你的本地数据。
           </span>
           <button
             type="button"
@@ -121,20 +180,21 @@ export function MCPPanel({
         </div>
       )}
 
+      {/* Card 1: Connection, Security Intro & Client Snippets */}
       <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[14px] font-semibold text-[#111827]">
-                外部 AI 助手接入（MCP）
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[14.5px] font-semibold text-[#111827]">
+                外部 AI 助手接入（MCP 服务）
               </span>
               <span className="px-2 py-0.5 rounded-full bg-[#ecfdf5] text-[#059669] text-[10.5px] font-medium inline-flex items-center gap-1">
                 <ShieldCheck className="w-3 h-3" />
-                仅本机只读
+                本机只读网关
               </span>
             </div>
-            <p className="text-[12px] text-[#6b7280] mt-1">
-              允许 Claude、Cursor 等本地 AI 工具按需检索你的聊天、图片与文档，数据不离开本机。
+            <p className="text-[12px] text-[#6b7280] leading-relaxed">
+              通过标准 HTTP MCP 协议将本地知识图谱挂载给 Claude Code、Cursor、Codex、Antigravity 或 MetaAgent，让外部 AI 在不接触原始密钥、不上传云端的前提下，直接查询你的历史工作记忆、项目文档与协作脉络。
             </p>
           </div>
 
@@ -152,6 +212,31 @@ export function MCPPanel({
             />
             开启服务
           </label>
+        </div>
+
+        {/* 3 Compact Security Highlights */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11.5px]">
+          <div className="rounded-lg bg-[#f8fafc] border border-[#e5e7eb] px-3 py-2 flex items-start gap-2">
+            <Lock className="w-3.5 h-3.5 text-[#2683f5] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-medium text-[#111827]">仅限本机访问</div>
+              <div className="text-[#6b7280]">仅绑定 127.0.0.1，拒绝局域网与网页跨域请求</div>
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#f8fafc] border border-[#e5e7eb] px-3 py-2 flex items-start gap-2">
+            <Database className="w-3.5 h-3.5 text-[#059669] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-medium text-[#111827]">引擎级只读保护</div>
+              <div className="text-[#6b7280]">底层独立只读副本，外部 AI 无法修改或删除数据</div>
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#f8fafc] border border-[#e5e7eb] px-3 py-2 flex items-start gap-2">
+            <BookOpen className="w-3.5 h-3.5 text-[#d97706] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-medium text-[#111827]">路径脱敏与语义引导</div>
+              <div className="text-[#6b7280]">握手自动注入查询指南，并剥离敏感本机临时链接</div>
+            </div>
+          </div>
         </div>
 
         {/* Port & Address */}
@@ -195,7 +280,7 @@ export function MCPPanel({
             </div>
           ) : (
             <div className="flex-1 text-[12px] text-[#9ca3af]">
-              {cfgDraft.enableMcp ? "等待索引就绪后启动" : "未开启"}
+              {cfgDraft.enableMcp ? "等待索引就绪后自动启动" : "服务未开启"}
             </div>
           )}
 
@@ -271,49 +356,88 @@ export function MCPPanel({
                 <XCircle className="w-4 h-4 text-[#dc2626]" />
               )}
               {mcpProbe.reachable
-                ? `连接正常（${mcpProbe.latencyMs} ms · ${(mcpProbe.tools ?? []).length} 个工具可用）`
+                ? `连接正常（${mcpProbe.latencyMs} ms · ${(mcpProbe.tools ?? []).length} 个只读工具已就绪）`
                 : `连接失败：${mcpProbe.error}`}
             </span>
           </div>
         )}
 
-        {/* Client Snippets */}
+        {/* Unified Agent Setup Prompt */}
         <div className="rounded-lg border border-[#e5e7eb] bg-[#f9fafb] overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-[#e5e7eb] bg-white">
-            <div className="flex items-center gap-1">
-              {mcpSnippets.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setMcpClientTab(s.id)}
-                  className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
-                    mcpClientTab === s.id
-                      ? "bg-[#111827] text-white"
-                      : "text-[#4b5563] hover:bg-[#f3f4f6]"
-                  }`}
-                >
-                  {s.name}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-[#e5e7eb] bg-white">
+            <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#111827]">
+              <Sparkles className="w-3.5 h-3.5 text-[#2683f5]" />
+              <span>Agent 一键接入提示词</span>
+              <span className="text-[11.5px] font-normal text-[#6b7280]">
+                （复制后发给任意 AI 助手即可自动完成配置）
+              </span>
             </div>
             <button
               type="button"
-              onClick={() => copyText(activeSnippet.id, activeSnippet.code)}
-              className="px-2.5 py-1 rounded-md border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[11.5px] text-[#374151] inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => copyText("agent-prompt", agentPrompt)}
+              className="px-2.5 py-1 rounded-md border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[11.5px] font-medium text-[#374151] inline-flex items-center gap-1 cursor-pointer"
             >
-              {copiedId === activeSnippet.id ? <Check className="w-3.5 h-3.5 text-[#059669]" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedId === activeSnippet.id ? "已复制" : "复制配置"}
+              {copiedId === "agent-prompt" ? (
+                <Check className="w-3.5 h-3.5 text-[#059669]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedId === "agent-prompt" ? "已复制" : "复制提示词"}
             </button>
           </div>
-          <div className="p-3 space-y-1.5">
-            <div className="text-[11.5px] text-[#6b7280] flex items-center gap-1.5">
-              <Terminal className="w-3.5 h-3.5 text-[#9ca3af]" />
-              {activeSnippet.hint}
-            </div>
-            <pre className="p-2.5 rounded-md bg-[#111827] text-[#e5e7eb] text-[11.5px] font-mono overflow-x-auto leading-relaxed">
-              {activeSnippet.code}
+          <div className="p-3">
+            <pre className="p-3 rounded-md bg-[#111827] text-[#e5e7eb] text-[11.5px] font-mono whitespace-pre-wrap break-all leading-relaxed select-all">
+              {agentPrompt}
             </pre>
           </div>
+        </div>
+      </div>
+
+      {/* Card 2: Complete 7 Read-Only Tools Reference */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wrench className="w-4 h-4 text-[#2683f5]" />
+            <span className="text-[14px] font-semibold text-[#111827]">
+              提供的只读工具列表（共 {MCP_TOOL_CATALOG.length} 个）
+            </span>
+          </div>
+          <span className="text-[11.5px] text-[#6b7280]">
+            外部 AI 会根据你的提问自动组合调用以下工具
+          </span>
+        </div>
+
+        <div className="divide-y divide-[#f3f4f6] border border-[#e5e7eb] rounded-xl overflow-hidden">
+          {MCP_TOOL_CATALOG.map((tool) => {
+            const verified = probedToolSet.has(tool.name);
+            return (
+              <div
+                key={tool.name}
+                className="px-4 py-3 bg-white hover:bg-[#fafafa] transition-colors space-y-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <code className="font-mono text-[12.5px] font-semibold text-[#111827]">
+                      {tool.name}
+                    </code>
+                    <span className="px-2 py-0.5 rounded bg-[#eff6ff] text-[#2563eb] text-[10.5px] font-medium">
+                      {tool.tag}
+                    </span>
+                    {verified && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#ecfdf5] text-[#059669] text-[10px] font-medium inline-flex items-center gap-0.5">
+                        <Check className="w-2.5 h-2.5" />
+                        已就绪
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-[#6b7280]">
+                    参数：{tool.params}
+                  </span>
+                </div>
+                <p className="text-[12px] text-[#4b5563] leading-relaxed">{tool.desc}</p>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

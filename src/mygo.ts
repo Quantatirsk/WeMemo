@@ -438,6 +438,7 @@ export interface Counts {
   episodes: number;
   assets: number;
   embeddedEpisodes: number;
+  pendingEpisodes: number;
   embeddedImages: number;
   embeddedAudios: number;
   embeddedVideos: number;
@@ -839,7 +840,6 @@ export interface KGConfig {
   enabled: boolean;
   embedMode?: string;
   localModelDir?: string;
-  localRecentDays?: number;
   endpoint: string;
   model: string;
   dimensions: number;
@@ -1556,6 +1556,7 @@ export interface Status {
   endpointError?: string;
   localAi?: LocalAIStatus;
   counts: Counts;
+  availableYears?: string[];
   sync: SyncProgress;
   nextAutoSyncText?: string;
   indexMismatch?: boolean;
@@ -1592,6 +1593,7 @@ export interface SyncProgress {
   done: number;
   total: number;
   detail?: string;
+  etaText?: string;
   lastSyncUnix: number;
   lastSyncText?: string;
   lastSyncedLid: number;

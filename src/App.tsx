@@ -1,31 +1,20 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Archive,
-  BarChart3,
   BellOff,
   Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  ExternalLink,
   FileOutput,
   FolderOpen,
   Info,
   KeyRound,
   Loader2,
   Menu,
-  Network,
   Pin,
-  QrCode,
   RefreshCw,
-  RotateCw,
   Search,
-  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Terminal,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -44,11 +33,11 @@ import {
   type SearchHit,
 } from "./mygo";
 import type { LightboxTarget, PreviewTarget } from "./lib/previewTypes";
-import { formatConvTime, hasId } from "./lib/format";
+import { hasId } from "./lib/format";
+import { useLatestSeq } from "./lib/latestSeq";
 import {
   bumpMessageWindowCacheGen,
   clearMessageWindowCache,
-  prefetchMessageWindow,
   warmTopConversations,
 } from "./lib/windowCache";
 import { replaceWecomEmojisPlain } from "./lib/wecomEmoji";
@@ -66,18 +55,25 @@ import {
   SenderPicker,
   type DateYmdValue,
 } from "./components/MessageFilterControls";
+import { OnboardingStage } from "./components/OnboardingStage";
 import { TrafficLights } from "./components/TrafficLights";
 import {
   AboutModal,
   APP_AUTHOR,
   APP_AUTHOR_EMAIL,
-  APP_DISCLAIMER_ZH,
-  APP_REPO_DISPLAY,
   APP_REPO_NAME,
-  APP_REPO_URL,
 } from "./components/AboutModal";
 import { OpenExportModal } from "./components/OpenExportModal";
 import { UserProfileModal } from "./components/UserProfileModal";
+import {
+  ConversationRow,
+  PreviewPanelFallback,
+  RailButton,
+  WeComContactsIcon,
+  WeComFavoritesIcon,
+  WeComInsightsIcon,
+  WeComMsgIcon,
+} from "./components/WorkspaceSidebarItems";
 
 const GlimmerView = lazy(() =>
   import("./glimmer/GlimmerView").then((m) => ({ default: m.GlimmerView })),
@@ -136,18 +132,6 @@ interface ToastState {
   onAction?: () => void;
 }
 
-function formatConvPreview(conv: ConvSummary): string {
-  const raw = replaceWecomEmojisPlain(conv.lastPreview || "").trim();
-  if (!raw) return "";
-  if (conv.category === "group" && conv.lastSenderName) {
-    const sender = conv.lastSenderName.trim();
-    if (sender && !raw.startsWith(sender)) {
-      return `${sender}: ${raw}`;
-    }
-  }
-  return raw;
-}
-
 export function App() {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -182,6 +166,8 @@ export function App() {
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showGlimmer, setShowGlimmer] = useState(false);
+  const [knowledgeMounted, setKnowledgeMounted] = useState(false);
+  const [glimmerMounted, setGlimmerMounted] = useState(false);
   const [openExportProgress, setOpenExportProgress] = useState<OpenExportProgress | null>(null);
   const [macPerms, setMacPerms] = useState<MacPermissionsStatus | null>(null);
   const [extractingKeys, setExtractingKeys] = useState(false);
@@ -197,10 +183,10 @@ export function App() {
   const activeConvRef = useRef<ConvSummary | null>(null);
   activeConvRef.current = activeConv;
   const loadingMoreRef = useRef(false);
-  const convSeqRef = useRef(0);
-  const searchSeqRef = useRef(0);
-  const statusSeqRef = useRef(0);
-  const jumpSeqRef = useRef(0);
+  const convSeq = useLatestSeq();
+  const searchSeq = useLatestSeq();
+  const statusSeq = useLatestSeq();
+  const jumpSeq = useLatestSeq();
   const jumpNonceRef = useRef(0);
   const toastIdRef = useRef(0);
 
@@ -236,18 +222,18 @@ export function App() {
   }, []);
 
   const loadStatus = useCallback(async () => {
-    const seq = ++statusSeqRef.current;
+    const ticket = statusSeq.next();
     try {
       const [next] = await Promise.all([NativeService.getAppStatus(), loadMacPermissions()]);
-      if (seq !== statusSeqRef.current) return null;
+      if (!ticket.isCurrent()) return null;
       setStatus(next);
       return next;
     } catch {
       return null;
     } finally {
-      if (seq === statusSeqRef.current) setLoading(false);
+      if (ticket.isCurrent()) setLoading(false);
     }
-  }, [loadMacPermissions]);
+  }, [loadMacPermissions, statusSeq]);
 
   // Initial status fetch + hydrate any in-flight/last open data export state
   useEffect(() => {
@@ -275,6 +261,18 @@ export function App() {
   const openExportPercent = Math.max(0, Math.min(100, Math.round(openExportProgress?.percent ?? 0)));
   const isSearchActive = searchQuery !== "" || hasDateYmd(globalDate) || globalSender !== "";
 
+  useEffect(() => {
+    if (workspace === "knowledge") {
+      setKnowledgeMounted(true);
+    }
+  }, [workspace]);
+
+  useEffect(() => {
+    if (showGlimmer) {
+      setGlimmerMounted(true);
+    }
+  }, [showGlimmer]);
+
   // Debounce sidebar search input
   useEffect(() => {
     const timer = setTimeout(() => setSearchQuery(searchInput.trim()), 150);
@@ -284,7 +282,7 @@ export function App() {
   // Fetch conversation page (initial, tab change, search filter, or refresh preserving loaded length)
   const fetchConversations = useCallback(
     async (tab: ConvTabKey, query: string, keepLoadedCount: boolean) => {
-      const seq = ++convSeqRef.current;
+      const ticket = convSeq.next();
       const limit = keepLoadedCount
         ? Math.min(1000, Math.max(CONV_PAGE_SIZE, convsRef.current.length))
         : query !== ""
@@ -300,7 +298,7 @@ export function App() {
           offset: 0,
           limit,
         });
-        if (seq !== convSeqRef.current) return;
+        if (!ticket.isCurrent()) return;
 
         const items = res.items || [];
         setConversations(items);
@@ -323,17 +321,17 @@ export function App() {
       } catch {
         // ignore transient refresh races
       } finally {
-        if (seq === convSeqRef.current) setLoadingConvs(false);
+        if (ticket.isCurrent()) setLoadingConvs(false);
       }
     },
-    [],
+    [convSeq],
   );
 
   // Incremental load-more for Virtuoso endReached
   const loadMoreConversations = useCallback(async () => {
     if (!convHasMore || loadingMoreRef.current || isSearchActive) return;
     loadingMoreRef.current = true;
-    const seq = convSeqRef.current;
+    const ticket = convSeq.snapshot();
     const offset = convsRef.current.length;
     try {
       const res = await NativeService.listConversations({
@@ -343,7 +341,7 @@ export function App() {
         offset,
         limit: CONV_PAGE_SIZE,
       });
-      if (seq !== convSeqRef.current) return;
+      if (!ticket.isCurrent()) return;
       const nextItems = res.items || [];
       setConvHasMore(Boolean(res.hasMore));
       if (res.counts) setConvCounts(res.counts);
@@ -365,7 +363,7 @@ export function App() {
     } finally {
       loadingMoreRef.current = false;
     }
-  }, [convHasMore, convTab, isSearchActive]);
+  }, [convHasMore, convTab, isSearchActive, convSeq]);
 
   // Load conversations whenever ready state, tab, or search query changes
   useEffect(() => {
@@ -399,7 +397,7 @@ export function App() {
       setSearchingHits(false);
       return;
     }
-    const seq = ++searchSeqRef.current;
+    const ticket = searchSeq.next();
     setSearchingHits(true);
     void NativeService.searchMessages({
       tab: convTab,
@@ -411,22 +409,22 @@ export function App() {
       limit: 150,
     })
       .then((hits) => {
-        if (seq !== searchSeqRef.current) return;
+        if (!ticket.isCurrent()) return;
         setSearchHits(hits || []);
       })
       .catch(() => {
-        if (seq !== searchSeqRef.current) return;
+        if (!ticket.isCurrent()) return;
         setSearchHits([]);
       })
       .finally(() => {
-        if (seq === searchSeqRef.current) setSearchingHits(false);
+        if (ticket.isCurrent()) setSearchingHits(false);
       });
-  }, [isReady, isSearchActive, convTab, searchQuery, globalSender, globalDate.year, globalDate.month, globalDate.day, refreshNonce]);
+  }, [isReady, isSearchActive, convTab, searchQuery, globalSender, globalDate.year, globalDate.month, globalDate.day, refreshNonce, searchSeq]);
 
   // Jump deterministically to any conversation (even beyond page 1 / hidden / archived) and optional message
   const handleJumpToChat = useCallback(async (convLid: string, msgLid?: string) => {
     if (!hasId(convLid)) return;
-    const seq = ++jumpSeqRef.current;
+    const ticket = jumpSeq.next();
     setProfileUid(null);
     setWorkspace("messages");
 
@@ -455,7 +453,7 @@ export function App() {
         offset: -1,
         limit: 1,
       });
-      if (seq !== jumpSeqRef.current) return;
+      if (!ticket.isCurrent()) return;
       if (resp.conv && hasId(resp.conv.lid)) {
         setActiveConv(resp.conv);
         if (targetMsg) {
@@ -468,7 +466,7 @@ export function App() {
     } catch {
       // ignore invalid convLid
     }
-  }, []);
+  }, [jumpSeq]);
 
   const handleJumpToMessage = useCallback(
     (convLid: string, msgLid: string) => {
@@ -825,7 +823,7 @@ export function App() {
         ? `通讯录 · ${counts.users.toLocaleString()} 位同事 · ${counts.departments.toLocaleString()} 个部门 (⌘2)`
         : "通讯录 (⌘2)",
       favorites: counts ? `收藏 · ${counts.favorites.toLocaleString()} 条收藏 (⌘3)` : "收藏 (⌘3)",
-      knowledge: "知识图谱与全模态检索 · WeMM-Omni × RelateDB (⌘4)",
+      knowledge: "拾光图谱与多维洞察 (⌘4)",
     };
   }, [counts]);
 
@@ -840,10 +838,10 @@ export function App() {
   }, [clientLoggedIn, clientRunning, status?.lastRefreshText]);
 
   const handleSelectConv = useCallback((conv: ConvSummary) => {
-    jumpSeqRef.current += 1;
+    jumpSeq.invalidate();
     setActiveConv(conv);
     setJumpTarget(null);
-  }, []);
+  }, [jumpSeq]);
 
   const handleSelectSecondaryTab = useCallback((tab: ConvTabKey) => {
     setConvTab((prev) => (prev === tab ? "all" : tab));
@@ -980,25 +978,18 @@ export function App() {
                 icon={<WeComFavoritesIcon />}
                 onClick={() => setWorkspace("favorites")}
               />
-              <RailButton
-                active={workspace === "knowledge"}
-                label="图谱"
-                title={railTooltips.knowledge}
-                icon={<Network className="w-[18px] h-[18px]" strokeWidth={1.9} />}
-                onClick={() => setWorkspace("knowledge")}
-              />
             </div>
 
-            {/* Subtle Divider + Glimmer (拾光) Trigger */}
+            {/* Subtle Divider + Unified Glimmer (拾光) Entry */}
             <div className="w-7 h-px bg-[#D5DEE9] my-2.5 shrink-0 no-drag" />
 
-            <div className="w-full px-1.5 no-drag">
+            <div className="w-full px-1.5 flex flex-col items-center gap-1.5 no-drag">
               <RailButton
-                active={false}
+                active={workspace === "knowledge"}
                 label="拾光"
-                title="拾光 (⌘Y)"
+                title={railTooltips.knowledge}
                 icon={<WeComInsightsIcon />}
-                onClick={() => void handleOpenGlimmer()}
+                onClick={() => setWorkspace("knowledge")}
               />
             </div>
 
@@ -1517,40 +1508,55 @@ export function App() {
                 </div>
               </div>
             ) : (
-              /* Secondary Workspaces (Contacts / Favorites / Knowledge) */
-              <div className="flex-1 min-w-0 h-full">
-                <motion.div
-                  key={workspace}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.14 }}
-                  className="h-full w-full overflow-hidden"
-                >
-                  {workspace === "contacts" && (
-                    <ContactsView
-                      onJumpToChat={(convLid: string, msgLid?: string) => void handleJumpToChat(convLid, msgLid)}
-                      onSelectUser={(uid: string) => setProfileUid(uid)}
-                    />
-                  )}
-                  {workspace === "favorites" && (
-                    <FavoritesView
-                      onPreviewFile={handlePreviewFile}
-                      onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
-                      onJumpToMessage={handleJumpToMessage}
-                      onSelectUser={(uid: string) => setProfileUid(uid)}
-                    />
-                  )}
-                  {workspace === "knowledge" && (
-                    <Suspense fallback={<PreviewPanelFallback />}>
-                      <KnowledgeView
-                        onJumpToMessage={handleJumpToMessage}
-                        onPreviewFile={handlePreviewFile}
-                        onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
+              /* Secondary Workspaces (Contacts / Favorites) */
+              workspace !== "knowledge" ? (
+                <div className="flex-1 min-w-0 h-full">
+                  <motion.div
+                    key={workspace}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.14 }}
+                    className="h-full w-full overflow-hidden"
+                  >
+                    {workspace === "contacts" && (
+                      <ContactsView
+                        onJumpToChat={(convLid: string, msgLid?: string) => void handleJumpToChat(convLid, msgLid)}
                         onSelectUser={(uid: string) => setProfileUid(uid)}
                       />
-                    </Suspense>
-                  )}
-                </motion.div>
+                    )}
+                    {workspace === "favorites" && (
+                      <FavoritesView
+                        onPreviewFile={handlePreviewFile}
+                        onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
+                        onJumpToMessage={handleJumpToMessage}
+                        onSelectUser={(uid: string) => setProfileUid(uid)}
+                      />
+                    )}
+                  </motion.div>
+                </div>
+              ) : null
+            )}
+
+            {/* Persistent Knowledge Workspace (preserves search query, results & scroll position across chat jumps) */}
+            {knowledgeMounted && (
+              <div
+                className={
+                  workspace === "knowledge"
+                    ? "flex-1 min-w-0 h-full overflow-hidden"
+                    : "hidden"
+                }
+              >
+                <Suspense fallback={<PreviewPanelFallback />}>
+                  <KnowledgeView
+                    active={workspace === "knowledge"}
+                    fallbackYears={globalFilterMeta.years}
+                    onJumpToMessage={handleJumpToMessage}
+                    onPreviewFile={handlePreviewFile}
+                    onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
+                    onSelectUser={(uid: string) => setProfileUid(uid)}
+                    onOpenGlimmer={() => void handleOpenGlimmer()}
+                  />
+                </Suspense>
               </div>
             )}
           </div>
@@ -1578,40 +1584,32 @@ export function App() {
       {/* Global Fullscreen Media Lightbox */}
       <MediaLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />
 
-      {/* In-Window Glimmer (拾光) View */}
-      <AnimatePresence>
-        {showGlimmer && (
-          <motion.div
-            key="in-window-glimmer"
-            initial={{ opacity: 0, scale: 0.99 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.99 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="fixed inset-0 z-[55] bg-[#faf6ef]"
+      {/* In-Window Glimmer (拾光) View (kept mounted once opened so jumping to chat and returning preserves chapter/drilldown state) */}
+      {glimmerMounted && (
+        <div className={showGlimmer ? "fixed inset-0 z-[55] bg-[#faf6ef]" : "hidden"}>
+          <Suspense
+            fallback={
+              <div className="h-full w-full bg-[#faf6ef] flex items-center justify-center gap-2 text-[12.5px] text-[#7a6f63]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#d97757]" />
+                <span>正在加载拾光…</span>
+              </div>
+            }
           >
-            <Suspense
-              fallback={
-                <div className="h-full w-full bg-[#faf6ef] flex items-center justify-center gap-2 text-[12.5px] text-[#7a6f63]">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#d97757]" />
-                  <span>正在加载拾光…</span>
-                </div>
-              }
-            >
-              <GlimmerView
-                onBack={() => setShowGlimmer(false)}
-                onJumpToChat={(convLid, msgLid) => {
-                  setShowGlimmer(false);
-                  void handleJumpToChat(convLid, msgLid);
-                }}
-                onOpenKnowledge={() => {
-                  setShowGlimmer(false);
-                  setWorkspace("knowledge");
-                }}
-              />
-            </Suspense>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <GlimmerView
+              active={showGlimmer}
+              onBack={() => setShowGlimmer(false)}
+              onJumpToChat={(convLid, msgLid) => {
+                setShowGlimmer(false);
+                void handleJumpToChat(convLid, msgLid);
+              }}
+              onOpenKnowledge={() => {
+                setShowGlimmer(false);
+                setWorkspace("knowledge");
+              }}
+            />
+          </Suspense>
+        </div>
+      )}
 
       {/* Top-Right Floating Status Toast (strictly fixed top-3 right-3 z-[60]) */}
       <AnimatePresence>
@@ -1667,779 +1665,3 @@ export function App() {
   );
 }
 
-function WeComMsgIcon() {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" className="w-[20px] h-[20px]" aria-hidden="true">
-      <path d="M10 2.5C5.44 2.5 1.8 5.65 1.8 9.55C1.8 11.55 2.77 13.36 4.35 14.63C4.47 14.73 4.53 14.9 4.49 15.06L3.93 17.16C3.85 17.46 4.15 17.71 4.43 17.58L6.86 16.45C7.01 16.38 7.18 16.37 7.34 16.41C8.19 16.54 9.08 16.6 10 16.6C14.56 16.6 18.2 13.45 18.2 9.55C18.2 5.65 14.56 2.5 10 2.5Z" />
-    </svg>
-  );
-}
-
-function WeComContactsIcon() {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" className="w-[20px] h-[20px]" aria-hidden="true">
-      <rect x="7.6" y="2.4" width="4.8" height="4.8" rx="1.15" />
-      <rect x="9.25" y="7.0" width="1.5" height="3.3" />
-      <rect x="3.35" y="9.55" width="13.3" height="1.5" rx="0.75" />
-      <rect x="3.35" y="10.2" width="1.5" height="2.7" />
-      <rect x="9.25" y="10.2" width="1.5" height="2.7" />
-      <rect x="15.15" y="10.2" width="1.5" height="2.7" />
-      <rect x="2.0" y="12.6" width="4.2" height="4.2" rx="1.05" />
-      <rect x="7.9" y="12.6" width="4.2" height="4.2" rx="1.05" />
-      <rect x="13.8" y="12.6" width="4.2" height="4.2" rx="1.05" />
-    </svg>
-  );
-}
-
-function WeComFavoritesIcon() {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" className="w-[20px] h-[20px]" aria-hidden="true">
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M5.3 2.4H14.7C15.58 2.4 16.3 3.12 16.3 4V16.85C16.3 17.42 15.66 17.76 15.18 17.44L10.38 14.24C10.15 14.09 9.85 14.09 9.62 14.24L4.82 17.44C4.34 17.76 3.7 17.42 3.7 16.85V4C3.7 3.12 4.42 2.4 5.3 2.4ZM10 5.4L10.74 7.29L12.76 7.4L11.19 8.69L11.71 10.65L10 9.55L8.29 10.65L8.81 8.69L7.24 7.4L9.26 7.29L10 5.4Z"
-      />
-    </svg>
-  );
-}
-
-function WeComInsightsIcon() {
-  return (
-    <svg viewBox="0 0 20 20" fill="currentColor" className="w-[20px] h-[20px]" aria-hidden="true">
-      <rect x="2.6" y="9.4" width="3.8" height="7.8" rx="1.1" />
-      <rect x="8.1" y="3.2" width="3.8" height="14.0" rx="1.1" />
-      <rect x="13.6" y="6.6" width="3.8" height="10.6" rx="1.1" />
-    </svg>
-  );
-}
-
-function RailButton({
-  active,
-  label,
-  title,
-  icon,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  title: string;
-  icon: React.ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      className={`w-full py-1.5 rounded-[8px] flex flex-col items-center justify-center gap-1 transition-all duration-150 cursor-pointer ${
-        active
-          ? "bg-[#DCE4F0] text-[#2181F6] shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
-          : "text-[#7B889B] hover:text-[#2181F6] hover:bg-[#DCE4F0]/85 hover:shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
-      }`}
-    >
-      {icon}
-      <span className="text-[10.5px] leading-tight font-medium">{label}</span>
-    </button>
-  );
-}
-
-const ConversationRow = memo(function ConversationRow({
-  conv,
-  active,
-  isLastPinned = false,
-  nextActive = false,
-  isLast = false,
-  onClick,
-}: {
-  conv: ConvSummary;
-  active: boolean;
-  isLastPinned?: boolean;
-  nextActive?: boolean;
-  isLast?: boolean;
-  onClick: () => void;
-}) {
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const selectedOnMouseDownRef = useRef(false);
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    };
-  }, []);
-
-  const previewText = formatConvPreview(conv);
-  const draftText = conv.draft ? replaceWecomEmojisPlain(conv.draft).trim() : "";
-  const hasMention = Boolean(conv.mentionCount && conv.mentionCount > 0);
-  const timeLabel = formatConvTime(conv.sortTime, conv.lastTimeText);
-  const showPinnedDivider = Boolean(isLastPinned);
-  const showRowDivider = !conv.isSticky && !active && !nextActive && !isLast;
-
-  return (
-    <div className={`relative px-[4px] py-[1px] ${conv.isSticky ? "bg-[#F2F4F7]" : "bg-white"}`}>
-      <button
-        type="button"
-        onMouseEnter={() => {
-          if (active) return;
-          if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-          hoverTimerRef.current = setTimeout(() => {
-            hoverTimerRef.current = null;
-            void prefetchMessageWindow(conv.lid).catch(() => {});
-          }, 25);
-        }}
-        onMouseLeave={() => {
-          if (hoverTimerRef.current) {
-            clearTimeout(hoverTimerRef.current);
-            hoverTimerRef.current = null;
-          }
-        }}
-        onMouseDown={(e) => {
-          if (e.button === 0 && !active) {
-            selectedOnMouseDownRef.current = true;
-            onClick();
-          }
-        }}
-        onClick={() => {
-          if (selectedOnMouseDownRef.current) {
-            selectedOnMouseDownRef.current = false;
-            return;
-          }
-          onClick();
-        }}
-        className={`w-full px-[10px] py-[9px] rounded-[7px] flex items-center gap-2.5 text-left transition-colors duration-100 cursor-pointer ${
-          active
-            ? "bg-[#2683F5] text-white conv-active"
-            : conv.isSticky
-              ? "hover:bg-[#E7ECF2] text-[#1F2329]"
-              : "hover:bg-[#F3F5F8] text-[#1F2329]"
-        }`}
-      >
-          <Avatar
-            name={conv.title}
-            avatarUrl={conv.avatarUrl}
-            memberAvatarUrls={conv.memberAvatarUrls}
-            memberNames={conv.memberNames}
-            isGroup={conv.category === "group"}
-            isApp={conv.category === "app" || conv.category === "system"}
-            isFileHelper={conv.category === "filehelper"}
-            isWeDoc={conv.category === "wedoc"}
-            size={38}
-          />
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-1.5">
-              <span
-                className={`text-[13px] font-medium truncate flex-1 min-w-0 ${
-                  active ? "text-white" : "text-[#1F2329]"
-                }`}
-              >
-                {conv.title}
-              </span>
-              <div className="flex items-center gap-1 shrink-0">
-                {conv.isExited && (
-                  <span
-                    className={`text-[9.5px] px-1 py-px rounded ${
-                      active ? "bg-white/20 text-white" : "bg-[#ECEFF4] text-[#8F959E]"
-                    }`}
-                  >
-                    已退出
-                  </span>
-                )}
-                {conv.isMuted && (
-                  <BellOff
-                    className={`w-3 h-3 shrink-0 ${active ? "text-white/75" : "text-[#B5BDC8]"}`}
-                  />
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 mt-0.5">
-              <div
-                className={`text-[11.5px] truncate flex-1 min-w-0 ${
-                  active ? "text-white/85" : "text-[#8F959E]"
-                }`}
-              >
-                {draftText ? (
-                  <>
-                    <span className={`font-medium mr-1 ${active ? "text-amber-200" : "text-[#E5484D]"}`}>
-                      [草稿]
-                    </span>
-                    <span>{draftText}</span>
-                  </>
-                ) : (
-                  <>
-                    {hasMention && (
-                      <span className={`font-medium mr-1 ${active ? "text-amber-200" : "text-[#E5484D]"}`}>
-                        [有人@我]
-                      </span>
-                    )}
-                    <span>{previewText || " "}</span>
-                  </>
-                )}
-              </div>
-
-              {timeLabel && (
-                <span
-                  className={`text-[11px] shrink-0 tabular-nums ${
-                    active ? "text-white/80" : "text-[#A0A7B3]"
-                  }`}
-                >
-                  {timeLabel}
-                </span>
-              )}
-            </div>
-          </div>
-      </button>
-      {showPinnedDivider && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-0 inset-x-0 border-b border-[#E6E9EF]"
-        />
-      )}
-      {showRowDivider && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-0 left-[62px] right-[14px] border-b border-[#F2F4F7]"
-        />
-      )}
-    </div>
-  );
-});
-
-function PreviewPanelFallback() {
-  return (
-    <div className="h-full w-full bg-[#FAFBFD] flex items-center justify-center gap-2 text-[12px] text-[#98A1AE]">
-      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2683F5]" />
-      <span>正在加载模块…</span>
-    </div>
-  );
-}
-
-function CopyableCmdRow({
-  label,
-  cmd,
-  badge,
-}: {
-  label: string;
-  cmd: string;
-  badge?: string;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center gap-1.5 text-[11px] text-[#7A5435]">
-        <span>{label}</span>
-        {badge && (
-          <span className="px-1.5 py-px rounded bg-[#FBEBD9] text-[#A4511B] text-[10px] font-medium">
-            {badge}
-          </span>
-        )}
-      </div>
-      <div className="flex items-center justify-between gap-2 bg-[#FCF8F3] border border-[#EED9C2] rounded-md px-2.5 py-1.5">
-        <code className="text-[12px] font-mono text-[#1F2329] truncate select-text">{cmd}</code>
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className="px-2 py-0.5 rounded bg-white hover:bg-[#F5ECE0] border border-[#E5D3BE] text-[#6B4223] text-[11px] inline-flex items-center gap-1 shrink-0 transition cursor-pointer"
-          title={`复制命令：${cmd}`}
-        >
-          {copied ? (
-            <>
-              <Check className="w-3 h-3 text-emerald-600" />
-              <span className="text-emerald-700">已复制</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3 h-3" />
-              <span>复制</span>
-            </>
-          )}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function OnboardingStage({
-  status,
-  macPerms,
-  refreshing,
-  launchingClient,
-  extractingKeys,
-  extractResult,
-  fdaGuideOpened,
-  copiedCmd,
-  onRefresh,
-  onLaunchClient,
-  onCopyCmd,
-  onGuideFullDiskAccess,
-  onRevealCurrentApp,
-  onRelaunchApp,
-  onExtractKeysInApp,
-  onOpenContainerDir,
-  onOpenGlimmer,
-  onOpenAbout,
-}: {
-  status: AppStatus | null;
-  macPerms: MacPermissionsStatus | null;
-  refreshing: boolean;
-  launchingClient: boolean;
-  extractingKeys: boolean;
-  extractResult: KeyExtractActionResult | null;
-  fdaGuideOpened: boolean;
-  copiedCmd: boolean;
-  onRefresh: () => void;
-  onLaunchClient: () => void;
-  onCopyCmd: (cmd: string) => void;
-  onGuideFullDiskAccess: () => void;
-  onRevealCurrentApp: () => void;
-  onRelaunchApp: () => void;
-  onExtractKeysInApp: () => void;
-  onOpenContainerDir: () => void;
-  onOpenGlimmer: () => void;
-  onOpenAbout: () => void;
-}) {
-  const [showManualCmd, setShowManualCmd] = useState(false);
-
-  const client = status?.client;
-  const state = client?.state || "not_running";
-  const loggedIn = Boolean(client?.loggedIn);
-  const keyCmd = status?.keyExtractCmd || "sudo ./wememo --key-extract";
-
-  const platformOs = macPerms?.platformOs || (macPerms?.supported ? "darwin" : "");
-  const isMac = platformOs === "darwin" || Boolean(macPerms?.supported);
-  const isWindows = platformOs === "windows";
-  const isLinux = platformOs === "linux";
-  const fdaGranted = macPerms?.fullDiskAccess === "granted";
-  const needsFullDiskAccess = isMac && !fdaGranted && (macPerms?.fullDiskAccess === "denied" || Boolean(macPerms?.containerBlocked));
-  const sipBlocking = Boolean(
-    isMac && (status?.sipBlocking || extractResult?.sipBlocked || (status?.needsKey && macPerms?.sipBlocking)),
-  );
-  const activeProtectionKind = sipBlocking
-    ? "macos_sip"
-    : extractResult?.protectionKind || (macPerms?.protectionBlocking ? macPerms.protectionKind : "");
-  const canElevateInApp = Boolean(macPerms?.canElevateInApp ?? (isMac || isWindows));
-
-  const pillMeta =
-    state === "logged_in"
-      ? { dot: "bg-emerald-500", bg: "bg-emerald-50 text-emerald-700 border-emerald-200/70", text: "三峡行云 · 已登录" }
-      : state === "not_logged_in"
-        ? { dot: "bg-[#2683F5] animate-pulse", bg: "bg-[#EEF5FF] text-[#2683F5] border-[#C9DFFA]", text: "三峡行云 · 未登录" }
-        : state === "not_installed"
-          ? { dot: "bg-red-500", bg: "bg-red-50 text-red-600 border-red-200/70", text: "未检测到三峡行云客户端" }
-          : { dot: "bg-amber-500", bg: "bg-amber-50 text-amber-700 border-amber-200/70", text: "三峡行云 · 未启动" };
-
-  return (
-    <main className="h-full w-full flex flex-col bg-white">
-      <div className="h-[52px] shrink-0 px-4 flex items-center drag-region">
-        <TrafficLights />
-      </div>
-
-      <div className="flex-1 min-h-0 overflow-y-auto thin-scroll flex flex-col items-center justify-center px-8 py-4 text-center">
-        <img
-          src="/icon.png"
-          alt="企微拾光"
-          className="w-[68px] h-[68px] mb-3 select-none pointer-events-none shrink-0"
-        />
-        <div className="flex items-center gap-2 mb-2">
-          <h1 className="text-[20px] font-semibold tracking-tight text-[#1F2329]">企微拾光</h1>
-          <span className="px-2 py-0.5 rounded-full bg-[#EEF5FF] text-[#2683F5] text-[11px] font-medium">
-            原生直读
-          </span>
-        </div>
-
-        {/* Client Status Pill + Quick Launch */}
-        <div className="flex flex-wrap items-center justify-center gap-2 mb-3.5">
-          <span
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-medium ${pillMeta.bg}`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${pillMeta.dot}`} />
-            <span>{pillMeta.text}</span>
-          </span>
-
-          {!loggedIn && state !== "not_installed" && (
-            <button
-              type="button"
-              onClick={onLaunchClient}
-              disabled={launchingClient}
-              className="h-[28px] px-3 rounded-full border border-[#D4E3FA] bg-white hover:bg-[#F3F8FF] text-[#2683F5] text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-            >
-              {state === "not_logged_in" ? (
-                <QrCode className="w-3.5 h-3.5" />
-              ) : (
-                <ExternalLink className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {launchingClient
-                  ? "正在启动…"
-                  : state === "not_logged_in"
-                    ? "前往扫码登录"
-                    : "启动三峡行云"}
-              </span>
-            </button>
-          )}
-        </div>
-
-        {!needsFullDiskAccess && !status?.needsKey && (
-          <p className="text-[13px] text-[#6E7684] max-w-md leading-relaxed mb-4">
-            {status?.lastError || "请先确保三峡行云已登录并完成本地数据库初始化，然后点击下方按钮重新检测连接。"}
-          </p>
-        )}
-
-        {/* Step 1 (macOS): Guided Full Disk Access with Floating Drag Companion */}
-        {needsFullDiskAccess && (
-          <div className="w-full max-w-lg rounded-xl border border-[#CFE0FA] bg-[#F5F9FF] p-4 mb-3.5 text-left">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1A4B96]">
-                <ShieldCheck className="w-4 h-4 text-[#2683F5] shrink-0" />
-                <span>需要授予「完全磁盘访问权限」</span>
-              </div>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
-                  macPerms?.guideActive
-                    ? "bg-[#E2EEFF] text-[#1D6FD8]"
-                    : "bg-amber-50 text-amber-700 border border-amber-200/80"
-                }`}
-              >
-                {macPerms?.guideActive ? "拖拽引导已开启" : "待授权"}
-              </span>
-            </div>
-            <p className="text-[12px] text-[#4A6182] leading-relaxed mb-2">
-              macOS 默认阻止读取三峡行云本地容器目录。点击下方按钮将打开系统设置并弹出中文置顶拖拽浮窗，请按以下 3 步授权：
-            </p>
-            <div className="rounded-lg bg-white/90 border border-[#D8E5F8] px-3 py-2 mb-3 text-[11.5px] text-[#324D73] leading-relaxed space-y-1">
-              <div><strong>①</strong> 若系统设置停在「隐私与安全」，先点进 <strong>「完全磁盘访问权限」</strong>；</div>
-              <div><strong>②</strong> 点击列表左下角 <code className="font-mono px-1 py-0.5 rounded bg-[#EDF3FC] text-[#1D5BB8] font-semibold">+</code> 按钮展开访达文件选框（macOS 27+ 已不允许直接向列表拖拽）；</div>
-              <div><strong>③</strong> 将浮窗中的 <strong>「{macPerms?.appBundleName || "企微拾光.app"}」</strong> 拖进弹出的访达选框并点「打开」（旧版 macOS 也可直接拖入列表）。</div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onGuideFullDiskAccess}
-                className="h-8.5 px-3.5 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{macPerms?.guideActive || fdaGuideOpened ? "重新打开拖拽引导" : "前往授权（弹出拖拽引导）"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onRevealCurrentApp}
-                className="h-8.5 px-3 rounded-[8px] border border-[#C8D9F4] bg-white hover:bg-[#EEF5FF] text-[#1D5BB8] text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                <span>在访达中显示应用</span>
-              </button>
-              {(fdaGuideOpened || macPerms?.guideActive) && (
-                <button
-                  type="button"
-                  onClick={onRelaunchApp}
-                  className="h-8.5 px-3 rounded-[8px] border border-[#C8D9F4] bg-white hover:bg-[#EEF5FF] text-[#1D5BB8] text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>授权后重启生效</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Granted Full Disk Access Confirmation Badge when proceeding to Key Extraction */}
-        {isMac && fdaGranted && status?.needsKey && (
-          <div className="w-full max-w-lg rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2 mb-3 flex items-center gap-2 text-left text-[12px] text-emerald-800">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>已获得完全磁盘访问权限，继续完成下方一次性密钥提取即可。</span>
-          </div>
-        )}
-
-        {/* Step 2: Key Extraction (OS Security Protection Guidance OR In-App One-Click Auth + Collapsible CLI) */}
-        {status?.needsKey && !needsFullDiskAccess && (
-          activeProtectionKind === "macos_sip" ? (
-            <div className="w-full max-w-lg rounded-xl border border-[#F3D7B6] bg-[#FFF9F2] p-4 mb-4 text-left">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#9A4E1C] mb-1.5">
-                <ShieldAlert className="w-4 h-4 text-[#D97736] shrink-0" />
-                <span>当前 Mac 已开启 SIP 防护，请按以下 3 步临时关闭调试保护</span>
-              </div>
-              <p className="text-[12px] text-[#7A4B28] leading-relaxed mb-2.5">
-                三峡行云启用了 macOS Hardened Runtime，开启 SIP（系统完整性保护）时内核会拦截所有进程内存读取（<code className="font-mono text-[11px]">task_for_pid kr=5</code>）。完成一次性密钥缓存后，可随时恢复 SIP。
-              </p>
-              <div className="rounded-lg bg-white/90 border border-[#F1DEC8] p-3 mb-3 text-[11.5px] text-[#6B4223] space-y-2.5">
-                <div className="rounded-lg bg-[#FFF3E0] border border-[#F0BC7A] p-2.5 space-y-2 shadow-[0_1px_2px_rgba(180,83,9,0.06)]">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#9A3412]">
-                    <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#EA580C] text-white text-[10.5px] font-bold shrink-0">1</span>
-                    <span>如何进入 macOS 恢复模式并打开终端（关键步骤）</span>
-                  </div>
-                  <div className="space-y-1.5 text-[11.5px] text-[#7C2D12] leading-relaxed">
-                    <div className="rounded-md bg-white/85 border border-[#F5D3A6] px-2.5 py-1.5">
-                      <div className="font-semibold text-[#9A3412] mb-0.5">Apple 芯片（M 系列 Mac）</div>
-                      <div>
-                        <strong>先彻底关机</strong>（不要点重启）→ <strong>一直长按开机键不松手</strong>，直到屏幕出现「<strong>正在载入启动选项</strong>」再松开 → 点「<strong>选项 → 继续</strong>」→ 顶部菜单栏打开「<strong>实用工具 → 终端</strong>」。
-                      </div>
-                    </div>
-                    <div className="rounded-md bg-white/75 border border-[#F5D3A6] px-2.5 py-1.5">
-                      <div className="font-semibold text-[#9A3412] mb-0.5">Intel 芯片 Mac</div>
-                      <div>
-                        重启电脑并<strong>立即长按 <code className="font-mono px-1 rounded bg-[#FFF0DB]">⌘ + R</code></strong>，直到出现 Apple 标志或旋转地球 → 顶部菜单栏打开「<strong>实用工具 → 终端</strong>」。
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-2 pt-1 border-t border-[#F4E6D6]">
-                  <div className="font-medium text-[#7A3F16]">第 2 步 · 在恢复模式终端输入以下命令并回车</div>
-                  <CopyableCmdRow
-                    label="仅关闭调试限制（保留其余 SIP 系统安全保护）"
-                    badge="推荐"
-                    cmd="csrutil enable --without debug"
-                  />
-                  <CopyableCmdRow
-                    label="或完整关闭 SIP（如上面命令提示不支持时使用）"
-                    cmd="csrutil disable"
-                  />
-                  <CopyableCmdRow label="执行成功后重启回到 macOS" cmd="reboot" />
-                </div>
-
-                <div className="space-y-1.5 pt-1 border-t border-[#F4E6D6]">
-                  <div className="font-medium text-[#7A3F16]">第 3 步 · 缓存密钥后随时恢复保护（可选）</div>
-                  <div>回到桌面点击下方一键提取并成功进入主界面后，密钥会永久缓存；之后随时可再进恢复模式执行：</div>
-                  <CopyableCmdRow label="重新开启完整 SIP 防护" cmd="csrutil enable" />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onExtractKeysInApp}
-                  disabled={extractingKeys}
-                  className="h-8.5 px-3.5 rounded-[8px] bg-[#D97736] hover:bg-[#C36527] text-white text-[12px] font-medium inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer disabled:opacity-55"
-                >
-                  {extractingKeys ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                  <span>{extractingKeys ? "正在验证提取…" : "已放行 SIP，立即管理员密码提取"}</span>
-                </button>
-              </div>
-            </div>
-          ) : activeProtectionKind === "windows_uac_or_av" ? (
-            <div className="w-full max-w-lg rounded-xl border border-[#F3D7B6] bg-[#FFF9F2] p-4 mb-4 text-left">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#9A4E1C] mb-1.5">
-                <ShieldAlert className="w-4 h-4 text-[#D97736] shrink-0" />
-                <span>Windows 进程内存读取被安全策略拦截</span>
-              </div>
-              <p className="text-[12px] text-[#7A4B28] leading-relaxed mb-2.5">
-                {extractResult?.message || "Windows 普通模式下通常无需额外配置即可自动提取；当前读取被拒绝，常见原因是三峡行云以管理员身份运行或被安全软件拦截。"}
-              </p>
-              <div className="rounded-lg bg-white/90 border border-[#F1DEC8] p-3 mb-3 text-[11.5px] text-[#6B4223] space-y-1.5">
-                <div>1. 确认已允许应用内弹出的 <strong>Windows 管理员 UAC 授权提示</strong>。</div>
-                <div>2. 或退出三峡行云并以<strong>普通用户身份</strong>重新启动后再重试一键提取。</div>
-                <div>3. 若安装了 Windows 安全中心 / 火绒 / 360 / 企业 EDR，请将「企微拾光」临时加入白名单，待密钥缓存后即可恢复防护。</div>
-              </div>
-              <button
-                type="button"
-                onClick={onExtractKeysInApp}
-                disabled={extractingKeys}
-                className="h-8.5 px-3.5 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-55"
-              >
-                {extractingKeys ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                <span>{extractingKeys ? "正在尝试提取…" : "重新一键提取（必要时自动弹出 UAC）"}</span>
-              </button>
-            </div>
-          ) : activeProtectionKind === "linux_yama" || activeProtectionKind === "linux_uos" ? (
-            <div className="w-full max-w-lg rounded-xl border border-[#F3D7B6] bg-[#FFF9F2] p-4 mb-4 text-left">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#9A4E1C] mb-1.5">
-                <ShieldAlert className="w-4 h-4 text-[#D97736] shrink-0" />
-                <span>
-                  {activeProtectionKind === "linux_uos"
-                    ? "统信 UOS / Linux 进程读取受安全策略限制"
-                    : "Linux Yama ptrace 保护限制了进程内存读取"}
-                </span>
-              </div>
-              <p className="text-[12px] text-[#7A4B28] leading-relaxed mb-2.5">
-                {extractResult?.message || macPerms?.protectionSummary || "当前 Linux 内核限制了普通用户读取同用户进程内存（/proc/<pid>/mem）。"}
-              </p>
-              <div className="rounded-lg bg-white/90 border border-[#F1DEC8] p-3 mb-3 text-[11.5px] text-[#6B4223] space-y-2.5">
-                {activeProtectionKind === "linux_uos" && (
-                  <div>· <strong>统信 UOS 用户</strong>：请先在「控制中心 → 通用 → 开发者模式」中开启开发者模式。</div>
-                )}
-                <CopyableCmdRow
-                  label="方式一 · 临时放行 yama/ptrace_scope（重启自动恢复）"
-                  badge="推荐"
-                  cmd="sudo sysctl -w kernel.yama.ptrace_scope=0"
-                />
-                <CopyableCmdRow
-                  label="方式二 · 直接在终端一次性提权缓存密钥"
-                  cmd={keyCmd}
-                />
-              </div>
-              {canElevateInApp && (
-                <button
-                  type="button"
-                  onClick={onExtractKeysInApp}
-                  disabled={extractingKeys}
-                  className="h-8.5 px-3.5 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-55"
-                >
-                  {extractingKeys ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                  <span>{extractingKeys ? "正在等待系统密码验证…" : "弹出系统管理员密码验证并提取"}</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="w-full max-w-lg rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-4 mb-4 text-left">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1F2329] mb-1">
-                <KeyRound className="w-4 h-4 text-[#2683F5] shrink-0" />
-                <span>一次性只读提取本机数据库密钥</span>
-              </div>
-              <p className="text-[12px] text-[#5B6777] leading-relaxed mb-3">
-                {isMac
-                  ? "点击下方按钮将在应用内弹出系统管理员密码验证，自动提取并缓存本地密钥，无需打开终端，之后日常浏览永久免密。"
-                  : isWindows
-                    ? "Windows 普通用户下可直接只读提取（若行云以管理员运行则会自动呼出系统 UAC 授权提示），完成后永久免密。"
-                    : isLinux && canElevateInApp
-                      ? "点击下方按钮将通过系统 Polkit 管理员密码弹窗自动完成只读密钥提取，无需手动打开终端。"
-                      : "点击下方按钮将直接以只读方式提取并缓存本地数据库密钥，完成后自动载入全部聊天记录。"}
-              </p>
-
-              {isLinux && macPerms?.protectionSummary && (
-                <div className="rounded-lg border border-[#E2EAF5] bg-white px-3 py-1.5 mb-2.5 text-[11.5px] text-[#5B6777]">
-                  {macPerms.protectionSummary}
-                </div>
-              )}
-
-              {canElevateInApp && (
-                <div className="flex flex-wrap items-center gap-2 mb-2.5">
-                  <button
-                    type="button"
-                    onClick={onExtractKeysInApp}
-                    disabled={extractingKeys || refreshing}
-                    className="h-9 px-4 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] disabled:bg-[#93C0FA] text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-2xs transition cursor-pointer disabled:cursor-default"
-                  >
-                    {extractingKeys ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <KeyRound className="w-4 h-4" />
-                    )}
-                    <span>
-                      {extractingKeys
-                        ? "正在等待系统验证并提取密钥…"
-                        : isMac
-                          ? "管理员密码验证并提取密钥"
-                          : isLinux && !macPerms?.isRoot
-                            ? "管理员密码验证并提取密钥"
-                            : "一键提取本地密钥"}
-                    </span>
-                  </button>
-                </div>
-              )}
-
-              {extractResult && !extractResult.ok && !extractResult.canceled && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 mb-2.5 text-[11.5px] text-amber-800 leading-relaxed">
-                  {extractResult.message}
-                </div>
-              )}
-
-              {/* Optional Collapsible Manual Terminal Fallback */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowManualCmd((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11.5px] text-[#7A828F] hover:text-[#2683F5] transition cursor-pointer"
-                >
-                  <Terminal className="w-3 h-3" />
-                  <span>{showManualCmd ? "收起手动终端命令" : "改用手动终端命令（高级）"}</span>
-                  {showManualCmd ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                </button>
-                {showManualCmd && (
-                  <div className="mt-2 flex items-center justify-between gap-2 bg-white border border-[#E1E6EE] rounded-lg px-3 py-2">
-                    <code className="text-[11.5px] font-mono text-[#1F2329] truncate select-text">{keyCmd}</code>
-                    <button
-                      type="button"
-                      onClick={() => onCopyCmd(keyCmd)}
-                      className="px-2 py-1 rounded-md bg-[#F2F4F7] hover:bg-[#E7ECF4] text-[#4E5969] hover:text-[#1F2329] text-[11.5px] inline-flex items-center gap-1 shrink-0 transition cursor-pointer"
-                      title="复制命令"
-                    >
-                      {copiedCmd ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          <span className="text-emerald-700">已复制</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>复制</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )
-        )}
-
-        {/* Secondary Reconnect CTA */}
-        <div className="flex flex-wrap items-center justify-center gap-2.5">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={refreshing || extractingKeys}
-            className={`h-9.5 px-5 rounded-[8px] text-[13px] font-medium inline-flex items-center gap-2 transition cursor-pointer disabled:cursor-default ${
-              needsFullDiskAccess || status?.needsKey
-                ? "border border-[#D4DCE8] bg-white hover:bg-[#F5F8FC] hover:border-[#BAC8DC] disabled:opacity-55 text-[#1F2329]"
-                : "bg-[#2683F5] hover:bg-[#1A73E8] disabled:bg-[#93C0FA] text-white shadow-xs"
-            }`}
-          >
-            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
-            <span>{refreshing ? "正在检测连接…" : "重新检测连接"}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Subtle Footer Utilities + Author Attribution */}
-      <div className="pt-2 pb-5 shrink-0 flex flex-col items-center gap-2.5">
-        <div className="flex items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onOpenContainerDir}
-            className="px-3.5 py-1.5 rounded-full border border-[#E6EBF2] hover:border-[#CBD6E6] bg-[#FAFBFD] hover:bg-[#F2F5FA] text-[12px] text-[#646A73] hover:text-[#1F2329] inline-flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>查看行云目录</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenGlimmer}
-            className="px-3.5 py-1.5 rounded-full border border-[#E6EBF2] hover:border-[#CBD6E6] bg-[#FAFBFD] hover:bg-[#F2F5FA] text-[12px] text-[#646A73] hover:text-[#1F2329] inline-flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            <span>预览拾光</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenAbout}
-            className="px-3.5 py-1.5 rounded-full border border-[#E6EBF2] hover:border-[#CBD6E6] bg-[#FAFBFD] hover:bg-[#F2F5FA] text-[12px] text-[#646A73] hover:text-[#1F2329] inline-flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Info className="w-3.5 h-3.5" />
-            <span>关于 {APP_REPO_NAME}</span>
-          </button>
-        </div>
-        <div className="text-[11px] text-[#98A1AE] select-text">
-          {APP_REPO_NAME} · 作者：{APP_AUTHOR} ({APP_AUTHOR_EMAIL}) ·{" "}
-          <a
-            href={APP_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-[#6D8AB8] hover:text-[#2683F5] hover:underline transition"
-          >
-            {APP_REPO_DISPLAY}
-          </a>{" "}
-          · {APP_DISCLAIMER_ZH}
-        </div>
-      </div>
-    </main>
-  );
-}

@@ -23,6 +23,7 @@ import {
 
 import { events, NativeService, type FavoriteItem } from "../mygo";
 import { extOf, formatBytes, hasId, hashColor, initials } from "../lib/format";
+import { useLatestSeq } from "../lib/latestSeq";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { replaceWecomEmojisPlain } from "../lib/wecomEmoji";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -111,22 +112,22 @@ export function FavoritesView({
   const [expandedTextIds, setExpandedTextIds] = useState<Record<string, boolean>>({});
   const [brokenImgIds, setBrokenImgIds] = useState<Record<string, boolean>>({});
 
-  const loadSeqRef = useRef(0);
+  const loadSeq = useLatestSeq();
 
   const loadFavorites = useCallback(async (silent = false) => {
-    const seq = ++loadSeqRef.current;
+    const ticket = loadSeq.next();
     if (!silent) setLoading(true);
     try {
       const list = await NativeService.listFavorites("all", "");
-      if (seq !== loadSeqRef.current) return;
+      if (!ticket.isCurrent()) return;
       setItems(list || []);
     } catch {
-      if (seq !== loadSeqRef.current) return;
+      if (!ticket.isCurrent()) return;
       if (!silent) setItems([]);
     } finally {
-      if (!silent && seq === loadSeqRef.current) setLoading(false);
+      if (!silent && ticket.isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [loadSeq]);
 
   useEffect(() => {
     void loadFavorites(false);

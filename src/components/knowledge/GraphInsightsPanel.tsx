@@ -29,6 +29,7 @@ import {
 	type Status as KGStatus,
 	type TopicDossierResp,
 } from "../../mygo";
+import { useLatestSeq } from "../../lib/latestSeq";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
 import { PersonCollabDrawer } from "./PersonCollabDrawer";
 
@@ -45,6 +46,7 @@ export interface GraphInsightsPanelProps {
 	onRefresh: (force: boolean) => void;
 	onOpenSettings: () => void;
 	onStartSync: () => void;
+	onCancelSync: () => void;
 	onJumpToMessage: (convLid: string, msgLid: string) => void;
 	onPreviewFile?: (target: PreviewTarget) => void;
 	onOpenLightbox?: (target: LightboxTarget) => void;
@@ -78,6 +80,7 @@ export function GraphInsightsPanel({
 	onRefresh,
 	onOpenSettings,
 	onStartSync,
+	onCancelSync,
 	onJumpToMessage,
 	onPreviewFile,
 	onOpenLightbox,
@@ -88,7 +91,7 @@ export function GraphInsightsPanel({
 	const [dossierQuery, setDossierQuery] = useState("");
 	const [loadingDossier, setLoadingDossier] = useState(false);
 	const [liveDossier, setLiveDossier] = useState<TopicDossierResp | null>(null);
-	const dossierSeqRef = useRef(0);
+	const dossierSeq = useLatestSeq();
 
 	const [expandedTopicId, setExpandedTopicId] = useState<number>(0);
 	const [selectedVisKey, setSelectedVisKey] = useState<string>("");
@@ -99,7 +102,7 @@ export function GraphInsightsPanel({
 	const handleQueryDossier = async () => {
 		const q = dossierQuery.trim();
 		if (!q) return;
-		const seq = ++dossierSeqRef.current;
+		const ticket = dossierSeq.next();
 		setLoadingDossier(true);
 		try {
 			const res = await NativeService.queryKGTopicDossier({
@@ -108,14 +111,14 @@ export function GraphInsightsPanel({
 				scope,
 				limit: 16,
 			});
-			if (seq !== dossierSeqRef.current) return;
+			if (!ticket.isCurrent()) return;
 			setLiveDossier(res);
 		} catch (e) {
-			if (seq === dossierSeqRef.current) {
+			if (ticket.isCurrent()) {
 				onNotice({ tone: "err", text: `主题查询失败: ${String(e)}` });
 			}
 		} finally {
-			if (seq === dossierSeqRef.current) {
+			if (ticket.isCurrent()) {
 				setLoadingDossier(false);
 			}
 		}
@@ -188,21 +191,61 @@ export function GraphInsightsPanel({
 				: Boolean(status.config.endpoint)),
 	);
 	const hasIndexed = status?.state === "ready" && (status?.counts.episodes ?? 0) > 0;
+	const isSyncing = Boolean(status?.sync?.running);
+	const isPaused = !isSyncing && status?.sync?.stage === "paused";
 
 	if (!hasIndexed) {
 		return (
 			<div className="max-w-5xl mx-auto px-6 py-5">
+				{isSyncing ? (
+					<div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-4 max-w-xl mx-auto mt-6">
+						<div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
+							<Loader2 className="w-5 h-5 animate-spin" />
+						</div>
+						<div className="space-y-1">
+							<div className="text-[15px] font-semibold text-[#111827]">正在构建洞察数据…</div>
+							<p className="text-[12.5px] text-[#6b7280]">
+								{status?.sync.stageLabel || "正在构建索引"}
+								{status?.sync.detail ? ` · ${status.sync.detail}` : ""}
+							</p>
+						</div>
+						<div className="max-w-xs mx-auto space-y-1.5">
+							<div className="h-2 rounded-full bg-[#e5e7eb] overflow-hidden">
+								<div
+									className="h-full bg-[#2683f5] transition-all duration-300"
+									style={{ width: `${Math.max(4, Math.min(100, status?.sync.percent ?? 0))}%` }}
+								/>
+							</div>
+							<div className="text-[11.5px] text-[#6b7280] tabular-nums">
+								{status?.sync.total ? `${status.sync.done} / ${status.sync.total} · ` : ""}
+								{status?.sync.percent ?? 0}%
+								{status?.sync.etaText ? ` · ${status.sync.etaText}` : ""}
+							</div>
+						</div>
+						<div className="pt-1">
+							<button
+								type="button"
+								onClick={onCancelSync}
+								className="h-8 px-4 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#4b5563] text-[12.5px] cursor-pointer"
+							>
+								暂停构建
+							</button>
+						</div>
+					</div>
+				) : (
 				<div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-3.5 max-w-xl mx-auto mt-6">
 					<div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
 						<Network className="w-5 h-5" />
 					</div>
 					<div className="text-[15px] font-semibold text-[#111827]">
-						{!isModelConfigured ? "先完成配置，解锁对话洞察" : "尚未建立洞察数据"}
+						{!isModelConfigured ? "先完成配置，解锁对话洞察" : isPaused ? "洞察构建已暂停" : "尚未构建洞察数据"}
 					</div>
 					<p className="text-[12.5px] text-[#6b7280] max-w-sm mx-auto leading-relaxed">
 						{!isModelConfigured
 							? "默认支持本地离线模型，配置完成后即可自动整理热门主题、图片文档与协作关系。"
-							: "配置已就绪，开始同步后即可查看你的主题脉络、文件汇总与协作网络。"}
+							: isPaused
+								? "当前进度已保存，点击继续构建即可从上次断点恢复。"
+								: "配置已就绪，开始构建后即可查看你的主题脉络、文件汇总与协作网络。"}
 					</p>
 					<div className="flex items-center justify-center gap-2.5 pt-1">
 						{!isModelConfigured ? (
@@ -220,7 +263,7 @@ export function GraphInsightsPanel({
 									onClick={onStartSync}
 									className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
 								>
-									开始同步
+									{isPaused ? "继续构建" : "开始构建"}
 								</button>
 								<button
 									type="button"
@@ -233,6 +276,7 @@ export function GraphInsightsPanel({
 						)}
 					</div>
 				</div>
+				)}
 			</div>
 		);
 	}
