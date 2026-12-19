@@ -481,9 +481,9 @@ func searchAssets(
 			case "image":
 				snippet = "聊天图片 · " + fname
 			case "audio":
-				snippet = "语音消息（零 ASR 跨模态命中）"
+				snippet = "语音消息"
 			case "video":
-				snippet = "聊天视频（音视频联合命中） · " + fname
+				snippet = "聊天视频 · " + fname
 			default:
 				snippet = fname
 			}

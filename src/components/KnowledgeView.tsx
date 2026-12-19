@@ -3,6 +3,7 @@ import {
 	AlertTriangle,
 	Loader2,
 	Network,
+	PlugZap,
 	RefreshCw,
 	Search,
 	Settings2,
@@ -23,10 +24,11 @@ import {
 } from "../mygo";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { GraphInsightsPanel } from "./knowledge/GraphInsightsPanel";
+import { MCPPanel } from "./knowledge/MCPPanel";
 import { SearchPanel } from "./knowledge/SearchPanel";
-import { SettingsMCPPanel } from "./knowledge/SettingsMCPPanel";
+import { SettingsPanel } from "./knowledge/SettingsPanel";
 
-type SubTab = "search" | "insights" | "settings";
+type SubTab = "search" | "insights" | "mcp" | "settings";
 
 export function KnowledgeView({
 	onJumpToMessage,
@@ -114,13 +116,13 @@ export function KnowledgeView({
 			);
 			if (prog.running) return;
 			if (prog.stage === "done") {
-				setNotice({ tone: "ok", text: prog.stageLabel || "本地多模态引擎已安装就绪，可断网运行" });
+				setNotice({ tone: "ok", text: "本地模型已就绪" });
 				void loadStatus(true);
 			} else if (prog.stage === "error") {
-				setNotice({ tone: "err", text: prog.error || "本地引擎下载失败" });
+				setNotice({ tone: "err", text: prog.error || "本地模型下载失败" });
 				void loadStatus(false);
 			} else if (prog.stage === "canceled") {
-				setNotice({ tone: "info", text: "已暂停本地引擎下载，下次可断点续传" });
+				setNotice({ tone: "info", text: "已暂停下载，下次可继续" });
 				void loadStatus(false);
 			}
 		});
@@ -179,7 +181,7 @@ export function KnowledgeView({
 			if (next.indexMismatch) {
 				setNotice({
 					tone: "err",
-					text: next.indexMismatchReason || "配置已保存，但现有图谱向量索引与新模型/维度不兼容，请清空并全量重建",
+					text: "配置已保存，现有索引与新模型不兼容，请清空或重建后使用",
 				});
 			} else {
 				setNotice({
@@ -187,12 +189,12 @@ export function KnowledgeView({
 					text: next.config.enabled
 						? next.state === "empty"
 							? next.endpointHealthy
-								? `配置已保存 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms) · 图谱当前为空，点击「开始同步」即可按新配置构建`
-								: "配置已保存 · 图谱当前为空（点击「开始同步」即可按新配置构建）"
+								? "配置已保存，点击「开始同步」即可建立索引"
+								: "配置已保存，请先确认模型就绪后再开始同步"
 							: next.endpointHealthy
-								? `配置已保存 · RelateDB 已就绪 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms)`
-								: "配置已保存 · RelateDB 已就绪（向量服务暂不可达，已启用全文降级）"
-						: "已关闭本地知识图谱（已释放内存）",
+								? `配置已保存 · 连接正常 (${next.endpointLatencyMs ?? 0}ms)`
+								: "配置已保存（模型暂不可用，将使用关键词检索）"
+						: "已关闭智能搜索与洞察",
 				});
 			}
 		} catch (e) {
@@ -219,7 +221,7 @@ export function KnowledgeView({
 					: next,
 			);
 			setCfgDraft(next.config);
-			setNotice({ tone: "ok", text: "已生成并持久化新的 256-bit MCP API Token，请同步更新外部 Agent 配置" });
+			setNotice({ tone: "ok", text: "已重置访问令牌，请同步更新外部 AI 工具配置" });
 		} catch (e) {
 			setNotice({ tone: "err", text: `重置 MCP Token 失败: ${String(e)}` });
 		} finally {
@@ -228,7 +230,7 @@ export function KnowledgeView({
 	};
 
 	const handleStartSync = async (fullRebuild = false) => {
-		setNotice({ tone: "info", text: fullRebuild ? "正在清空旧图谱与向量并启动全量重建…" : "正在启动图谱与多模态向量同步…" });
+		setNotice({ tone: "info", text: fullRebuild ? "正在重建索引…" : "正在同步数据…" });
 		try {
 			const shouldPersistDraft = fullRebuild || status?.state === "empty" || status?.state === "disabled";
 			if (shouldPersistDraft && cfgDraft) {
@@ -251,7 +253,7 @@ export function KnowledgeView({
 
 	const handleClearStore = async () => {
 		setClearingStore(true);
-		setNotice({ tone: "info", text: "正在停止图谱引擎并清空图数据、向量索引与洞察缓存…" });
+		setNotice({ tone: "info", text: "正在清空索引数据…" });
 		try {
 			const next = await NativeService.clearKGStore();
 			setStatus(next);
@@ -260,10 +262,10 @@ export function KnowledgeView({
 			intelLoadedKeyRef.current = "";
 			setNotice({
 				tone: "ok",
-				text: "已彻底清空图谱数据、向量索引与衍生洞察缓存（本地 AI 模型与企微原文已保留），可随时重新同步构建",
+				text: "已清空索引数据，聊天原文与已下载模型均已保留",
 			});
 		} catch (e) {
-			setNotice({ tone: "err", text: `清空图谱失败: ${String(e)}` });
+			setNotice({ tone: "err", text: `清空失败: ${String(e)}` });
 		} finally {
 			setClearingStore(false);
 		}
@@ -279,6 +281,11 @@ export function KnowledgeView({
 
 	const isSyncing = Boolean(status?.sync?.running);
 	const isReady = status?.state === "ready";
+	const hasIndexData = (status?.counts?.episodes ?? 0) > 0;
+	const mediaCount =
+		(status?.counts?.embeddedImages ?? 0) +
+		(status?.counts?.embeddedAudios ?? 0) +
+		(status?.counts?.embeddedVideos ?? 0);
 
 	return (
 		<div className="flex-1 flex flex-col h-full bg-[#f7f8fa] min-w-0 select-text">
@@ -290,43 +297,44 @@ export function KnowledgeView({
 					</div>
 					<div className="min-w-0">
 						<div className="flex items-center gap-2">
-							<h2 className="text-[14px] font-semibold text-[#111827] truncate">全模态知识图谱</h2>
+							<h2 className="text-[14px] font-semibold text-[#111827] truncate">知识图谱</h2>
 							<span
 								className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
-									isReady
-										? "bg-[#ecfdf5] text-[#059669]"
-										: status?.state === "error"
-											? "bg-[#fef2f2] text-[#dc2626]"
+									status?.indexMismatch || status?.state === "error"
+										? "bg-[#fffbeb] text-[#b45309]"
+										: isReady && hasIndexData
+											? "bg-[#ecfdf5] text-[#059669]"
 											: "bg-[#f3f4f6] text-[#6b7280]"
 								}`}
 							>
 								<span
 									className={`w-1.5 h-1.5 rounded-full ${
-										isReady ? "bg-[#10b981]" : status?.state === "error" ? "bg-[#ef4444]" : "bg-[#9ca3af]"
+										status?.indexMismatch || status?.state === "error"
+											? "bg-[#f59e0b]"
+											: isReady && hasIndexData
+												? "bg-[#10b981]"
+												: "bg-[#9ca3af]"
 									}`}
 								/>
-								{isReady
-									? "RelateDB 就绪"
-									: status?.state === "starting"
-										? "启动中"
-										: status?.state === "empty"
-											? "已清空（待同步）"
-											: status?.state === "error"
-												? "异常"
-												: "未启用"}
+								{status?.indexMismatch || status?.state === "error"
+									? "需重建"
+									: isSyncing
+										? "同步中"
+										: isReady && hasIndexData
+											? "已就绪"
+											: status?.state === "empty"
+												? "已清空"
+												: status?.config?.enabled
+													? "待同步"
+													: "未启用"}
 							</span>
-							{status?.endpointHealthy && (
-								<span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[#eff6ff] text-[#2563eb]">
-									WeMM-Omni · {status.endpointLatencyMs ?? 0}ms
-								</span>
-							)}
 						</div>
 						<div className="text-[11px] text-[#6b7280] truncate">
-							{status?.counts
-								? `人物 ${status.counts.persons} · 部门 ${status.counts.departments} · 对话段 ${status.counts.episodes} (${status.counts.embeddedEpisodes} 向量) · 图 ${status.counts.embeddedImages} · 音 ${status.counts.embeddedAudios} · 视 ${status.counts.embeddedVideos} · 文档切片 ${status.counts.docUnits}`
+							{hasIndexData && status?.counts
+								? `${status.counts.persons} 位联系人 · ${status.counts.episodes} 段对话${mediaCount > 0 ? ` · ${mediaCount} 个媒体` : ""}${status.counts.docUnits > 0 ? ` · ${status.counts.docUnits} 份文档` : ""}`
 								: loadingStatus
-									? "正在探测本地 RelateDB 与 WeMM-Omni 服务…"
-									: "RelateDB v1.7 + WeMM-Embedding-Omni-3B"}
+									? "正在加载…"
+									: "尚未建立索引"}
 						</div>
 					</div>
 				</div>
@@ -336,9 +344,10 @@ export function KnowledgeView({
 					<div className="flex items-center bg-[#f3f4f6] p-0.5 rounded-lg text-[12px]">
 						{(
 							[
-								{ id: "search", label: "五模态搜索", icon: Search },
-								{ id: "insights", label: "洞察与卷宗", icon: Network },
-								{ id: "settings", label: "配置与 MCP", icon: Settings2 },
+								{ id: "search", label: "搜索", icon: Search },
+								{ id: "insights", label: "洞察", icon: Network },
+								{ id: "mcp", label: "MCP", icon: PlugZap },
+								{ id: "settings", label: "配置", icon: Settings2 },
 							] as const
 						).map((t) => {
 							const Icon = t.icon;
@@ -376,7 +385,7 @@ export function KnowledgeView({
 							className="h-8 px-3 rounded-lg bg-[#d97706] hover:bg-[#b45309] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
 						>
 							<RefreshCw className="w-3.5 h-3.5" />
-							清空并重建
+							重建索引
 						</button>
 					) : (
 						<button
@@ -386,9 +395,7 @@ export function KnowledgeView({
 							className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
 						>
 							<RefreshCw className="w-3.5 h-3.5" />
-							{!status || status.state === "empty" || status.state === "disabled" || status.counts.episodes === 0
-								? "开始同步"
-								: "同步图谱"}
+							{!hasIndexData ? "开始同步" : "同步"}
 						</button>
 					)}
 				</div>
@@ -416,17 +423,11 @@ export function KnowledgeView({
 			{/* Vector Index Mismatch Banner */}
 			{status?.indexMismatch && !isSyncing && (
 				<div className="px-5 py-2.5 bg-[#fffbeb] border-b border-[#fde68a] flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#92400e]">
-					<div className="flex items-start gap-2 min-w-0 flex-1">
-						<AlertTriangle className="w-4 h-4 text-[#d97706] shrink-0 mt-0.5" />
-						<div className="space-y-0.5 min-w-0">
-							<div className="font-medium text-[#78350f]">
-								现有图谱向量索引与当前模型/维度不兼容，需清空后重建
-							</div>
-							<div className="text-[11.5px] text-[#92400e]">
-								{status.indexMismatchReason}
-								{status.indexedEmbedSpec ? `（当前库：${status.indexedEmbedSpec}）` : ""}
-							</div>
-						</div>
+					<div className="flex items-center gap-2 min-w-0 flex-1">
+						<AlertTriangle className="w-4 h-4 text-[#d97706] shrink-0" />
+						<span className="font-medium text-[#78350f]">
+							模型已变更，现有索引需清空或重建后才能继续使用
+						</span>
 					</div>
 					<div className="flex items-center gap-2 shrink-0">
 						<button
@@ -436,7 +437,7 @@ export function KnowledgeView({
 							className="h-7 px-2.5 rounded-md border border-[#f59e0b] bg-white hover:bg-[#fef3c7] disabled:opacity-50 text-[#92400e] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
 						>
 							{clearingStore ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-							仅清空图谱与向量
+							清空数据
 						</button>
 						<button
 							type="button"
@@ -445,7 +446,7 @@ export function KnowledgeView({
 							className="h-7 px-3 rounded-md bg-[#d97706] hover:bg-[#b45309] disabled:opacity-50 text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
 						>
 							<RefreshCw className="w-3 h-3" />
-							清空并全量重建
+							重建索引
 						</button>
 					</div>
 				</div>
@@ -485,6 +486,7 @@ export function KnowledgeView({
 
 				{subTab === "insights" && (
 					<GraphInsightsPanel
+						status={status}
 						intel={intel}
 						year={intelYear}
 						scope={intelScope}
@@ -492,6 +494,8 @@ export function KnowledgeView({
 						onChangeYear={setIntelYear}
 						onChangeScope={setIntelScope}
 						onRefresh={(force) => void loadIntelligence(intelYear, intelScope, force)}
+						onOpenSettings={() => setSubTab("settings")}
+						onStartSync={() => void handleStartSync(false)}
 						onJumpToMessage={onJumpToMessage}
 						onPreviewFile={onPreviewFile}
 						onOpenLightbox={onOpenLightbox}
@@ -500,8 +504,21 @@ export function KnowledgeView({
 					/>
 				)}
 
+				{subTab === "mcp" && (
+					<MCPPanel
+						status={status}
+						cfgDraft={cfgDraft}
+						savingCfg={savingCfg}
+						onChangeDraft={setCfgDraft}
+						onSaveConfig={(ov) => void handleSaveConfig(ov)}
+						onRotateMCPToken={() => void handleRotateMCPToken()}
+						onOpenSettings={() => setSubTab("settings")}
+						onNotice={setNotice}
+					/>
+				)}
+
 				{subTab === "settings" && (
-					<SettingsMCPPanel
+					<SettingsPanel
 						status={status}
 						cfgDraft={cfgDraft}
 						savingCfg={savingCfg}
@@ -510,7 +527,6 @@ export function KnowledgeView({
 						onSaveConfig={(ov) => void handleSaveConfig(ov)}
 						onClearStore={() => void handleClearStore()}
 						onFullRebuild={() => void handleStartSync(true)}
-						onRotateMCPToken={() => void handleRotateMCPToken()}
 						onRefreshStatus={() => void loadStatus(false)}
 						onNotice={setNotice}
 					/>

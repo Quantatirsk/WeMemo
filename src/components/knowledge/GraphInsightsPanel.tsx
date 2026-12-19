@@ -26,6 +26,7 @@ import {
 import {
 	NativeService,
 	type IntelligenceResp,
+	type Status as KGStatus,
 	type TopicDossierResp,
 } from "../../mygo";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
@@ -34,6 +35,7 @@ import { PersonCollabDrawer } from "./PersonCollabDrawer";
 type InsightSubTab = "dossiers" | "assets" | "sna";
 
 export interface GraphInsightsPanelProps {
+	status: KGStatus | null;
 	intel: IntelligenceResp | null;
 	year: string;
 	scope: "ego" | "all";
@@ -41,6 +43,8 @@ export interface GraphInsightsPanelProps {
 	onChangeYear: (year: string) => void;
 	onChangeScope: (scope: "ego" | "all") => void;
 	onRefresh: (force: boolean) => void;
+	onOpenSettings: () => void;
+	onStartSync: () => void;
 	onJumpToMessage: (convLid: string, msgLid: string) => void;
 	onPreviewFile?: (target: PreviewTarget) => void;
 	onOpenLightbox?: (target: LightboxTarget) => void;
@@ -64,6 +68,7 @@ const TREND_BADGE: Record<string, { cls: string; icon: "up" | "down" | "flat" }>
 const TOPIC_ACCENTS = ["#2683f5", "#059669", "#d97706", "#7c3aed", "#0284c7", "#db2777", "#ea580c", "#0f766e", "#4f46e5"];
 
 export function GraphInsightsPanel({
+	status,
 	intel,
 	year,
 	scope,
@@ -71,6 +76,8 @@ export function GraphInsightsPanel({
 	onChangeYear,
 	onChangeScope,
 	onRefresh,
+	onOpenSettings,
+	onStartSync,
 	onJumpToMessage,
 	onPreviewFile,
 	onOpenLightbox,
@@ -105,7 +112,7 @@ export function GraphInsightsPanel({
 			setLiveDossier(res);
 		} catch (e) {
 			if (seq === dossierSeqRef.current) {
-				onNotice({ tone: "err", text: `构建跨模态课题卷宗失败: ${String(e)}` });
+				onNotice({ tone: "err", text: `主题查询失败: ${String(e)}` });
 			}
 		} finally {
 			if (seq === dossierSeqRef.current) {
@@ -174,18 +181,73 @@ export function GraphInsightsPanel({
 
 	const years = intel?.availableYears ?? [];
 	const propChains = propMode === "cascades" ? (intel?.assets?.cascades ?? []) : (intel?.assets?.broadcasts ?? []);
+	const isModelConfigured = Boolean(
+		status?.config?.enabled &&
+			((status.config.embedMode || "local") === "local"
+				? status.localAi?.ready
+				: Boolean(status.config.endpoint)),
+	);
+	const hasIndexed = status?.state === "ready" && (status?.counts.episodes ?? 0) > 0;
+
+	if (!hasIndexed) {
+		return (
+			<div className="max-w-5xl mx-auto px-6 py-5">
+				<div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-3.5 max-w-xl mx-auto mt-6">
+					<div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
+						<Network className="w-5 h-5" />
+					</div>
+					<div className="text-[15px] font-semibold text-[#111827]">
+						{!isModelConfigured ? "先完成配置，解锁对话洞察" : "尚未建立洞察数据"}
+					</div>
+					<p className="text-[12.5px] text-[#6b7280] max-w-sm mx-auto leading-relaxed">
+						{!isModelConfigured
+							? "默认支持本地离线模型，配置完成后即可自动整理热门主题、图片文档与协作关系。"
+							: "配置已就绪，开始同步后即可查看你的主题脉络、文件汇总与协作网络。"}
+					</p>
+					<div className="flex items-center justify-center gap-2.5 pt-1">
+						{!isModelConfigured ? (
+							<button
+								type="button"
+								onClick={onOpenSettings}
+								className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
+							>
+								前往配置
+							</button>
+						) : (
+							<>
+								<button
+									type="button"
+									onClick={onStartSync}
+									className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
+								>
+									开始同步
+								</button>
+								<button
+									type="button"
+									onClick={onOpenSettings}
+									className="h-9 px-4 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#374151] text-[13px] cursor-pointer"
+								>
+									前往配置
+								</button>
+							</>
+						)}
+					</div>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div className="max-w-5xl mx-auto px-6 py-5 space-y-4">
-			{/* Top Control Bar: Scope + Year + Sub-Tabs + Telemetry */}
+			{/* Top Control Bar: Scope + Year + Sub-Tabs */}
 			<div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
 				<div className="flex items-center gap-2 flex-wrap">
 					<div className="inline-flex items-center bg-[#f3f4f6] p-0.5 rounded-lg text-[12px]">
 						{(
 							[
-								{ id: "dossiers", label: "议题卷宗与专家", icon: Layers },
-								{ id: "assets", label: "多模态资产", icon: ImageIcon },
-								{ id: "sna", label: "组织与协作网络", icon: Network },
+								{ id: "dossiers", label: "主题与专家", icon: Layers },
+								{ id: "assets", label: "图片与文件", icon: ImageIcon },
+								{ id: "sna", label: "协作关系", icon: Network },
 							] as const
 						).map((tab) => {
 							const Icon = tab.icon;
@@ -266,11 +328,27 @@ export function GraphInsightsPanel({
 			{loading && !intel ? (
 				<div className="rounded-xl border border-[#e5e7eb] bg-white py-20 flex flex-col items-center justify-center gap-2.5 text-[12.5px] text-[#6b7280]">
 					<Loader2 className="w-5 h-5 animate-spin text-[#2683f5]" />
-					<span>正在并行计算 Louvain 议题卷宗、多模态资产分类与组织 SNA…</span>
+					<span>正在生成洞察报告…</span>
 				</div>
 			) : !intel || !intel.ready ? (
-				<div className="rounded-xl border border-dashed border-[#d1d5db] bg-white py-14 px-6 text-center text-[13px] text-[#6b7280]">
-					暂无足够已向量化的图谱数据，请先点击右上角「开始同步」。
+				<div className="rounded-xl border border-[#e5e7eb] bg-white py-14 px-6 text-center space-y-3 text-[13px] text-[#6b7280]">
+					<div>当前范围暂无足够的洞察数据，可尝试切换年份或重新同步。</div>
+					<div className="flex items-center justify-center gap-2">
+						<button
+							type="button"
+							onClick={onStartSync}
+							className="h-8 px-4 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[12.5px] font-medium cursor-pointer"
+						>
+							同步数据
+						</button>
+						<button
+							type="button"
+							onClick={onOpenSettings}
+							className="h-8 px-3.5 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#374151] text-[12.5px] cursor-pointer"
+						>
+							前往配置
+						</button>
+					</div>
 				</div>
 			) : (
 				<>
@@ -285,10 +363,10 @@ export function GraphInsightsPanel({
 									<div>
 										<div className="text-[13.5px] font-semibold text-[#111827] flex items-center gap-1.5">
 											<Sparkles className="w-4 h-4 text-[#2683f5]" />
-											任意课题即时卷宗 & 三模态专家定位
+											按主题查资料与相关人
 										</div>
 										<div className="text-[11.5px] text-[#6b7280]">
-											输入项目名或专业主题，同步融合对话段 + 文档切片 + 图片/音视频，自动拆分产出型与推进型专家
+											输入项目名或关键词，汇总相关聊天、文档、图片及主要负责人
 										</div>
 									</div>
 								</div>
@@ -330,7 +408,7 @@ export function GraphInsightsPanel({
 									<div className="pt-2 border-t border-[#f1f5f9] space-y-4">
 										<div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
 											<span className="font-semibold text-[#111827]">
-												「{liveDossier.query}」跨模态卷宗
+												「{liveDossier.query}」主题汇总
 												<span className="font-normal text-[#6b7280] ml-2">
 													{liveDossier.episodeCount} 段对话 · {liveDossier.docs.length} 份文档 · {liveDossier.images.length} 张图 · {liveDossier.experts.length} 位核心专家
 												</span>
@@ -341,7 +419,7 @@ export function GraphInsightsPanel({
 										{/* 3-Modality Experts Grid */}
 										{liveDossier.experts.length > 0 && (
 											<div className="space-y-1.5">
-												<div className="text-[11.5px] font-medium text-[#4b5563]">三模态专家（点击人名查看协作画像）</div>
+												<div className="text-[11.5px] font-medium text-[#4b5563]">相关专家（点击查看协作画像）</div>
 												<div className="grid grid-cols-1 md:grid-cols-2 gap-2">
 													{liveDossier.experts.map((ex, idx) => (
 														<div
@@ -450,7 +528,7 @@ export function GraphInsightsPanel({
 												<div className="rounded-lg border border-[#edf0f5] p-3 space-y-2">
 													<div className="text-[11.5px] font-semibold text-[#374151] flex items-center gap-1.5">
 														<ImageIcon className="w-3.5 h-3.5 text-[#0284c7]" />
-														跨模态关联图片 ({liveDossier.images.length})
+														相关图片 ({liveDossier.images.length})
 													</div>
 													<div className="grid grid-cols-4 gap-2">
 														{liveDossier.images.slice(0, 8).map((im) =>
@@ -506,10 +584,10 @@ export function GraphInsightsPanel({
 							<div className="space-y-2.5">
 								<div className="flex items-center justify-between px-1">
 									<div className="text-[13px] font-semibold text-[#111827]">
-										自动发现的跨群项目议题卷宗（Louvain 社区 × 跨模态挂载）
+										热门主题脉络
 									</div>
 									<span className="text-[11px] text-[#6b7280]">
-										共 {intel.topics.length} 个主议题 · 点击展开关联文档/截图/推进人
+										共 {intel.topics.length} 个主题 · 点击展开详情
 									</span>
 								</div>
 
@@ -742,10 +820,10 @@ export function GraphInsightsPanel({
 									<div>
 										<div className="text-[13.5px] font-semibold text-[#111827] flex items-center gap-1.5">
 											<ImageIcon className="w-4 h-4 text-[#0284c7]" />
-											零 OCR 视觉资产语义分类（双向去均值 + 置信度拒识门控）
+											图片智能分类
 										</div>
 										<div className="text-[11.5px] text-[#6b7280]">
-											基于 WeMM-Omni 像素语义向量自动归类聊天图片（共 {intel.assets.totalImages} 张，高置信归类 {intel.assets.classifiedImages} 张）
+											共 {intel.assets.totalImages} 张图片，已自动归类 {intel.assets.classifiedImages} 张
 										</div>
 									</div>
 								</div>
@@ -837,10 +915,10 @@ export function GraphInsightsPanel({
 									<div>
 										<div className="text-[13.5px] font-semibold text-[#111827] flex items-center gap-1.5">
 											<Flame className="w-4 h-4 text-[#ea580c]" />
-											文档讨论共振度（知行闭环 · 去回声跨模态对齐）
+											热门讨论文档
 										</div>
 										<div className="text-[11.5px] text-[#6b7280]">
-											识别发出 ±14 天内真正引发跨群语义讨论的核心文档，区分沉睡参考资料
+											按文档发出前后 14 天内的相关讨论热度排序
 										</div>
 									</div>
 									{intel.assets.resonanceSummary.totalDocs > 0 && (
@@ -1227,7 +1305,7 @@ export function GraphInsightsPanel({
 									<div className="flex items-center justify-between">
 										<div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
 											<Network className="w-4 h-4 text-[#059669]" />
-											跨部门结构洞桥梁（Brandes 中介 × 部门熵）
+											跨部门关键联系人
 										</div>
 										<span className="text-[11px] text-[#6b7280]">已除本人与大广播群</span>
 									</div>

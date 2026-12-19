@@ -380,6 +380,7 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 	_ = ln.Close()
 	cfg := DefaultConfig()
 	cfg.Enabled = true
+	cfg.EmbedMode = "remote"
 	cfg.EnableMCP = true
 	cfg.MCPPort = mcpPort
 	cfg.Endpoint = srv.URL
@@ -732,6 +733,7 @@ func TestAutoSyncBackfillsNewlyCachedMediaAndFastPath(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.Enabled = true
+	cfg.EmbedMode = "remote"
 	cfg.EnableMCP = false
 	cfg.AutoSyncMinutes = 30
 	cfg.Endpoint = srv.URL

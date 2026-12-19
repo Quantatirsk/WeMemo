@@ -42,10 +42,11 @@ type KGConfig struct {
 	MaxDocVisualPages int    `json:"maxDocVisualPages"`
 }
 
-// DefaultKGConfig returns the default Knowledge Graph configuration backed by WeMM-Embedding-Omni-3B.
+// DefaultKGConfig returns the default Knowledge Graph configuration (offline local model by default).
 func DefaultKGConfig() KGConfig {
 	return KGConfig{
 		Enabled:           false,
+		EmbedMode:         KGEmbedModeLocal,
 		Endpoint:          DefaultKGEndpoint,
 		Model:             DefaultKGModel,
 		Dimensions:        DefaultKGDimensions,
@@ -64,7 +65,15 @@ func DefaultKGConfig() KGConfig {
 // Endpoint is intentionally preserved as "" when unset so private data is never sent to an external server by default.
 func NormalizeKGConfig(cfg KGConfig) KGConfig {
 	cfg.EmbedMode = strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
-	if cfg.EmbedMode != KGEmbedModeLocal {
+	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	if cfg.EmbedMode == "" {
+		if cfg.Endpoint != "" || cfg.APIKey != "" {
+			cfg.EmbedMode = KGEmbedModeRemote
+		} else {
+			cfg.EmbedMode = KGEmbedModeLocal
+		}
+	} else if cfg.EmbedMode != KGEmbedModeLocal {
 		cfg.EmbedMode = KGEmbedModeRemote
 	}
 	cfg.LocalModelDir = strings.TrimSpace(cfg.LocalModelDir)
@@ -73,7 +82,6 @@ func NormalizeKGConfig(cfg KGConfig) KGConfig {
 	} else if cfg.LocalRecentDays > 3650 {
 		cfg.LocalRecentDays = 3650
 	}
-	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	if cfg.Model == "" {
 		cfg.Model = DefaultKGModel
@@ -86,7 +94,6 @@ func NormalizeKGConfig(cfg KGConfig) KGConfig {
 	} else if cfg.Dimensions <= 0 || cfg.Dimensions > 2048 {
 		cfg.Dimensions = DefaultKGDimensions
 	}
-	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	cfg.MCPToken = strings.TrimSpace(cfg.MCPToken)
 	if cfg.MCPPort < 1024 || cfg.MCPPort > 65535 {
 		cfg.MCPPort = DefaultKGMCPPort

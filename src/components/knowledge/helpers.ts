@@ -44,7 +44,7 @@ export function buildMCPClientSnippets(mcpUrl: string, mcpToken = ""): MCPClient
     {
       id: "metaagent",
       name: "MetaAgent / 通用",
-      hint: "在 MetaAgent 或任意支持 Streamable HTTP 的 Agent MCP 配置中粘贴（含本地 256-bit Bearer 鉴权）：",
+      hint: "在 MetaAgent 或支持 HTTP MCP 的客户端配置中粘贴：",
       code: JSON.stringify(
         {
           mcpServers: {
@@ -54,7 +54,7 @@ export function buildMCPClientSnippets(mcpUrl: string, mcpToken = ""): MCPClient
               headers: {
                 Authorization: authHeader,
               },
-              description: "企微拾光本地只读知识图谱 (RelateDB v1.7.0)",
+              description: "企微拾光本地只读知识图谱",
             },
           },
         },
