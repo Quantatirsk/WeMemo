@@ -13,7 +13,12 @@ import (
 	"time"
 )
 
-// relateClient speaks RelateDB v1.7.1's loopback HTTP Query API v2.
+const (
+	kgSchemaVersion      = 2
+	relateMaxResponseMem = 128 << 20 // 128 MiB ceiling (paged pulls stay well below 20 MiB)
+)
+
+// relateClient speaks RelateDB v1.7's loopback HTTP Query API v2.
 type relateClient struct {
 	baseURL string
 	user    string
@@ -29,7 +34,7 @@ func newRelateClient(baseURL, user, pass string) *relateClient {
 		user:    user,
 		pass:    pass,
 		http: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 90 * time.Second,
 			Transport: &http.Transport{
 				DisableKeepAlives: true,
 			},
@@ -88,7 +93,7 @@ func (c *relateClient) Query(ctx context.Context, statement string, params map[s
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, relateMaxResponseMem))
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +138,7 @@ func (c *relateClient) Checkpoint(ctx context.Context) error {
 // errDimensionMismatch signals that the existing RelateDB vector indexes were created with a different dimension.
 var errDimensionMismatch = errors.New("vector dimension mismatch")
 
-// EnsureSchema installs idempotent constraints, range indexes, fulltext indexes,
+// EnsureSchema installs idempotent v2 constraints, range indexes, fulltext indexes,
 // and FLOAT16 cosine vector indexes (with pre-filter WITH properties) for WeMemo.
 func (c *relateClient) EnsureSchema(ctx context.Context, dim int) error {
 	if dim <= 0 {
@@ -145,21 +150,29 @@ func (c *relateClient) EnsureSchema(ctx context.Context, dim int) error {
 		}
 	}
 	ddls := []string{
+		"CREATE CONSTRAINT dept_id_uniq IF NOT EXISTS FOR (d:Department) REQUIRE d.dept_id IS UNIQUE",
 		"CREATE CONSTRAINT person_uid_uniq IF NOT EXISTS FOR (p:Person) REQUIRE p.uid IS UNIQUE",
 		"CREATE CONSTRAINT conv_id_uniq IF NOT EXISTS FOR (c:Conversation) REQUIRE c.conv_id IS UNIQUE",
 		"CREATE CONSTRAINT ep_id_uniq IF NOT EXISTS FOR (e:Episode) REQUIRE e.ep_id IS UNIQUE",
 		"CREATE CONSTRAINT asset_id_uniq IF NOT EXISTS FOR (a:Asset) REQUIRE a.asset_id IS UNIQUE",
 		"CREATE CONSTRAINT doc_unit_id_uniq IF NOT EXISTS FOR (u:DocUnit) REQUIRE u.unit_id IS UNIQUE",
 		"CREATE CONSTRAINT sync_meta_uniq IF NOT EXISTS FOR (m:SyncMeta) REQUIRE m.key IS UNIQUE",
+		"CREATE RANGE INDEX dept_l2_idx IF NOT EXISTS FOR (d:Department) ON (d.l2_name)",
 		"CREATE RANGE INDEX person_name_idx IF NOT EXISTS FOR (p:Person) ON (p.name)",
+		"CREATE RANGE INDEX person_l2_idx IF NOT EXISTS FOR (p:Person) ON (p.l2_dept)",
 		"CREATE RANGE INDEX conv_title_idx IF NOT EXISTS FOR (c:Conversation) ON (c.title)",
+		"CREATE RANGE INDEX conv_bot_idx IF NOT EXISTS FOR (c:Conversation) ON (c.is_bot)",
 		"CREATE RANGE INDEX ep_conv_idx IF NOT EXISTS FOR (e:Episode) ON (e.conv_id)",
 		"CREATE RANGE INDEX ep_ym_idx IF NOT EXISTS FOR (e:Episode) ON (e.ym)",
 		"CREATE RANGE INDEX ep_mod_idx IF NOT EXISTS FOR (e:Episode) ON (e.modality)",
+		"CREATE RANGE INDEX ep_self_idx IF NOT EXISTS FOR (e:Episode) ON (e.has_self)",
+		"CREATE RANGE INDEX ep_ts_idx IF NOT EXISTS FOR (e:Episode) ON (e.end_ts)",
 		"CREATE RANGE INDEX asset_md5_idx IF NOT EXISTS FOR (a:Asset) ON (a.md5)",
 		"CREATE RANGE INDEX asset_mod_idx IF NOT EXISTS FOR (a:Asset) ON (a.modality)",
 		"CREATE RANGE INDEX asset_stem_idx IF NOT EXISTS FOR (a:Asset) ON (a.stem)",
+		"CREATE RANGE INDEX asset_ym_idx IF NOT EXISTS FOR (a:Asset) ON (a.ym)",
 		"CREATE RANGE INDEX doc_unit_asset_idx IF NOT EXISTS FOR (u:DocUnit) ON (u.asset_id)",
+		"CREATE RANGE INDEX doc_unit_ym_idx IF NOT EXISTS FOR (u:DocUnit) ON (u.ym)",
 		"CREATE FULLTEXT INDEX ep_ft_idx IF NOT EXISTS FOR (e:Episode) ON EACH [e.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
 		"CREATE FULLTEXT INDEX asset_ft_idx IF NOT EXISTS FOR (a:Asset) ON EACH [a.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
 		"CREATE FULLTEXT INDEX doc_ft_idx IF NOT EXISTS FOR (u:DocUnit) ON EACH [u.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
@@ -172,8 +185,21 @@ func (c *relateClient) EnsureSchema(ctx context.Context, dim int) error {
 			return fmt.Errorf("KG schema DDL 失败 (%s): %w", ddl, err)
 		}
 	}
-	_, _ = c.Query(ctx, "MERGE (m:SyncMeta {key: 'schema'}) SET m.dimensions = $dim", map[string]any{"dim": dim})
+	_, _ = c.Query(ctx, "MERGE (m:SyncMeta {key: 'schema'}) SET m.dimensions = $dim, m.schema_version = $ver", map[string]any{
+		"dim": dim,
+		"ver": kgSchemaVersion,
+	})
 	return nil
+}
+
+// RelateDB follows Neo4j's vector similarity convention: `score = (1 + cos) / 2` in [0, 1].
+// Always convert explicitly when comparing with raw cosine thresholds calibrated on L2-normalized vectors.
+func relateSimToCos(sim float64) float64 {
+	return 2.0*sim - 1.0
+}
+
+func cosToRelateSim(cos float64) float64 {
+	return (1.0 + cos) * 0.5
 }
 
 // Helper conversions for JSON-decoded Cypher values.
@@ -242,6 +268,24 @@ func asFloat64(v any) float64 {
 	}
 }
 
+func asBool(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case int64:
+		return x != 0
+	case int:
+		return x != 0
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "true" || s == "1" || s == "yes"
+	default:
+		return false
+	}
+}
+
 func asStringSlice(v any) []string {
 	arr, ok := v.([]any)
 	if !ok {
@@ -254,4 +298,13 @@ func asStringSlice(v any) []string {
 		}
 	}
 	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }

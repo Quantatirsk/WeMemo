@@ -143,9 +143,31 @@ func deterministicTestVec(text string, dim int) []float64 {
 
 type mockDataSource struct {
 	mu          sync.RWMutex
+	selfUID     int64
+	meta        SourceMetadata
 	msgs        []SourceMessage
 	members     []SourceConvMember
 	cacheDigest string
+}
+
+func (m *mockDataSource) SelfUID() int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.selfUID
+}
+
+func (m *mockDataSource) ExportKGMetadata(_ context.Context) (SourceMetadata, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	meta := m.meta
+	if meta.SelfUID == 0 {
+		meta.SelfUID = m.selfUID
+	}
+	return meta, nil
+}
+
+func (m *mockDataSource) LookupReplyLatency(_, _, _ int64) (int, int, int) {
+	return 32, 48, 12
 }
 
 func (m *mockDataSource) ExportKGDelta(_ context.Context, afterLID int64) ([]SourceMessage, []SourceConvMember, error) {
@@ -273,23 +295,42 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 
 	now := time.Now().Unix()
 	ds := &mockDataSource{
+		selfUID: 10,
+		meta: SourceMetadata{
+			SelfUID: 10,
+			Departments: []SourceDepartment{
+				{DeptID: 1, ParentID: 0, Name: "总公司", Level: 1, L2Name: "总公司", Path: "总公司"},
+				{DeptID: 2, ParentID: 1, Name: "数智审计部", Level: 2, L2Name: "数智审计部", Path: "总公司 / 数智审计部"},
+				{DeptID: 3, ParentID: 1, Name: "采购部", Level: 2, L2Name: "采购部", Path: "总公司 / 采购部"},
+			},
+			Persons: []SourcePerson{
+				{UID: 10, Name: "张三", DeptID: 2, Dept: "数智审计部", L2Dept: "数智审计部", Job: "负责人"},
+				{UID: 20, Name: "李四", DeptID: 2, Dept: "数智审计部", L2Dept: "数智审计部", Job: "架构师"},
+				{UID: 30, Name: "王五", DeptID: 3, Dept: "采购部", L2Dept: "采购部", Job: "采购主管"},
+			},
+			Conversations: []SourceConversation{
+				{ConvLID: 1001, Title: "数智化审计平台项目群", Category: "group", MemberCount: 3, SelfMsgRatio: 0.5},
+				{ConvLID: 1002, Title: "采购与后勤协同群", Category: "group", MemberCount: 3, SelfMsgRatio: 0.5},
+			},
+			FavoritedMsgLIDs: map[int64]int64{4: now - 1700},
+		},
 		members: []SourceConvMember{
-			{ConvLID: 1001, UID: 10, Name: "张三", Dept: "数智审计部"},
-			{ConvLID: 1001, UID: 20, Name: "李四", Dept: "数智审计部"},
-			{ConvLID: 1002, UID: 10, Name: "张三", Dept: "数智审计部"},
-			{ConvLID: 1002, UID: 30, Name: "王五", Dept: "采购部"},
+			{ConvLID: 1001, UID: 10, Name: "张三", DeptID: 2, Dept: "数智审计部", L2Dept: "数智审计部", Job: "负责人"},
+			{ConvLID: 1001, UID: 20, Name: "李四", DeptID: 2, Dept: "数智审计部", L2Dept: "数智审计部", Job: "架构师"},
+			{ConvLID: 1002, UID: 10, Name: "张三", DeptID: 2, Dept: "数智审计部", L2Dept: "数智审计部", Job: "负责人"},
+			{ConvLID: 1002, UID: 30, Name: "王五", DeptID: 3, Dept: "采购部", L2Dept: "采购部", Job: "采购主管"},
 		},
 		msgs: []SourceMessage{
 			{
 				LID: 1, ConvLID: 1001, ConvTitle: "数智化审计平台项目群", ConvCategory: "group",
-				SenderUID: 10, SenderName: "张三", SenderDept: "数智审计部",
+				SenderUID: 10, SenderName: "张三", SenderDeptID: 2, SenderDept: "数智审计部", SenderL2Dept: "数智审计部",
 				Kind: "文本", SendTime: now - 3600,
 				Text:        "请大家今天评审数智化审计平台架构方案，重点核对数据对接进度。",
 				MentionUIDs: []int64{20},
 			},
 			{
 				LID: 2, ConvLID: 1001, ConvTitle: "数智化审计平台项目群", ConvCategory: "group",
-				SenderUID: 20, SenderName: "李四", SenderDept: "数智审计部",
+				SenderUID: 20, SenderName: "李四", SenderDeptID: 2, SenderDept: "数智审计部", SenderL2Dept: "数智审计部",
 				Kind: "图片", SendTime: now - 3550,
 				Text:       "这是最新的审计架构图",
 				ReplyToUID: 10,
@@ -297,30 +338,36 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 			},
 			{
 				LID: 3, ConvLID: 1001, ConvTitle: "数智化审计平台项目群", ConvCategory: "group",
-				SenderUID: 10, SenderName: "张三", SenderDept: "数智审计部",
+				SenderUID: 10, SenderName: "张三", SenderDeptID: 2, SenderDept: "数智审计部", SenderL2Dept: "数智审计部",
 				Kind: "文件", SendTime: now - 3500,
 				MediaName: "20261201数智化审计方案V1.md", MediaMD5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			},
 			{
 				LID: 4, ConvLID: 1001, ConvTitle: "数智化审计平台项目群", ConvCategory: "group",
-				SenderUID: 20, SenderName: "李四", SenderDept: "数智审计部",
+				SenderUID: 20, SenderName: "李四", SenderDeptID: 2, SenderDept: "数智审计部", SenderL2Dept: "数智审计部",
 				Kind: "文件", SendTime: now - 1800,
 				MediaPath: docPath, MediaName: "20261215数智化审计方案V2.md", MediaMD5: "cccccccccccccccccccccccccccccccc",
 			},
 			{
 				LID: 5, ConvLID: 1002, ConvTitle: "采购与后勤协同群", ConvCategory: "group",
-				SenderUID: 10, SenderName: "张三", SenderDept: "数智审计部",
-				Kind: "图片", SendTime: now - 1700,
-				MediaPath: imgPath, MediaName: "arch_diagram.png", MediaMD5: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			},
-			{
-				LID: 6, ConvLID: 1002, ConvTitle: "采购与后勤协同群", ConvCategory: "group",
-				SenderUID: 30, SenderName: "王五", SenderDept: "采购部",
-				Kind: "语音", SendTime: now - 1600,
-				AudioWavPath: wavPath, MediaName: "voice.silk.wav",
+				SenderUID: 10, SenderName: "张三", SenderDeptID: 2, SenderDept: "数智审计部", SenderL2Dept: "数智审计部",
+				Kind: "file",
 			},
 		},
 	}
+	// Replace msg 5 with clean file & image cascade + msg 6 voice
+	ds.msgs[4] = SourceMessage{
+		LID: 5, ConvLID: 1002, ConvTitle: "采购与后勤协同群", ConvCategory: "group",
+		SenderUID: 10, SenderName: "张三", SenderDeptID: 2, SenderDept: "数智审计部", SenderL2Dept: "数智审计部",
+		Kind: "文件", SendTime: now - 1700,
+		MediaPath: docPath, MediaName: "20261215数智化审计方案V2.md", MediaMD5: "cccccccccccccccccccccccccccccccc",
+	}
+	ds.msgs = append(ds.msgs, SourceMessage{
+		LID: 6, ConvLID: 1002, ConvTitle: "采购与后勤协同群", ConvCategory: "group",
+		SenderUID: 30, SenderName: "王五", SenderDeptID: 3, SenderDept: "采购部", SenderL2Dept: "采购部",
+		Kind: "语音", SendTime: now - 1600,
+		AudioWavPath: wavPath, MediaName: "voice.silk.wav",
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -369,12 +416,12 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 	if st.State != "ready" || !st.EndpointHealthy {
 		t.Fatalf("unexpected KG status: %+v", st)
 	}
-	if st.Counts.Episodes < 2 || st.Counts.EmbeddedImages < 1 || st.Counts.EmbeddedAudios < 1 || st.Counts.DocUnits < 1 {
-		t.Fatalf("expected episodes + embedded image + embedded audio + doc units, got %+v", st.Counts)
+	if st.Counts.Episodes < 2 || st.Counts.Departments < 3 || st.Counts.EmbeddedImages < 1 || st.Counts.EmbeddedAudios < 1 || st.Counts.DocUnits < 1 {
+		t.Fatalf("expected episodes + departments + embedded image + embedded audio + doc units, got %+v", st.Counts)
 	}
 
-	// 1. Unified hybrid WRRF search (episodes + doc units + assets)
-	res, err := mgr.Search(ctx, SearchReq{Query: "穿透式监督模型预警", Modality: "file", Mode: "hybrid", Limit: 10})
+	// 1. Unified hybrid WRRF search with inline pre-filter (conv_id)
+	res, err := mgr.Search(ctx, SearchReq{Query: "穿透式监督模型预警", Modality: "file", ConvLID: "1001", Mode: "hybrid", Limit: 10})
 	if err != nil {
 		t.Fatalf("Search(file/doc_unit) failed: %v", err)
 	}
@@ -382,7 +429,7 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 		t.Fatalf("expected doc_unit hit for indexed document content, got %+v", res.Items)
 	}
 
-	resAll, err := mgr.Search(ctx, SearchReq{Query: "数智化审计架构", Modality: "all", Mode: "hybrid", Limit: 10})
+	resAll, err := mgr.Search(ctx, SearchReq{Query: "数智化审计架构", Modality: "all", EgoOnly: true, Mode: "hybrid", Limit: 10})
 	if err != nil {
 		t.Fatalf("Search(all) failed: %v", err)
 	}
@@ -399,20 +446,8 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 		t.Fatalf("expected audio hit, got %+v", audioRes.Items)
 	}
 
-	// 3. SNA Insights & Version Lineage & MD5 Propagation
-	ins, err := mgr.Insights(ctx)
-	if err != nil {
-		t.Fatalf("Insights failed: %v", err)
-	}
-	if len(ins.AssetPropagations) == 0 {
-		t.Fatalf("expected cross-conv MD5 propagation hit, got %+v", ins)
-	}
-	if len(ins.VersionLineages) == 0 {
-		t.Fatalf("expected V1->V2 document version lineage, got %+v", ins)
-	}
-
-	// 4. Topic Expert Finder
-	exp, err := mgr.FindExperts(ctx, "数智化审计", 5)
+	// 3. 3-Modality Topic Expert Finder
+	exp, err := mgr.FindExperts(ctx, "数智化审计", "", 5)
 	if err != nil {
 		t.Fatalf("FindExperts failed: %v", err)
 	}
@@ -420,16 +455,40 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 		t.Fatalf("expected topic experts, got %+v", exp)
 	}
 
-	// 4b. Phase 3 Semantic Insights (Topic Evolution River + 5-Axis Archetype Radar)
-	sem, err := mgr.SemanticInsights(ctx, "")
+	// 4. Unified v2 Intelligence (Topics, 6-Axis Archetypes, Visual Taxonomy, Doc Lineages, Cascades, Ego SNA + Caching)
+	intel, err := mgr.Intelligence(ctx, "", "ego", true)
 	if err != nil {
-		t.Fatalf("SemanticInsights failed: %v", err)
+		t.Fatalf("Intelligence failed: %v", err)
 	}
-	if !sem.Ready || sem.EpisodeCount < 2 || len(sem.Topics) == 0 {
-		t.Fatalf("expected ready semantic insights with topic clusters, got %+v", sem)
+	if !intel.Ready || intel.AnalyzedEpisodes < 2 || len(intel.Topics) == 0 {
+		t.Fatalf("expected ready v2 intelligence with topics, got %+v", intel)
 	}
-	if !sem.ArchetypesAvailable || len(sem.Archetypes) != 5 {
-		t.Fatalf("expected 5 operational archetypes, got available=%v len=%d (%s)", sem.ArchetypesAvailable, len(sem.Archetypes), sem.ArchetypesNote)
+	if !intel.ArchetypesAvailable || len(intel.Archetypes) != 6 {
+		t.Fatalf("expected 6 enterprise archetypes, got available=%v len=%d (%s)", intel.ArchetypesAvailable, len(intel.Archetypes), intel.ArchetypesNote)
+	}
+	if len(intel.Assets.SemanticLineages) == 0 {
+		t.Fatalf("expected V1->V2 document version lineage, got %+v", intel.Assets)
+	}
+	if len(intel.Assets.Cascades) == 0 {
+		t.Fatalf("expected multi-sender file cascade (李四->张三 across 1001->1002), got %+v", intel.Assets)
+	}
+	if len(intel.SNA.Collaborators) == 0 {
+		t.Fatalf("expected ego collaborators, got %+v", intel.SNA)
+	}
+	// Second call must hit persistent analytics cache (0ms).
+	cachedIntel, err := mgr.Intelligence(ctx, "", "ego", false)
+	if err != nil || !cachedIntel.CacheHit {
+		t.Fatalf("expected cache hit on second Intelligence call, got err=%v cacheHit=%v", err, cachedIntel.CacheHit)
+	}
+
+	// 4b. On-demand Topic Dossier & Person Collab Drilldown
+	dos, err := mgr.QueryTopicDossier(ctx, TopicDossierReq{Query: "数智化审计", Scope: "ego", Limit: 10})
+	if err != nil || len(dos.Timeline) == 0 {
+		t.Fatalf("QueryTopicDossier failed: err=%v dos=%+v", err, dos)
+	}
+	pcol, err := mgr.PersonCollab(ctx, "20", "")
+	if err != nil || !pcol.Ready || pcol.SharedEpisodes == 0 || pcol.SelfReplyMedSec != 32 {
+		t.Fatalf("PersonCollab failed: err=%v pcol=%+v", err, pcol)
 	}
 
 	// 4c. Phase 3 Live Read-Only Streamable HTTP MCP Proxy Probe & Security Enforcement
@@ -468,8 +527,8 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 	}
 
 	mcpRes := mgr.TestMCP(ctx)
-	if !mcpRes.Reachable || len(mcpRes.Tools) < 4 {
-		t.Fatalf("expected live read-only MCP endpoint with 4 gateway tools, got %+v", mcpRes)
+	if !mcpRes.Reachable || len(mcpRes.Tools) < 7 {
+		t.Fatalf("expected live read-only MCP endpoint with 7 gateway tools, got %+v", mcpRes)
 	}
 	toolMap := make(map[string]MCPToolInfo, len(mcpRes.Tools))
 	for _, tool := range mcpRes.Tools {
@@ -481,27 +540,42 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 			t.Fatalf("tool %q must not contain dangling get_ontology reference: %q", tool.Name, tool.Description)
 		}
 	}
-	if _, ok := toolMap["wememo_hybrid_search"]; !ok {
-		t.Fatalf("expected wememo_hybrid_search in real RelateDB MCP tools, got %+v", mcpRes.Tools)
-	}
-	if _, ok := toolMap["wememo_find_experts"]; !ok {
-		t.Fatalf("expected wememo_find_experts in real RelateDB MCP tools, got %+v", mcpRes.Tools)
+	for _, want := range []string{
+		"wememo_hybrid_search",
+		"wememo_find_experts",
+		"wememo_topic_dossier",
+		"wememo_person_profile",
+		"wememo_workspace_overview",
+	} {
+		if _, ok := toolMap[want]; !ok {
+			t.Fatalf("expected %s in real RelateDB MCP tools, got %+v", want, mcpRes.Tools)
+		}
 	}
 }
 
-func TestSemanticTopicEvolutionAndArchetypeScoring(t *testing.T) {
-	// 6 episodes spanning 2 months across 2 clearly orthogonal semantic domains.
-	eps := []embeddedEpisodeRow{
-		{EpID: "ep_1", YM: "2026-10", ConvID: "1", ConvTitle: "运维告警群", MsgLID: "1", Snippet: "线上服务宕机报错紧急修复", Vec: normalizeVec([]float64{1, 0, 0, 0}, 0)},
-		{EpID: "ep_2", YM: "2026-10", ConvID: "1", ConvTitle: "运维告警群", MsgLID: "2", Snippet: "数据库异常报警定位排查", Vec: normalizeVec([]float64{0.98, 0.2, 0, 0}, 0)},
-		{EpID: "ep_3", YM: "2026-10", ConvID: "1", ConvTitle: "运维告警群", MsgLID: "3", Snippet: "核心接口超时应急处理", Vec: normalizeVec([]float64{0.95, 0.3, 0, 0}, 0)},
-		{EpID: "ep_4", YM: "2026-11", ConvID: "2", ConvTitle: "架构评审群", MsgLID: "4", Snippet: "架构设计评审方案最终定稿", Vec: normalizeVec([]float64{0, 0, 1, 0}, 0)},
-		{EpID: "ep_5", YM: "2026-11", ConvID: "2", ConvTitle: "架构评审群", MsgLID: "5", Snippet: "技术选型拍板通过审批", Vec: normalizeVec([]float64{0, 0, 0.98, 0.2}, 0)},
-		{EpID: "ep_6", YM: "2026-11", ConvID: "2", ConvTitle: "架构评审群", MsgLID: "6", Snippet: "系统设计文档复盘沉淀", Vec: normalizeVec([]float64{0, 0, 0.95, 0.3}, 0)},
+func TestV2TopicDiscoveryArchetypesLouvainAndRedaction(t *testing.T) {
+	// 1. Secret & HTML redaction check
+	if got := redactSnippet("API key is sk-proj1234567890abcdef1234 and <div>hello</div>"); strings.Contains(got, "sk-proj") || strings.Contains(got, "<div>") {
+		t.Fatalf("redactSnippet leaked secret or HTML: %q", got)
 	}
-	centerCorpus(eps, 4)
 
-	months, topics, drifts := computeTopicEvolution(eps, 4)
+	// 2. RelateDB cosine convention round-trip check
+	if got := relateSimToCos(cosToRelateSim(0.45)); math.Abs(got-0.45) > 1e-9 {
+		t.Fatalf("relateSimToCos roundtrip failed: got %f", got)
+	}
+
+	// 3. Modality-centered Topic Discovery + 6-Axis Excess-Mass Archetype Scoring + Monthly Evolution
+	eps := []episodeRecord{
+		{EpID: "ep_1", YM: "2026-10", ConvID: "1", ConvTitle: "运维告警群", ConvCategory: "group", Modality: "text", MsgLID: "1", MsgCount: 4, Snippet: "线上服务宕机报错紧急修复", Vec: normalizeVec([]float64{1, 0, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_2", YM: "2026-10", ConvID: "1", ConvTitle: "运维告警群", ConvCategory: "group", Modality: "text", MsgLID: "2", MsgCount: 3, Snippet: "数据库异常报警定位排查", Vec: normalizeVec([]float64{0.98, 0.2, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_3", YM: "2026-10", ConvID: "1", ConvTitle: "运维告警群", ConvCategory: "group", Modality: "text", MsgLID: "3", MsgCount: 5, Snippet: "核心接口超时应急处理", Vec: normalizeVec([]float64{0.95, 0.3, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_4", YM: "2026-11", ConvID: "2", ConvTitle: "架构评审群", ConvCategory: "group", Modality: "text", MsgLID: "4", MsgCount: 4, Snippet: "架构设计评审方案最终定稿", Vec: normalizeVec([]float64{0, 0, 1, 0, 0, 0}, 0)},
+		{EpID: "ep_5", YM: "2026-11", ConvID: "2", ConvTitle: "架构评审群", ConvCategory: "group", Modality: "text", MsgLID: "5", MsgCount: 4, Snippet: "技术选型拍板通过审批", Vec: normalizeVec([]float64{0, 0, 0.98, 0.2, 0, 0}, 0)},
+		{EpID: "ep_6", YM: "2026-11", ConvID: "2", ConvTitle: "架构评审群", ConvCategory: "group", Modality: "text", MsgLID: "6", MsgCount: 3, Snippet: "系统设计文档复盘沉淀", Vec: normalizeVec([]float64{0, 0, 0.95, 0.3, 0, 0}, 0)},
+	}
+	preprocessEpisodeVectors(eps, 6)
+
+	months, topics, _, drifts := discoverTopicEvolution(eps, 6, nil)
 	if len(months) != 2 || months[0] != "2026-10" || months[1] != "2026-11" {
 		t.Fatalf("unexpected months: %v", months)
 	}
@@ -513,21 +587,37 @@ func TestSemanticTopicEvolutionAndArchetypeScoring(t *testing.T) {
 	}
 
 	anchors := map[string][]float64{
-		"incident":      normalizeVec([]float64{1, 0, 0, 0}, 0),
-		"decision":      normalizeVec([]float64{0, 0, 1, 0}, 0),
-		"delivery":      normalizeVec([]float64{0, 1, 0, 0}, 0),
-		"collaboration": normalizeVec([]float64{0, 0, 0, 1}, 0),
-		"knowledge":     normalizeVec([]float64{0, 0.5, 0.5, 0}, 0),
+		"investigation": normalizeVec([]float64{0, 0, 0, 0, 1, 0}, 0),
+		"decision":      normalizeVec([]float64{0, 0, 1, 0, 0, 0}, 0),
+		"delivery":      normalizeVec([]float64{0, 1, 0, 0, 0, 0}, 0),
+		"liaison":       normalizeVec([]float64{0, 0, 0, 1, 0, 0}, 0),
+		"knowledge":     normalizeVec([]float64{0, 0, 0, 0, 0, 1}, 0),
+		"urgent":        normalizeVec([]float64{1, 0, 0, 0, 0, 0}, 0),
 	}
-	scores := scoreArchetypes(eps, anchors)
-	if len(scores) != 5 {
-		t.Fatalf("expected 5 archetype scores, got %d", len(scores))
+	scores, yearly, monthly := scoreEnterpriseArchetypes(eps, months, anchors)
+	if len(scores) != 6 || len(yearly) != 1 || len(monthly) != 2 {
+		t.Fatalf("expected 6 archetype scores, 1 yearly & 2 monthly points, got %d / %d / %d", len(scores), len(yearly), len(monthly))
 	}
-	if scores[0].TopEpisodes[0].ConvTitle != "运维告警群" {
-		t.Fatalf("expected incident top episode from 运维告警群, got %+v", scores[0].TopEpisodes)
+	if monthly[0].DominantKey != "urgent" || monthly[1].DominantKey != "decision" {
+		t.Fatalf("unexpected monthly dominant archetypes: %+v", monthly)
 	}
-	if scores[1].TopEpisodes[0].ConvTitle != "架构评审群" {
-		t.Fatalf("expected decision top episode from 架构评审群, got %+v", scores[1].TopEpisodes)
+
+	// 4. Louvain & Brandes Betweenness sanity test (2 cliques joined by bridge node 2)
+	adj := [][]weightedEdge{
+		{{To: 1, W: 5}, {To: 2, W: 5}},
+		{{To: 0, W: 5}, {To: 2, W: 5}},
+		{{To: 0, W: 5}, {To: 1, W: 5}, {To: 3, W: 2}},
+		{{To: 2, W: 2}, {To: 4, W: 5}, {To: 5, W: 5}},
+		{{To: 3, W: 5}, {To: 5, W: 5}},
+		{{To: 3, W: 5}, {To: 4, W: 5}},
+	}
+	comms := louvainCluster(6, adj, 0.85)
+	if comms[0] != comms[1] || comms[4] != comms[5] || comms[0] == comms[5] {
+		t.Fatalf("expected 2 clean Louvain communities, got %v", comms)
+	}
+	bc := brandesBetweenness(6, adj)
+	if bc[2] <= bc[0] || bc[3] <= bc[5] {
+		t.Fatalf("expected bridge nodes 2 & 3 to hold highest Brandes betweenness, got %v", bc)
 	}
 }
 
@@ -870,8 +960,127 @@ func TestBuildEpisodesSkipsEmptyMultiMessageBurst(t *testing.T) {
 		{LID: 2, ConvLID: 10, ConvTitle: "群", SenderUID: 2, SenderName: "乙", Kind: "表情", SendTime: now + 5, Text: ""},
 		{LID: 3, ConvLID: 10, ConvTitle: "群", SenderUID: 1, SenderName: "甲", Kind: "红包", SendTime: now + 10, Text: ""},
 	}
-	eps, _, _, _ := buildEpisodesAndAssets(msgs)
+	eps, _, _, _ := buildEpisodesAndAssets(msgs, 1)
 	if len(eps) != 0 {
 		t.Fatalf("expected 0 episodes for empty non-media burst, got %+v", eps)
+	}
+}
+
+func TestAnalyticsCacheConcurrentRaceAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cache := newAnalyticsCache(dir)
+	ds := &mockDataSource{}
+
+	base := IntelligenceResp{
+		Ready: true,
+		Year:  "2026",
+		Scope: "ego",
+		Topics: []TopicDossier{{
+			ID:        0,
+			Label:     "审计专项",
+			TopDocs:   []DossierDoc{{AssetID: "d1", LocalPath: "/tmp/a.pdf"}},
+			TopImages: []DossierImage{{AssetID: "i1", LocalPath: "/tmp/b.png"}},
+		}},
+		Assets: AssetIntelligence{
+			VisualTaxonomy: []VisualCategoryBucket{{
+				Key:     "table_chart",
+				Samples: []VisualSample{{AssetID: "v1", LocalPath: "/tmp/c.png"}},
+			}},
+			DocResonances: []DocResonanceItem{{AssetID: "r1", LocalPath: "/tmp/d.docx"}},
+		},
+	}
+	cache.Put(100, 1700000000, "2026", "ego", base)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(2)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				got, ok := cache.Get(100, 1700000000, "2026", "ego", ds)
+				if !ok || !got.CacheHit || len(got.Topics) != 1 {
+					t.Errorf("reader %d unexpected cache get: ok=%v", id, ok)
+					return
+				}
+				// Mutating returned slice must not race with concurrent Put/Get.
+				got.Topics[0].TopDocs[0].MediaURL = "mutated"
+			}
+		}(g)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				cache.Put(100, 1700000000, "2026", "ego", base)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Fresh cache instance must cleanly reload the atomically persisted JSON.
+	reloaded := newAnalyticsCache(dir)
+	got, ok := reloaded.Get(100, 1700000000, "2026", "ego", ds)
+	if !ok || len(got.Topics) != 1 || got.Topics[0].Label != "审计专项" {
+		t.Fatalf("failed to reload persisted analytics cache: ok=%v got=%+v", ok, got)
+	}
+}
+
+func TestTopicDossierCypherEgoFilterAndOfflineAnchors(t *testing.T) {
+	qVec := []float64{0.6, 0.8}
+
+	// 1. Ego inline filter must include WHERE keyword
+	cypherEgo, paramsEgo := buildTopicDossierEpisodeCypher("ego", "10001", "2026", true, qVec, "审计", 20, 160)
+	if !strings.Contains(cypherEgo, "FOR $qv WHERE e.has_self = true LIMIT") {
+		t.Fatalf("missing WHERE in ego inline vector search: %s", cypherEgo)
+	}
+	if !strings.Contains(cypherEgo, "e.has_self = true") || paramsEgo["year"] != "2026" {
+		t.Fatalf("expected ego + year outer filter for WRRF, got cypher=%s params=%v", cypherEgo, paramsEgo)
+	}
+
+	// 2. Month filter (YYYY-MM) with scope="all" must include WHERE e.ym = $ym
+	cypherYM, paramsYM := buildTopicDossierEpisodeCypher("all", "", "2026-03", false, qVec, "", 20, 160)
+	if !strings.Contains(cypherYM, "FOR $qv WHERE e.ym = $ym LIMIT") || paramsYM["ym"] != "2026-03" {
+		t.Fatalf("missing WHERE in YYYY-MM inline vector search: %s (params=%v)", cypherYM, paramsYM)
+	}
+
+	// 3. EgoOnly hit filtering must strip documents/images from non-ego conversations
+	egoConvs := map[string]struct{}{"c_mine": {}}
+	hits := []Hit{
+		{ID: "h1", ConvLID: "c_broadcast", SenderUID: "99999"},
+		{ID: "h2", ConvLID: "c_mine", SenderUID: "20001"},
+		{ID: "h3", ConvLID: "c_other", SenderUID: "10001"},
+	}
+	filtered := filterEgoHits(hits, "10001", egoConvs, 10)
+	if len(filtered) != 2 || filtered[0].ID != "h2" || filtered[1].ID != "h3" {
+		t.Fatalf("filterEgoHits leaked non-ego hit: %+v", filtered)
+	}
+
+	// 4. Year bounds helper (Beijing UTC+8)
+	loc := time.FixedZone("CST", 8*3600)
+	minY, maxY := yearScopeBoundsBeijing("2026")
+	if minY <= 0 || maxY <= minY || time.Unix(minY, 0).In(loc).Format("2006-01-02") != "2026-01-01" {
+		t.Fatalf("unexpected yearScopeBoundsBeijing(2026): %d..%d", minY, maxY)
+	}
+	minM, maxM := yearScopeBoundsBeijing("2026-03")
+	if time.Unix(minM, 0).In(loc).Format("2006-01-02") != "2026-03-01" || time.Unix(maxM, 0).In(loc).Format("2006-01-02") != "2026-04-01" {
+		t.Fatalf("unexpected yearScopeBoundsBeijing(2026-03): %d..%d", minM, maxM)
+	}
+
+	// 5. Offline persisted anchor reuse when embedder is nil
+	storeDir := t.TempDir()
+	cfg := Config{Model: "wemm-test", Dimensions: 4}
+	prompts := make([]string, len(enterpriseArchetypes))
+	for i, s := range enterpriseArchetypes {
+		prompts[i] = s.Prompt
+	}
+	key := anchorPromptKey("arch", cfg.Model, cfg.Dimensions, prompts)
+	seed := make(map[string][]float64, len(enterpriseArchetypes))
+	for _, s := range enterpriseArchetypes {
+		seed[s.Key] = []float64{1, 0, 0, 0}
+	}
+	savePersistedAnchors(storeDir, key, seed)
+
+	mgr := &Manager{storePath: storeDir}
+	loaded, err := mgr.resolveArchetypeAnchors(context.Background(), nil, cfg)
+	if err != nil || len(loaded) != len(enterpriseArchetypes) {
+		t.Fatalf("offline resolveArchetypeAnchors failed: err=%v len=%d", err, len(loaded))
 	}
 }

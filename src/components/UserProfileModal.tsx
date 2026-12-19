@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowUpRight,
   AtSign,
   Briefcase,
   Building2,
@@ -8,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Layers,
   Loader2,
   Mail,
   MessageSquare,
@@ -20,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 
-import { NativeService, type UserProfile } from "../mygo";
+import { NativeService, type PersonCollabResp, type UserProfile } from "../mygo";
 import { hasId } from "../lib/format";
 import { Avatar } from "./Avatar";
 
@@ -118,6 +120,7 @@ function formatDeptChain(path: string): string {
 
 export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModalProps) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [collab, setCollab] = useState<PersonCollabResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -126,6 +129,7 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
   useEffect(() => {
     if (!isOpen || !uid) {
       setProfile(null);
+      setCollab(null);
       setError("");
       return;
     }
@@ -143,6 +147,14 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
       })
       .finally(() => {
         if (active) setLoading(false);
+      });
+    // Non-blocking enrichment: fetch live KG semantic workstreams & reply speed if KG is active.
+    void NativeService.getKGPersonCollab(uid, "")
+      .then((res) => {
+        if (active && res?.ready) setCollab(res);
+      })
+      .catch(() => {
+        // Silently omit when KG is disabled or not yet synced
       });
     return () => {
       active = false;
@@ -319,6 +331,49 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
                       </span>
                     )}
                   </div>
+
+                  {/* Live KG Semantic Collaboration Enrichment (when KG ready) */}
+                  {collab && collab.workstreams && collab.workstreams.length > 0 && (
+                    <div className="rounded-[9px] border border-[#dce8fc] bg-[#f7faff] p-3 space-y-2">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-[#1a5fd6]">
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>共同语义工作流 · {collab.directionLabel}</span>
+                        </span>
+                        {(collab.replyTurns ?? 0) > 0 && (
+                          <span className="text-[10.5px] font-mono text-[#5c6470] tabular-nums">
+                            中位回复 {collab.selfReplyMedSec ?? 0}s / {collab.peerReplyMedSec ?? 0}s
+                          </span>
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        {collab.workstreams.slice(0, 3).map((ws) => (
+                          <button
+                            key={ws.id}
+                            type="button"
+                            onClick={() => {
+                              if (ws.sampleConvLid) {
+                                onJumpToChat(ws.sampleConvLid, ws.sampleMsgLid);
+                                onClose();
+                              }
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 rounded-[7px] bg-white border border-[#e6eefb] hover:border-[#2683f5] transition cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                              <span className="font-medium text-[#1f2329] truncate">{ws.label}</span>
+                              <span className="inline-flex items-center gap-0.5 text-[10.5px] font-mono text-[#2683f5] shrink-0">
+                                {ws.count}段
+                                <ArrowUpRight className="w-3 h-3" />
+                              </span>
+                            </div>
+                            {ws.sampleSnippet && (
+                              <p className="text-[11px] text-[#5c6470] line-clamp-1 mt-0.5">{ws.sampleSnippet}</p>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Organization / Department Paths */}
                   {profile.deptPaths && profile.deptPaths.length > 0 && (

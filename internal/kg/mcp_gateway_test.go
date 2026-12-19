@@ -101,14 +101,41 @@ func TestMCPGatewayEnrichmentToolsAndSecurity(t *testing.T) {
 				},
 			}, nil
 		},
-		FindExperts: func(_ context.Context, topic string, limit int) (ExpertResp, error) {
+		FindExperts: func(_ context.Context, topic, _ string, limit int) (ExpertResp, error) {
 			lastExpertTopic = topic
 			return ExpertResp{
 				Topic:     topic,
 				ElapsedMs: 9,
 				Experts: []TopicExpert{
-					{UID: "1001", Name: "张三", Dept: "审计部", Score: 0.88, EpisodeHits: 5},
+					{UID: "1001", Name: "张三", Dept: "审计部", Role: "dual", RoleLabel: "双核型", Score: 0.88, EpisodeHits: 5},
 				},
+			}, nil
+		},
+		QueryTopicDossier: func(_ context.Context, req TopicDossierReq) (TopicDossierResp, error) {
+			return TopicDossierResp{
+				Query:        req.Query,
+				Scope:        "ego",
+				EpisodeCount: 3,
+				Docs:         []DossierDoc{{FileName: "方案.docx", LocalPath: "/secret/path", MediaURL: "http://127.0.0.1/tok"}},
+			}, nil
+		},
+		PersonCollab: func(_ context.Context, uid, year string) (PersonCollabResp, error) {
+			return PersonCollabResp{
+				Ready:          true,
+				UID:            uid,
+				Name:           "李四",
+				Year:           year,
+				SharedEpisodes: 12,
+				ExchangedFiles: []PersonExchangedAsset{{FileName: "汇报.pptx", LocalPath: "/secret/f", MediaURL: "http://127.0.0.1/tok"}},
+			}, nil
+		},
+		Intelligence: func(_ context.Context, year, scope string, _ bool) (IntelligenceResp, error) {
+			return IntelligenceResp{
+				Ready:            true,
+				Year:             year,
+				Scope:            scope,
+				AnalyzedEpisodes: 120,
+				Topics:           []TopicDossier{{Label: "数智化审计", Count: 40}},
 			}, nil
 		},
 	})
@@ -139,16 +166,24 @@ func TestMCPGatewayEnrichmentToolsAndSecurity(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	// 2. probeMCPServer must see all 4 tools and cleaned get_schema description without get_ontology.
+	// 2. probeMCPServer must see all 7 tools and cleaned get_schema description without get_ontology.
 	probe := probeMCPServer(context.Background(), proxy.url, fixedToken)
-	if !probe.Reachable || len(probe.Tools) != 4 {
-		t.Fatalf("expected reachable probe with 4 tools, got %+v", probe)
+	if !probe.Reachable || len(probe.Tools) != 7 {
+		t.Fatalf("expected reachable probe with 7 tools, got %+v", probe)
 	}
 	names := map[string]string{}
 	for _, tool := range probe.Tools {
 		names[tool.Name] = tool.Description
 	}
-	for _, want := range []string{"get_schema", "read_cypher", "wememo_hybrid_search", "wememo_find_experts"} {
+	for _, want := range []string{
+		"get_schema",
+		"read_cypher",
+		"wememo_hybrid_search",
+		"wememo_find_experts",
+		"wememo_topic_dossier",
+		"wememo_person_profile",
+		"wememo_workspace_overview",
+	} {
 		if _, ok := names[want]; !ok {
 			t.Fatalf("missing tool %q in tools/list: %+v", want, probe.Tools)
 		}
@@ -236,5 +271,41 @@ func TestMCPGatewayEnrichmentToolsAndSecurity(t *testing.T) {
 	expText := asString(expRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
 	if !strings.Contains(expText, "审计部") {
 		t.Fatalf("unexpected wememo_find_experts payload: %s", expText)
+	}
+
+	// 7. wememo_topic_dossier strips localPath/mediaUrl.
+	dosRes := callRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "wememo_topic_dossier", "arguments": map[string]any{"query": "数智化审计", "year": "2026"}},
+	})
+	dosText := asString(dosRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
+	if !strings.Contains(dosText, "方案.docx") || strings.Contains(dosText, "/secret/path") {
+		t.Fatalf("unexpected wememo_topic_dossier payload: %s", dosText)
+	}
+
+	// 8. wememo_person_profile strips localPath/mediaUrl.
+	profRes := callRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "wememo_person_profile", "arguments": map[string]any{"uid": "20", "year": "2026"}},
+	})
+	profText := asString(profRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
+	if !strings.Contains(profText, "汇报.pptx") || strings.Contains(profText, "/secret/f") {
+		t.Fatalf("unexpected wememo_person_profile payload: %s", profText)
+	}
+
+	// 9. wememo_workspace_overview returns structured overview.
+	ovRes := callRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "wememo_workspace_overview", "arguments": map[string]any{"year": "2026", "scope": "ego"}},
+	})
+	ovText := asString(ovRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
+	if !strings.Contains(ovText, "数智化审计") {
+		t.Fatalf("unexpected wememo_workspace_overview payload: %s", ovText)
 	}
 }

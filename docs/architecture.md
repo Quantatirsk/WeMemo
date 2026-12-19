@@ -18,9 +18,9 @@ WeMemo 基于 **纯 Go（零 cgo）+ MyGo + React 19 + Tailwind CSS v4 + Motion*
     ├── mirror/                # 只读热镜像管理器（冷启并行解密 + 增量 WAL 刷新）
     ├── protobuf/              # 45 种企微消息体解码、嵌套合并转发媒体引用抽取（ExtractMediaRefs / DecodeAppInfoKey）
     ├── media/                 # 容器内沙箱路径校验、媒体解析器、回环 MediaServer、进程内远程头像抓取
-    ├── analytics/             # 强类型「拾光」引擎（v4 YearGlimmer 协议、词频、热力图）与统一 insights.json 缓存管理
+    ├── glimmer/               # 拾光 v5「时光档案馆」引擎（全历史/单年双尺度、10 章架构、三级数据引擎 L3 语义完整 / L2 图谱离线+锚点持久化 / L1 纯 SQLite 词法与词典回退、指纹缓存 glimmer_base_v5.json）
     ├── docindex/              # 文档抽取与切片（调用内置 wememo-anydoc，兼容纯 Go OOXML/纯文本降级）
-    ├── kg/                    # 全模态知识图谱管理器（内置 RelateDB v1.7.0 托管、多模态向量化、WRRF 检索、MCP 代理与 30 分钟增量同步）
+    ├── kg/                    # 全模态知识图谱与语义智能 v2 引擎（RelateDB v1.7.0 托管、组织树与元数据同步、内联向量预过滤、三模态专家发现、Louvain 跨模态议题卷宗、六维工作原型、零 OCR 视觉分类、文档共振/语义血缘、自我中心 SNA、版本化预计算缓存与 5 工具只读 MCP 网关）
     ├── openexport/            # 开放格式与单文件离线 HTML 查看器导出器（JSONL / CSV / SQLite / viewer.html）
     ├── engine/                # 只读查询引擎（会话/消息窗口/搜索/通讯录/收藏/洞察/图谱与导出数据源外观）
     └── session/               # 运行时会话控制器（数据源生命周期、后台 watcher、环境诊断、单飞可取消 OpenExportRunner）
@@ -42,11 +42,11 @@ WeMemo 基于 **纯 Go（零 cgo）+ MyGo + React 19 + Tailwind CSS v4 + Motion*
 - `src/components/message/`：
   - `richText.tsx`：统一 URL 识别、企微 `[表情]`、可点击 `@提及` 与搜索高亮渲染（由 `ChatStage` 与 `ForwardRecordView` 共享）。
   - `MessageCards.tsx`：统一名片、位置与富文本卡片标记渲染（由 `ChatStage`、`ForwardRecordView` 与 `FavoritesView` 共享）。
-- `src/components/knowledge/`：全模态知识图谱工作台（五模态混合检索、协作图谱洞察、RelateDB 与 MCP 配置面板）。
+- `src/components/knowledge/`：全模态知识图谱工作台（五模态内联预过滤检索、三标签洞察工作台：议题卷宗与三模态专家 / 零 OCR 视觉与文档共振血缘 / 自我中心 SNA 与文件传播链、同事协作画像抽屉 `PersonCollabDrawer`、RelateDB 与 7 工具只读 MCP 配置面板）。
 - `src/components/OpenExportModal.tsx`：离线 HTML 查看器与开放格式导出配置弹窗（挂载在左下角「更多」菜单）。
 - `src/components/AboutModal.tsx`：应用关于弹窗（作者信息、联系邮箱与非商用声明）。
 - `src/lib/messageWindow.ts`：纯函数虚拟窗口状态机（初始窗口、实时尾部合并、向前翻页与 `MAX_DOM_MESSAGES` 裁剪、向后翻页去重），可脱离 DOM 直接通过 `bun test` 单元测试。
-- `src/glimmer/`：直接消费强类型 `YearGlimmer` 的「拾光」工作台与单元测试（`data.test.ts`）。
+- `src/glimmer/`：拾光 v5「暖色年鉴」前端（左侧 10 章卷帙目录 + 全部历史/单年切换 + 右侧长卷滚动、D3 河流图/年轮/关系生命周期/原型雷达、`PersonCollabDrawer` 下钻联动与 `html-to-image` 高清 PNG 藏书票印记导出）。
 
 ## 密钥缓存路径规范
 

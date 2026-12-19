@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,15 +43,27 @@ type Manager struct {
 	mcpProc  *serveProcess // private ephemeral --read-only[=live] --safe follower with RELATE_AUTH
 	mcpGate  *mcpProxy     // hardened loopback proxy enforcing Host, no-Origin, and Bearer token
 	embedder *embedClient
+	cache    *analyticsCache
 
-	anchorMu   sync.Mutex
-	anchorKey  string
-	anchorVecs map[string][]float64
+	anchorMu     sync.Mutex
+	anchorKey    string
+	anchorVecs   map[string][]float64
+	visAnchorKey string
+	visAnchors   map[string][]float64
+
+	probeMu       sync.Mutex
+	probeAt       time.Time
+	probeOnline   bool
+	probeEndpoint string
 
 	syncMu     sync.Mutex
 	syncState  SyncProgress
 	syncCancel context.CancelFunc
 	syncDone   chan struct{}
+
+	precomputeMu     sync.Mutex
+	precomputeCancel context.CancelFunc
+	precomputeDone   chan struct{}
 
 	disableAutoSync  bool
 	autoInitialDelay time.Duration
@@ -278,8 +292,11 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context) error {
 			mcpErrText = fmt.Sprintf("只读 MCP 服务启动失败: %v", ferr)
 		} else {
 			p, perr := startMCPProxy(cfg.MCPPort, cfg.MCPToken, f.mcpURL, f.user, f.pass, mcpGatewayHooks{
-				Search:      m.Search,
-				FindExperts: m.FindExperts,
+				Search:            m.Search,
+				FindExperts:       m.FindExperts,
+				QueryTopicDossier: m.QueryTopicDossier,
+				PersonCollab:      m.PersonCollab,
+				Intelligence:      m.Intelligence,
 			})
 			if perr != nil {
 				f.Stop(false)
@@ -297,6 +314,7 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context) error {
 	m.mcpProc = mcpFollower
 	m.mcpGate = gate
 	m.mcpErr = mcpErrText
+	m.cache = newAnalyticsCache(storePath)
 	m.state = "ready"
 	m.lastErr = ""
 	shouldAutoSync := !m.disableAutoSync && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0
@@ -397,6 +415,7 @@ func (m *Manager) tryAutoSync() {
 // stopProcs detaches the MCP gateway and RelateDB child processes under m.mu, then stops them
 // outside m.mu so active MCP HTTP handlers calling m.Search()/m.FindExperts() never deadlock.
 func (m *Manager) stopProcs(checkpoint bool) {
+	m.cancelPrecomputeAndWait()
 	m.mu.Lock()
 	gate := m.mcpGate
 	mcpProc := m.mcpProc
@@ -513,6 +532,8 @@ func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBy
 					switch asString(mp["label"]) {
 					case "Person":
 						c.Persons = cnt
+					case "Department":
+						c.Departments = cnt
 					case "Conversation":
 						c.Conversations = cnt
 					case "Episode":
@@ -730,6 +751,17 @@ func (m *Manager) launchSync(
 		m.syncCancel = nil
 		m.syncDone = nil
 		m.syncMu.Unlock()
+
+		// Invalidate stale analytics cache & warm current-year ego intelligence in background for 0ms UI open.
+		if !noOp {
+			m.mu.Lock()
+			c := m.cache
+			m.mu.Unlock()
+			if c != nil {
+				c.Invalidate()
+			}
+			m.launchBackgroundPrecompute()
+		}
 	}()
 
 	return nil
@@ -785,7 +817,72 @@ func (m *Manager) emitSync(p SyncProgress) {
 	}
 }
 
-// Search executes unified 5-modality & hybrid WRRF search across Episodes, DocUnits, and Assets.
+func (m *Manager) cancelPrecomputeAndWait() {
+	m.precomputeMu.Lock()
+	cancel := m.precomputeCancel
+	done := m.precomputeDone
+	m.precomputeCancel = nil
+	m.precomputeDone = nil
+	m.precomputeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (m *Manager) launchBackgroundPrecompute() {
+	m.precomputeMu.Lock()
+	if m.precomputeDone != nil {
+		m.precomputeMu.Unlock()
+		return
+	}
+	pctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	doneCh := make(chan struct{})
+	m.precomputeCancel = cancel
+	m.precomputeDone = doneCh
+	m.precomputeMu.Unlock()
+
+	go func() {
+		defer close(doneCh)
+		defer cancel()
+		defer func() {
+			m.precomputeMu.Lock()
+			if m.precomputeDone == doneCh {
+				m.precomputeCancel = nil
+				m.precomputeDone = nil
+			}
+			m.precomputeMu.Unlock()
+		}()
+		curYear := strconv.Itoa(time.Now().In(time.FixedZone("CST", 8*3600)).Year())
+		_, _ = m.Intelligence(pctx, curYear, "ego", false)
+	}()
+}
+
+func (m *Manager) resolveSelfUID(ctx context.Context, client *relateClient, ds DataSource) string {
+	if ds != nil {
+		if uid := ds.SelfUID(); uid > 0 {
+			return strconv.FormatInt(uid, 10)
+		}
+	}
+	if client != nil {
+		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN COALESCE(m.self_uid, '') AS suid", nil); err == nil && qr != nil && len(qr.Rows) > 0 {
+			if s := strings.TrimSpace(asString(qr.Rows[0]["suid"])); s != "" && s != "0" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func (m *Manager) currentWatermark() (int64, int64) {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	return m.syncState.LastSyncedID, m.syncState.LastSyncUnix
+}
+
+// Search executes unified 5-modality & inline-prefiltered hybrid WRRF search across Episodes, DocUnits, and Assets.
 func (m *Manager) Search(ctx context.Context, req SearchReq) (SearchResult, error) {
 	if m == nil {
 		return SearchResult{}, errors.New("知识图谱未初始化")
@@ -794,79 +891,396 @@ func (m *Manager) Search(ctx context.Context, req SearchReq) (SearchResult, erro
 	if client == nil {
 		return SearchResult{}, errors.New("请先在「图谱与搜索」设置中启用知识图谱并完成同步")
 	}
-	return search(ctx, client, emb, ds, req)
+	selfUID := m.resolveSelfUID(ctx, client, ds)
+	return search(ctx, client, emb, ds, selfUID, req)
 }
 
-// Insights returns SNA collaboration pairs, cross-group bridges, MD5 propagations, and version lineages.
-func (m *Manager) Insights(ctx context.Context) (InsightsResp, error) {
-	if m == nil {
-		return InsightsResp{}, errors.New("知识图谱未初始化")
-	}
-	client, _, _, _, _ := m.snapshotRuntime()
-	if client == nil {
-		return InsightsResp{}, errors.New("请先启用并同步知识图谱")
-	}
-	return queryInsights(ctx, client)
-}
-
-// FindExperts locates top domain experts for a free-text topic using semantic vectors + graph participation.
-func (m *Manager) FindExperts(ctx context.Context, topic string, limit int) (ExpertResp, error) {
+// FindExperts locates top domain experts for a free-text topic by concurrently fusing Episode, DocUnit, and Asset indexes.
+func (m *Manager) FindExperts(ctx context.Context, topic, year string, limit int) (ExpertResp, error) {
 	if m == nil {
 		return ExpertResp{}, errors.New("知识图谱未初始化")
 	}
-	client, emb, _, _, _ := m.snapshotRuntime()
+	client, emb, _, ds, _ := m.snapshotRuntime()
 	if client == nil {
 		return ExpertResp{}, errors.New("请先启用并同步知识图谱")
 	}
-	return findTopicExperts(ctx, client, emb, topic, limit)
+	selfUID := m.resolveSelfUID(ctx, client, ds)
+	return findTopicExperts(ctx, client, emb, selfUID, topic, year, limit)
 }
 
-// SemanticInsights computes Phase 3 Topic Evolution River, Monthly Drift, 5-Axis Operational Archetype Radar,
-// and Cross-MD5 Visual Near-Duplicates from RelateDB's stored FLOAT16 vectors.
-func (m *Manager) SemanticInsights(ctx context.Context, year string) (SemanticInsightsResp, error) {
+// QueryTopicDossier builds a real-time (<120ms) cross-modal dossier (timeline, docs, images, media, experts) for any topic.
+func (m *Manager) QueryTopicDossier(ctx context.Context, req TopicDossierReq) (TopicDossierResp, error) {
 	if m == nil {
-		return SemanticInsightsResp{}, nil
+		return TopicDossierResp{}, errors.New("知识图谱未初始化")
+	}
+	client, emb, _, ds, _ := m.snapshotRuntime()
+	if client == nil {
+		return TopicDossierResp{}, errors.New("请先启用并同步知识图谱")
+	}
+	selfUID := m.resolveSelfUID(ctx, client, ds)
+	return queryTopicDossier(ctx, client, emb, ds, selfUID, req)
+}
+
+// PersonCollab builds a real-time (<15ms DB) colleague relationship intelligence card with shared semantic workstreams.
+func (m *Manager) PersonCollab(ctx context.Context, uid, year string) (PersonCollabResp, error) {
+	if m == nil {
+		return PersonCollabResp{}, errors.New("知识图谱未初始化")
+	}
+	client, _, _, ds, _ := m.snapshotRuntime()
+	if client == nil {
+		return PersonCollabResp{}, errors.New("请先启用并同步知识图谱")
+	}
+	selfUID := m.resolveSelfUID(ctx, client, ds)
+	return computePersonCollabProfile(ctx, client, ds, selfUID, uid, year)
+}
+
+// Intelligence returns the unified v2 analytics payload (Louvain cross-modal Topic Dossiers,
+// 6-axis Enterprise Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance
+// & Semantic Lineages, Multi-Sender File Cascades, and Ego/L2-Dept SNA), backed by sync-versioned caching.
+func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRefresh bool) (IntelligenceResp, error) {
+	t0 := time.Now()
+	year = strings.TrimSpace(year)
+	if m == nil {
+		return IntelligenceResp{}, nil
 	}
 	client, emb, cfg, ds, _ := m.snapshotRuntime()
 	if client == nil {
-		return SemanticInsightsResp{Ready: false, Year: strings.TrimSpace(year)}, nil
+		return IntelligenceResp{Ready: false, Year: year, Scope: scope}, nil
 	}
-	return computeSemanticInsights(ctx, client, ds, year, func(rctx context.Context) (map[string][]float64, error) {
-		return m.resolveArchetypeAnchors(rctx, emb, cfg)
-	})
+	selfUID := m.resolveSelfUID(ctx, client, ds)
+	normScope := normalizeScope(scope, selfUID)
+	lastLID, lastSyncUnix := m.currentWatermark()
+
+	m.mu.Lock()
+	cache := m.cache
+	m.mu.Unlock()
+
+	if !forceRefresh && cache != nil && lastSyncUnix > 0 {
+		if cached, ok := cache.Get(lastLID, lastSyncUnix, year, normScope, ds); ok {
+			return cached, nil
+		}
+	}
+
+	corpus, err := loadCleanEpisodes(ctx, client, selfUID, year, normScope)
+	if err != nil {
+		return IntelligenceResp{}, err
+	}
+
+	resp := IntelligenceResp{
+		Year:               year,
+		Scope:              normScope,
+		AvailableYears:     corpus.AvailableYears,
+		SelfUID:            selfUID,
+		TotalEpisodes:      corpus.TotalMatched,
+		AnalyzedEpisodes:   len(corpus.Episodes),
+		NoiseFilteredCount: corpus.NoiseFilteredCount,
+		Months:             []string{},
+		Topics:             []TopicDossier{},
+		Drifts:             []MonthlyDrift{},
+		Archetypes:         []ArchetypeScore{},
+		ArchetypeMonthly:   []ArchetypeMonthPoint{},
+		Assets: AssetIntelligence{
+			VisualTaxonomy:   []VisualCategoryBucket{},
+			DocResonances:    []DocResonanceItem{},
+			SemanticLineages: []SemanticLineage{},
+			Cascades:         []AssetPropagationChain{},
+			Broadcasts:       []AssetPropagationChain{},
+		},
+		SNA: OrgSNA{
+			SelfUID:       selfUID,
+			Collaborators: []EgoCollaborator{},
+			Brokers:       []StructuralBroker{},
+			DeptMatrix:    []DeptCollabRow{},
+			Network:       CollabNetwork{Nodes: []CollabGraphNode{}, Edges: []CollabGraphEdge{}},
+		},
+	}
+
+	if len(corpus.Episodes) > 0 && corpus.Dim > 0 {
+		resp.Ready = true
+		preprocessEpisodeVectors(corpus.Episodes, corpus.Dim)
+	}
+
+	// Execute independent heavy intelligence tracks concurrently!
+	var (
+		wg         sync.WaitGroup
+		months     []string
+		topics     []TopicDossier
+		topicMetas []discoveredCluster
+		drifts     []MonthlyDrift
+
+		archOK      bool
+		archNote    string
+		archScores  []ArchetypeScore
+		archYearly  []ArchetypeYearPoint
+		archMonthly []ArchetypeMonthPoint
+
+		visOK         bool
+		visNote       string
+		visTotal      int
+		visClassified int
+		visBuckets    []VisualCategoryBucket
+
+		lineages   []SemanticLineage
+		resSummary ResonanceSummary
+		resonances []DocResonanceItem
+
+		cascades   []AssetPropagationChain
+		broadcasts []AssetPropagationChain
+		orgSNA     OrgSNA
+	)
+
+	// Track 1: Louvain Topic Evolution + Cross-Modal Dossier Attachment
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if len(corpus.Episodes) == 0 || corpus.Dim == 0 {
+			return
+		}
+		months, topics, topicMetas, drifts = discoverTopicEvolution(corpus.Episodes, corpus.Dim, corpus.KnownNames)
+		attachDossierAssets(ctx, client, ds, corpus.Episodes, topics, topicMetas, corpus.EgoConvs, selfUID, year, normScope)
+	}()
+
+	// Track 2: 6-Axis Enterprise Work Archetypes + Monthly Evolution
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if len(corpus.Episodes) == 0 || corpus.Dim == 0 {
+			return
+		}
+		// Compute local sorted months directly so we don't wait on Track 1.
+		mSet := make(map[string]struct{})
+		for _, e := range corpus.Episodes {
+			if e.YM != "" {
+				mSet[e.YM] = struct{}{}
+			}
+		}
+		localMonths := make([]string, 0, len(mSet))
+		for ym := range mSet {
+			localMonths = append(localMonths, ym)
+		}
+		sort.Strings(localMonths)
+
+		anchors, aerr := m.resolveArchetypeAnchors(ctx, emb, cfg)
+		if aerr == nil && len(anchors) > 0 {
+			archOK = true
+			archScores, archYearly, archMonthly = scoreEnterpriseArchetypes(corpus.Episodes, localMonths, anchors)
+		} else {
+			archNote = "向量服务离线且尚无本地锚点缓存，6 维工作原型暂未计算（议题演化与图谱分析已离线就绪）"
+		}
+	}()
+
+	// Track 3: Zero-OCR Image Visual Taxonomy
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		visOK, visNote, visTotal, visClassified, visBuckets = computeVisualTaxonomy(
+			ctx, client, ds, corpus.EgoConvs, year, normScope,
+			func(rctx context.Context) (map[string][]float64, error) {
+				return m.resolveVisualAnchors(rctx, emb, cfg)
+			},
+		)
+	}()
+
+	// Track 4: DocUnit Semantic Version Lineage + Document Resonance
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		lineages, resSummary, resonances = computeDocLineageAndResonance(ctx, client, ds, corpus.Episodes, corpus.EgoConvs, year, normScope)
+	}()
+
+	// Track 5: Multi-Sender File Propagation Chains
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		cascades, broadcasts = computeAssetPropagations(ctx, client, selfUID, year)
+	}()
+
+	// Track 6: Ego-Centric Directed SNA + Structural Brokers + L2 Dept Matrix
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orgSNA = computeOrgSNA(ctx, client, selfUID, year, normScope)
+	}()
+
+	wg.Wait()
+
+	resp.Months = months
+	resp.Topics = topics
+	resp.Drifts = drifts
+	resp.ArchetypesAvailable = archOK
+	resp.ArchetypesNote = archNote
+	resp.Archetypes = archScores
+	resp.ArchetypeYearly = archYearly
+	resp.ArchetypeMonthly = archMonthly
+	resp.Assets = AssetIntelligence{
+		VisualAvailable:  visOK,
+		VisualNote:       visNote,
+		TotalImages:      visTotal,
+		ClassifiedImages: visClassified,
+		VisualTaxonomy:   visBuckets,
+		ResonanceSummary: resSummary,
+		DocResonances:    resonances,
+		SemanticLineages: lineages,
+		Cascades:         cascades,
+		Broadcasts:       broadcasts,
+	}
+	resp.SNA = orgSNA
+	resp.SelfName = orgSNA.SelfName
+	resp.SelfL2Dept = orgSNA.SelfL2Dept
+	if !resp.Ready && (len(lineages) > 0 || len(cascades) > 0 || len(orgSNA.Collaborators) > 0 || visTotal > 0) {
+		resp.Ready = true
+	}
+	resp.GeneratedAt = FormatUnixBeijing(time.Now().Unix())
+	resp.ElapsedMs = time.Since(t0).Milliseconds()
+
+	archComplete := len(corpus.Episodes) == 0 || corpus.Dim == 0 || archOK
+	visComplete := visTotal == 0 || visOK
+	if cache != nil && lastSyncUnix > 0 && resp.Ready && ctx.Err() == nil && archComplete && visComplete {
+		cache.Put(lastLID, lastSyncUnix, year, normScope, resp)
+	}
+	return resp, nil
+}
+
+func (m *Manager) storePathSnapshot() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.storePath
+}
+
+// InvalidateProbeCache clears the cached embedding reachability result so the
+// next ProbeEmbeddingFast performs a live check.
+func (m *Manager) InvalidateProbeCache() {
+	if m == nil {
+		return
+	}
+	m.probeMu.Lock()
+	m.probeAt = time.Time{}
+	m.probeMu.Unlock()
+}
+
+// ProbeEmbeddingFast checks embedding service reachability with a short bounded timeout (<=1.8s)
+// and caches the result for 20s per endpoint so switching Glimmer scopes offline stays instant.
+func (m *Manager) ProbeEmbeddingFast(ctx context.Context) (kgState string, embeddingOnline bool) {
+	if m == nil {
+		return "disabled", false
+	}
+	m.mu.Lock()
+	state := m.state
+	emb := m.embedder
+	endpoint := m.cfg.Endpoint
+	m.mu.Unlock()
+	if state != "ready" || emb == nil {
+		return state, false
+	}
+	m.probeMu.Lock()
+	if !m.probeAt.IsZero() && m.probeEndpoint == endpoint && time.Since(m.probeAt) < 20*time.Second {
+		cached := m.probeOnline
+		m.probeMu.Unlock()
+		return state, cached
+	}
+	m.probeMu.Unlock()
+
+	pctx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+	defer cancel()
+	pr := emb.Probe(pctx)
+
+	m.probeMu.Lock()
+	m.probeAt = time.Now()
+	m.probeOnline = pr.Healthy
+	m.probeEndpoint = endpoint
+	m.probeMu.Unlock()
+	return state, pr.Healthy
 }
 
 func (m *Manager) resolveArchetypeAnchors(ctx context.Context, emb *embedClient, cfg Config) (map[string][]float64, error) {
-	if emb == nil {
-		return nil, errors.New("向量客户端未初始化")
+	prompts := make([]string, len(enterpriseArchetypes))
+	for i, spec := range enterpriseArchetypes {
+		prompts[i] = spec.Prompt
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%d", cfg.Endpoint, cfg.Model, cfg.Dimensions)
+	cacheKey := anchorPromptKey("arch", cfg.Model, cfg.Dimensions, prompts)
 	m.anchorMu.Lock()
-	if m.anchorKey == cacheKey && len(m.anchorVecs) == len(operationalArchetypes) {
+	if m.anchorKey == cacheKey && len(m.anchorVecs) == len(enterpriseArchetypes) {
 		cached := m.anchorVecs
 		m.anchorMu.Unlock()
 		return cached, nil
 	}
 	m.anchorMu.Unlock()
 
-	prompts := make([]string, len(operationalArchetypes))
-	for i, spec := range operationalArchetypes {
-		prompts[i] = spec.Prompt
+	storePath := m.storePathSnapshot()
+	if diskVecs, ok := loadPersistedAnchors(storePath, cacheKey, len(enterpriseArchetypes)); ok {
+		m.anchorMu.Lock()
+		m.anchorKey = cacheKey
+		m.anchorVecs = diskVecs
+		m.anchorMu.Unlock()
+		return diskVecs, nil
+	}
+
+	if emb == nil {
+		return nil, errors.New("向量客户端未初始化")
 	}
 	vecs, err := emb.EmbedTexts(ctx, prompts)
 	if err != nil {
 		return nil, err
 	}
-	if len(vecs) != len(operationalArchetypes) {
+	if len(vecs) != len(enterpriseArchetypes) {
 		return nil, errors.New("原型锚点向量数量不匹配")
 	}
-	res := make(map[string][]float64, len(operationalArchetypes))
-	for i, spec := range operationalArchetypes {
+	res := make(map[string][]float64, len(enterpriseArchetypes))
+	for i, spec := range enterpriseArchetypes {
 		res[spec.Key] = normalizeVec(vecs[i], 0)
 	}
+	savePersistedAnchors(storePath, cacheKey, res)
 	m.anchorMu.Lock()
 	m.anchorKey = cacheKey
 	m.anchorVecs = res
+	m.anchorMu.Unlock()
+	return res, nil
+}
+
+func (m *Manager) resolveVisualAnchors(ctx context.Context, emb *embedClient, cfg Config) (map[string][]float64, error) {
+	prompts := make([]string, len(visualTaxonomySpecs))
+	for i, spec := range visualTaxonomySpecs {
+		prompts[i] = spec.Prompt
+	}
+	cacheKey := anchorPromptKey("vis", cfg.Model, cfg.Dimensions, prompts)
+	m.anchorMu.Lock()
+	if m.visAnchorKey == cacheKey && len(m.visAnchors) == len(visualTaxonomySpecs) {
+		cached := m.visAnchors
+		m.anchorMu.Unlock()
+		return cached, nil
+	}
+	m.anchorMu.Unlock()
+
+	storePath := m.storePathSnapshot()
+	if diskVecs, ok := loadPersistedAnchors(storePath, cacheKey, len(visualTaxonomySpecs)); ok {
+		m.anchorMu.Lock()
+		m.visAnchorKey = cacheKey
+		m.visAnchors = diskVecs
+		m.anchorMu.Unlock()
+		return diskVecs, nil
+	}
+
+	if emb == nil {
+		return nil, errors.New("向量客户端未初始化")
+	}
+	vecs, err := emb.EmbedTexts(ctx, prompts)
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) != len(visualTaxonomySpecs) {
+		return nil, errors.New("视觉分类锚点数量不匹配")
+	}
+	res := make(map[string][]float64, len(visualTaxonomySpecs))
+	for i, spec := range visualTaxonomySpecs {
+		res[spec.Key] = normalizeVec(vecs[i], 0)
+	}
+	savePersistedAnchors(storePath, cacheKey, res)
+	m.anchorMu.Lock()
+	m.visAnchorKey = cacheKey
+	m.visAnchors = res
 	m.anchorMu.Unlock()
 	return res, nil
 }

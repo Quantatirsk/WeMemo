@@ -5,42 +5,103 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// cypherFilter centralizes common conversation / year / modality WHERE predicates across Episode, Asset, and DocUnit queries.
+// cypherFilter splits equality predicates that RelateDB's vector indexes can push down
+// INLINE into `VECTOR INDEX <idx> FOR $qv WHERE ...` (232x faster on conv_id, 85x on ym)
+// from outer predicates (such as `ym STARTS WITH $year`).
 type cypherFilter struct {
-	where  string
-	params map[string]any
+	inlineWhere string // placed inside VECTOR INDEX ... WHERE ...
+	outerWhere  string // placed in MATCH ... WHERE ...
+	params      map[string]any
 }
 
 func buildNodeFilter(alias string, req SearchReq, modality string, limit int) cypherFilter {
 	params := map[string]any{"lim": limit}
-	var clauses []string
+	var inlineClauses []string
+	var outerClauses []string
+
 	if modality != "" && modality != "all" {
-		clauses = append(clauses, alias+".modality = $mod")
+		inlineClauses = append(inlineClauses, alias+".modality = $mod")
+		outerClauses = append(outerClauses, alias+".modality = $mod")
 		params["mod"] = modality
 	}
 	if cid := strings.TrimSpace(req.ConvLID); cid != "" {
-		clauses = append(clauses, alias+".conv_id = $conv_id")
+		inlineClauses = append(inlineClauses, alias+".conv_id = $conv_id")
+		outerClauses = append(outerClauses, alias+".conv_id = $conv_id")
 		params["conv_id"] = cid
 	}
 	if yr := strings.TrimSpace(req.Year); yr != "" {
-		clauses = append(clauses, alias+".ym STARTS WITH $year")
-		params["year"] = yr
+		if len(yr) == 7 && yr[4] == '-' {
+			// Exact YYYY-MM engages RelateDB's WITH [ym] inline pre-filter (85x faster).
+			inlineClauses = append(inlineClauses, alias+".ym = $ym_exact")
+			outerClauses = append(outerClauses, alias+".ym = $ym_exact")
+			params["ym_exact"] = yr
+		} else {
+			outerClauses = append(outerClauses, alias+".ym STARTS WITH $year")
+			params["year"] = yr
+		}
 	}
-	where := ""
-	if len(clauses) > 0 {
-		where = "WHERE " + strings.Join(clauses, " AND ")
+
+	inlineWhere := ""
+	if len(inlineClauses) > 0 {
+		inlineWhere = "WHERE " + strings.Join(inlineClauses, " AND ")
 	}
-	return cypherFilter{where: where, params: params}
+	outerWhere := ""
+	if len(outerClauses) > 0 {
+		outerWhere = "WHERE " + strings.Join(outerClauses, " AND ")
+	}
+	return cypherFilter{inlineWhere: inlineWhere, outerWhere: outerWhere, params: params}
+}
+
+// buildSearchClause builds a RelateDB v1.7 SEARCH clause pushing equality predicates inline into VECTOR INDEX.
+func buildSearchClause(
+	alias, vecIdx, ftIdx string,
+	vecWeight, ftWeight float64,
+	qVec []float64,
+	ftQuery string,
+	inlineWhere string,
+	candLim int,
+	params map[string]any,
+) (clause string, isWRRF bool, reason string) {
+	vecFilter := ""
+	if inlineWhere != "" {
+		w := strings.TrimSpace(inlineWhere)
+		if !strings.HasPrefix(strings.ToUpper(w), "WHERE ") {
+			w = "WHERE " + w
+		}
+		vecFilter = " " + w
+	}
+	switch {
+	case len(qVec) > 0 && ftQuery != "" && ftIdx != "":
+		params["qv"] = qVec
+		params["ft"] = ftQuery
+		params["cand"] = candLim
+		return fmt.Sprintf(`SEARCH %s IN (
+			COMBINE (
+				VECTOR INDEX %s FOR $qv%s LIMIT $cand WEIGHT %.2f,
+				FULLTEXT INDEX %s FOR $ft LIMIT $cand WEIGHT %.2f
+			) USING WRRF
+		) SCORE AS score`, alias, vecIdx, vecFilter, vecWeight, ftIdx, ftWeight), true, "混合检索 (向量 + 全文 WRRF)"
+	case len(qVec) > 0:
+		params["qv"] = qVec
+		return fmt.Sprintf("SEARCH %s IN (VECTOR INDEX %s FOR $qv%s LIMIT $lim) SCORE AS score", alias, vecIdx, vecFilter), false, "语义向量匹配"
+	case ftQuery != "" && ftIdx != "":
+		params["ft"] = ftQuery
+		return fmt.Sprintf("SEARCH %s IN (FULLTEXT INDEX %s FOR $ft LIMIT $lim) SCORE AS score", alias, ftIdx), false, "全文关键词匹配"
+	default:
+		return "", false, ""
+	}
 }
 
 // search executes unified 5-modality vector, fulltext, or graph-constrained hybrid WRRF search.
-func search(ctx context.Context, client *relateClient, embedder *embedClient, ds DataSource, req SearchReq) (SearchResult, error) {
+func search(ctx context.Context, client *relateClient, embedder *embedClient, ds DataSource, selfUID string, req SearchReq) (SearchResult, error) {
 	t0 := time.Now()
 	if client == nil {
 		return SearchResult{}, errors.New("知识图谱引擎未启动")
@@ -120,36 +181,52 @@ func search(ctx context.Context, client *relateClient, embedder *embedClient, ds
 		}, nil
 	}
 
-	hits := make([]Hit, 0)
+	// Execute eligible modality branches concurrently for low tail latency.
+	var (
+		wg        sync.WaitGroup
+		epHits    []Hit
+		epErr     error
+		docHits   []Hit
+		docErr    error
+		assetHits []Hit
+		assetErr  error
+	)
+
+	var egoConvs map[string]struct{}
+	if req.EgoOnly && selfUID != "" && (modality != "episode") {
+		egoConvs = loadEgoConvIDs(ctx, client, selfUID)
+	}
 
 	if modality == "all" || modality == "episode" {
 		epLimit := limit
 		if modality == "all" {
 			epLimit = max(12, limit/2+4)
 		}
-		epHits, err := searchEpisodes(ctx, client, ds, qVec, ftQuery, req, epLimit)
-		if err != nil {
-			return SearchResult{}, err
-		}
-		hits = append(hits, epHits...)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			epHits, epErr = searchEpisodes(ctx, client, ds, selfUID, qVec, ftQuery, req, epLimit)
+		}()
 	}
 
-	seenDocAssets := make(map[string]struct{})
 	if modality == "all" || modality == "file" {
 		docLimit := limit
 		if modality == "all" {
 			docLimit = max(8, limit/3+2)
 		}
-		docHits, err := searchDocUnits(ctx, client, ds, qVec, ftQuery, req, docLimit)
-		if err != nil && fallbackNote == "" {
-			fallbackNote = "文档切片索引暂不可用，已回退到文件级匹配"
-		}
-		for _, dh := range docHits {
-			hits = append(hits, dh)
-			if dh.AssetID != "" {
-				seenDocAssets[dh.AssetID] = struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fetchLim := docLimit
+			if req.EgoOnly && selfUID != "" {
+				fetchLim = max(48, docLimit*4)
 			}
-		}
+			hits, err := searchDocUnits(ctx, client, ds, qVec, ftQuery, req, fetchLim)
+			if err == nil && req.EgoOnly && selfUID != "" {
+				hits = filterEgoHits(hits, selfUID, egoConvs, docLimit)
+			}
+			docHits, docErr = hits, err
+		}()
 	}
 
 	if modality == "all" || modality == "image" || modality == "audio" || modality == "video" || modality == "file" {
@@ -157,23 +234,61 @@ func search(ctx context.Context, client *relateClient, embedder *embedClient, ds
 		if modality == "all" {
 			assetLimit = max(12, limit/2+4)
 		}
-		assetHits, err := searchAssets(ctx, client, ds, qVec, ftQuery, modality, req, assetLimit)
-		if err != nil {
-			return SearchResult{}, err
-		}
-		for _, ah := range assetHits {
-			if ah.Modality == "file" {
-				if _, alreadyRich := seenDocAssets[ah.ID]; alreadyRich {
-					continue
-				}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fetchLim := assetLimit
+			if req.EgoOnly && selfUID != "" {
+				fetchLim = max(48, assetLimit*4)
 			}
-			hits = append(hits, ah)
+			hits, err := searchAssets(ctx, client, ds, qVec, ftQuery, modality, req, fetchLim)
+			if err == nil && req.EgoOnly && selfUID != "" {
+				hits = filterEgoHits(hits, selfUID, egoConvs, assetLimit)
+			}
+			assetHits, assetErr = hits, err
+		}()
+	}
+
+	wg.Wait()
+	if epErr != nil {
+		return SearchResult{}, epErr
+	}
+	if assetErr != nil {
+		return SearchResult{}, assetErr
+	}
+	if docErr != nil && fallbackNote == "" {
+		fallbackNote = "文档切片索引暂不可用，已回退到文件级匹配"
+	}
+
+	hits := make([]Hit, 0, len(epHits)+len(docHits)+len(assetHits))
+	hits = append(hits, epHits...)
+
+	seenDocAssets := make(map[string]struct{}, len(docHits))
+	for _, dh := range docHits {
+		hits = append(hits, dh)
+		if dh.AssetID != "" {
+			seenDocAssets[dh.AssetID] = struct{}{}
 		}
+	}
+	for _, ah := range assetHits {
+		if ah.Modality == "file" {
+			if _, alreadyRich := seenDocAssets[ah.ID]; alreadyRich {
+				continue
+			}
+		}
+		hits = append(hits, ah)
 	}
 
 	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
+		si, sj := hits[i].Score, hits[j].Score
+		if hits[i].IsFavorited {
+			si += 0.03
+		}
+		if hits[j].IsFavorited {
+			sj += 0.03
+		}
+		if si != sj {
+			return si > sj
 		}
 		return hits[i].SendTime > hits[j].SendTime
 	})
@@ -191,34 +306,11 @@ func search(ctx context.Context, client *relateClient, embedder *embedClient, ds
 	}, nil
 }
 
-// buildSearchClause builds a RelateDB v1.7.1 SEARCH clause for WRRF hybrid, vector-only, or fulltext-only queries.
-func buildSearchClause(alias, vecIdx, ftIdx string, vecWeight, ftWeight float64, qVec []float64, ftQuery string, candLim int, params map[string]any) (clause string, isWRRF bool, reason string) {
-	switch {
-	case len(qVec) > 0 && ftQuery != "" && ftIdx != "":
-		params["qv"] = qVec
-		params["ft"] = ftQuery
-		params["cand"] = candLim
-		return fmt.Sprintf(`SEARCH %s IN (
-			COMBINE (
-				VECTOR INDEX %s FOR $qv LIMIT $cand WEIGHT %.2f,
-				FULLTEXT INDEX %s FOR $ft LIMIT $cand WEIGHT %.2f
-			) USING WRRF
-		) SCORE AS score`, alias, vecIdx, vecWeight, ftIdx, ftWeight), true, "混合检索 (向量 + 全文 WRRF)"
-	case len(qVec) > 0:
-		params["qv"] = qVec
-		return fmt.Sprintf("SEARCH %s IN (VECTOR INDEX %s FOR $qv LIMIT $lim) SCORE AS score", alias, vecIdx), false, "语义向量匹配"
-	case ftQuery != "" && ftIdx != "":
-		params["ft"] = ftQuery
-		return fmt.Sprintf("SEARCH %s IN (FULLTEXT INDEX %s FOR $ft LIMIT $lim) SCORE AS score", alias, ftIdx), false, "全文关键词匹配"
-	default:
-		return "", false, ""
-	}
-}
-
 func searchEpisodes(
 	ctx context.Context,
 	client *relateClient,
 	ds DataSource,
+	selfUID string,
 	qVec []float64,
 	ftQuery string,
 	req SearchReq,
@@ -229,8 +321,17 @@ func searchEpisodes(
 	if uid := strings.TrimSpace(req.SenderUID); uid != "" {
 		matchHead = "MATCH (:Person {uid: $sender_uid})-[:PARTICIPATED_IN]->(e:Episode)"
 		flt.params["sender_uid"] = uid
+	} else if req.EgoOnly && selfUID != "" {
+		matchHead = "MATCH (:Person {uid: $self_uid})-[:PARTICIPATED_IN]->(e:Episode)"
+		flt.params["self_uid"] = selfUID
 	}
-	searchClause, isWRRF, matchReason := buildSearchClause("e", "ep_vec_idx", "ep_ft_idx", 0.65, 0.35, qVec, ftQuery, max(30, limit*3), flt.params)
+
+	// Only push outer WHERE when we cannot rely solely on inline vector WHERE (i.e. fulltext / WRRF / prefix year).
+	outerWhere := flt.outerWhere
+	if len(qVec) > 0 && ftQuery == "" && flt.inlineWhere != "" && flt.outerWhere == flt.inlineWhere {
+		outerWhere = ""
+	}
+	searchClause, isWRRF, matchReason := buildSearchClause("e", "ep_vec_idx", "ep_ft_idx", 0.65, 0.35, qVec, ftQuery, flt.inlineWhere, max(30, limit*3), flt.params)
 	if searchClause == "" {
 		return nil, nil
 	}
@@ -241,15 +342,15 @@ func searchEpisodes(
 		%s
 		RETURN e.ep_id AS id, e.conv_id AS conv_id, e.conv_title AS conv_title,
 		       e.modality AS modality, e.first_msg_lid AS msg_lid, e.end_ts AS ts,
-		       e.snippet AS snippet, score
+		       e.snippet AS snippet, COALESCE(e.is_favorited, false) AS fav, score
 		ORDER BY score DESC
 		LIMIT $lim
-	`, matchHead, flt.where, searchClause)
+	`, matchHead, outerWhere, searchClause)
 
 	qr, err := client.Query(ctx, cypher, flt.params)
 	if err != nil {
 		if isWRRF {
-			return searchEpisodes(ctx, client, ds, qVec, "", req, limit)
+			return searchEpisodes(ctx, client, ds, selfUID, qVec, "", req, limit)
 		}
 		return nil, err
 	}
@@ -299,7 +400,8 @@ func searchEpisodes(
 			MsgLID:      msgID,
 			SendTime:    ts,
 			TimeText:    timeText,
-			Snippet:     snippet,
+			Snippet:     redactSnippet(snippet),
+			IsFavorited: asBool(r["fav"]),
 			MatchReason: matchReason,
 		})
 	}
@@ -323,12 +425,15 @@ func searchAssets(
 		flt.params["sender_uid"] = uid
 	}
 
-	// Assets prefer pure multimodal vector search when query embedding exists, falling back to fulltext only when offline.
 	effectiveFT := ftQuery
 	if len(qVec) > 0 {
 		effectiveFT = ""
 	}
-	searchClause, _, _ := buildSearchClause("a", "asset_vec_idx", "asset_ft_idx", 1.0, 0.0, qVec, effectiveFT, limit, flt.params)
+	outerWhere := flt.outerWhere
+	if len(qVec) > 0 && effectiveFT == "" && flt.inlineWhere != "" && flt.outerWhere == flt.inlineWhere {
+		outerWhere = ""
+	}
+	searchClause, _, _ := buildSearchClause("a", "asset_vec_idx", "asset_ft_idx", 1.0, 0.0, qVec, effectiveFT, flt.inlineWhere, limit, flt.params)
 	if searchClause == "" {
 		return nil, nil
 	}
@@ -345,10 +450,11 @@ func searchAssets(
 		       a.conv_title AS conv_title, a.sender_uid AS sender_uid, a.sender_name AS sender_name,
 		       a.msg_lid AS msg_lid, a.send_time AS ts, a.file_name AS file_name,
 		       a.file_ext AS file_ext, a.local_path AS local_path,
-		       a.audio_wav_path AS audio_wav_path, a.context_text AS ctx_text, score
+		       a.audio_wav_path AS audio_wav_path, a.context_text AS ctx_text,
+		       COALESCE(a.is_favorited, false) AS fav, score
 		ORDER BY score DESC
 		LIMIT $lim
-	`, matchHead, flt.where, searchClause)
+	`, matchHead, outerWhere, searchClause)
 
 	qr, err := client.Query(ctx, cypher, flt.params)
 	if err != nil {
@@ -369,7 +475,7 @@ func searchAssets(
 			}
 		}
 		fname := asString(r["file_name"])
-		snippet := asString(r["ctx_text"])
+		snippet := redactSnippet(asString(r["ctx_text"]))
 		if snippet == "" {
 			switch mod {
 			case "image":
@@ -402,6 +508,7 @@ func searchAssets(
 			LocalPath:   localPath,
 			FileName:    fname,
 			FileExt:     asString(r["file_ext"]),
+			IsFavorited: asBool(r["fav"]),
 			MatchReason: matchReason,
 		})
 	}
@@ -424,7 +531,11 @@ func searchDocUnits(
 		matchHead = "MATCH (:Person {uid: $sender_uid})-[:SENT_ASSET]->(:Asset)-[:HAS_UNIT]->(u:DocUnit)"
 		flt.params["sender_uid"] = uid
 	}
-	searchClause, isWRRF, _ := buildSearchClause("u", "doc_vec_idx", "doc_ft_idx", 0.70, 0.30, qVec, ftQuery, candLim, flt.params)
+	outerWhere := flt.outerWhere
+	if len(qVec) > 0 && ftQuery == "" && flt.inlineWhere != "" && flt.outerWhere == flt.inlineWhere {
+		outerWhere = ""
+	}
+	searchClause, isWRRF, _ := buildSearchClause("u", "doc_vec_idx", "doc_ft_idx", 0.70, 0.30, qVec, ftQuery, flt.inlineWhere, candLim, flt.params)
 	if searchClause == "" {
 		return nil, nil
 	}
@@ -440,7 +551,7 @@ func searchDocUnits(
 		       u.unit_kind AS unit_kind, u.page_num AS page_num, u.snippet AS snippet, score
 		ORDER BY score DESC
 		LIMIT $lim
-	`, matchHead, flt.where, searchClause)
+	`, matchHead, outerWhere, searchClause)
 
 	qr, err := client.Query(ctx, cypher, flt.params)
 	if err != nil {
@@ -450,7 +561,6 @@ func searchDocUnits(
 		return nil, err
 	}
 
-	// Deduplicate by asset_id keeping the highest-scoring unit (best page/chart/paragraph) per document.
 	seenAsset := make(map[string]struct{}, limit)
 	out := make([]Hit, 0, limit)
 	for _, r := range qr.Rows {
@@ -493,7 +603,7 @@ func searchDocUnits(
 			MsgLID:      asString(r["msg_lid"]),
 			SendTime:    ts,
 			TimeText:    FormatUnixBeijing(ts),
-			Snippet:     asString(r["snippet"]),
+			Snippet:     redactSnippet(asString(r["snippet"])),
 			MediaURL:    mediaURL,
 			LocalPath:   localPath,
 			FileName:    asString(r["file_name"]),
@@ -509,239 +619,518 @@ func searchDocUnits(
 	return out, nil
 }
 
-// queryInsights runs SNA collaboration pairs, cross-group bridges, MD5 propagation, and version lineage queries.
-func queryInsights(ctx context.Context, client *relateClient) (InsightsResp, error) {
-	t0 := time.Now()
-	if client == nil {
-		return InsightsResp{}, errors.New("知识图谱引擎未启动")
+// isBotExpertRow filters out WeCom system bots (e.g. 微盘 / 成员 11006 / 提醒 / 文件传输助手).
+func isBotExpertRow(uid, name, convTitle string, isBot bool) bool {
+	if isBot || uid == "" || uid == "11006" {
+		return true
 	}
-	resp := InsightsResp{
-		TopPairs:          []CollabPair{},
-		Bridges:           []BridgePerson{},
-		AssetPropagations: []AssetPropagation{},
-		VersionLineages:   []VersionLineage{},
+	for _, s := range []string{strings.ToLower(name), strings.ToLower(convTitle)} {
+		for _, kw := range []string{"微盘", "文件传输助手", "提醒", "小助手", "移动oa", "新版oa", "企业邮箱", "智能客服", "健康上报", "微信团队"} {
+			if strings.Contains(s, kw) {
+				return true
+			}
+		}
 	}
-
-	qrPairs, err := client.Query(ctx, `
-		MATCH (p1:Person)-[:PARTICIPATED_IN]->(e:Episode)<-[:PARTICIPATED_IN]-(p2:Person)
-		WHERE p1.uid < p2.uid AND e.participant_count <= 15
-		WITH p1, p2, count(DISTINCT e) AS shared_eps
-		WHERE shared_eps >= 2
-		OPTIONAL MATCH (p1)-[m:MENTIONED]-(p2)
-		WITH p1, p2, shared_eps, count(DISTINCT m) AS mentions
-		OPTIONAL MATCH (p1)-[r:REPLIED_TO]-(p2)
-		WITH p1, p2, shared_eps, mentions, count(DISTINCT r) AS replies
-		RETURN p1.uid AS uid1, p1.name AS name1, p2.uid AS uid2, p2.name AS name2,
-		       shared_eps, mentions, replies,
-		       (shared_eps * 2 + mentions * 3 + replies * 4) AS score
-		ORDER BY score DESC
-		LIMIT 15
-	`, nil)
-	if err != nil {
-		return resp, fmt.Errorf("查询协作关系失败: %w", err)
-	}
-	for _, r := range qrPairs.Rows {
-		resp.TopPairs = append(resp.TopPairs, CollabPair{
-			UID1:           asString(r["uid1"]),
-			Name1:          asString(r["name1"]),
-			UID2:           asString(r["uid2"]),
-			Name2:          asString(r["name2"]),
-			SharedEpisodes: asInt(r["shared_eps"]),
-			Mentions:       asInt(r["mentions"]),
-			Replies:        asInt(r["replies"]),
-			Score:          asInt(r["score"]),
-		})
-	}
-
-	qr, err := client.Query(ctx, `
-		MATCH (p:Person)-[:PARTICIPATED_IN]->(e:Episode)-[:IN_CONVERSATION]->(c:Conversation)
-		WITH p, count(DISTINCT c) AS conv_cnt, count(DISTINCT e) AS ep_cnt
-		WHERE conv_cnt >= 2
-		OPTIONAL MATCH (p)-[:SENT_ASSET]->(a:Asset)
-		WITH p, conv_cnt, ep_cnt, count(DISTINCT a) AS asset_cnt
-		OPTIONAL MATCH ()-[m:MENTIONED]->(p)
-		WITH p, conv_cnt, ep_cnt, asset_cnt, count(DISTINCT m) AS mentioned_cnt
-		RETURN p.uid AS uid, p.name AS name, p.dept AS dept,
-		       conv_cnt, ep_cnt, asset_cnt, mentioned_cnt
-		ORDER BY conv_cnt DESC, ep_cnt DESC
-		LIMIT 15
-	`, nil)
-	if err != nil {
-		return InsightsResp{}, fmt.Errorf("查询跨群枢纽失败: %w", err)
-	}
-	for _, r := range qr.Rows {
-		resp.Bridges = append(resp.Bridges, BridgePerson{
-			UID:          asString(r["uid"]),
-			Name:         asString(r["name"]),
-			Dept:         asString(r["dept"]),
-			ConvCount:    asInt(r["conv_cnt"]),
-			EpisodeCount: asInt(r["ep_cnt"]),
-			AssetCount:   asInt(r["asset_cnt"]),
-			MentionedCnt: asInt(r["mentioned_cnt"]),
-		})
-	}
-
-	qr, err = client.Query(ctx, `
-		MATCH (a:Asset)
-		WHERE a.md5 <> ''
-		WITH a.md5 AS md5, a ORDER BY a.send_time ASC
-		WITH md5,
-		     collect(a) AS items,
-		     collect(DISTINCT a.conv_title) AS convs,
-		     count(a) AS share_cnt
-		WHERE size(convs) >= 2
-		RETURN md5,
-		       items[0].file_name AS file_name,
-		       items[0].modality AS modality,
-		       size(convs) AS conv_cnt,
-		       share_cnt,
-		       convs[0] AS origin_conv,
-		       convs[1..] AS target_convs,
-		       items[0].send_time AS first_ts,
-		       items[size(items)-1].send_time AS last_ts,
-		       items[0].msg_lid AS sample_msg,
-		       items[0].conv_id AS sample_conv
-		ORDER BY conv_cnt DESC, share_cnt DESC
-		LIMIT 12
-	`, nil)
-	if err != nil {
-		return InsightsResp{}, fmt.Errorf("查询文件传播链路失败: %w", err)
-	}
-	for _, r := range qr.Rows {
-		resp.AssetPropagations = append(resp.AssetPropagations, AssetPropagation{
-			MD5:         asString(r["md5"]),
-			FileName:    asString(r["file_name"]),
-			Modality:    asString(r["modality"]),
-			ConvCount:   asInt(r["conv_cnt"]),
-			ShareCount:  asInt(r["share_cnt"]),
-			OriginConv:  asString(r["origin_conv"]),
-			TargetConvs: asStringSlice(r["target_convs"]),
-			FirstTime:   FormatUnixBeijing(asInt64(r["first_ts"])),
-			LastTime:    FormatUnixBeijing(asInt64(r["last_ts"])),
-			SampleMsgID: asString(r["sample_msg"]),
-			SampleConv:  asString(r["sample_conv"]),
-		})
-	}
-
-	qr, err = client.Query(ctx, `
-		MATCH (a:Asset)
-		WHERE a.modality = 'file' AND a.stem <> ''
-		WITH a.stem AS stem, a.file_ext AS ext, a ORDER BY a.send_time ASC
-		WITH stem, ext,
-		     collect(DISTINCT a.file_name) AS files,
-		     collect(DISTINCT a.conv_id) AS convs,
-		     min(a.send_time) AS first_ts,
-		     max(a.send_time) AS last_ts,
-		     collect(a) AS items
-		WHERE size(files) >= 2
-		RETURN stem, ext, size(files) AS ver_cnt, size(convs) AS conv_cnt,
-		       files[0..8] AS files, first_ts, last_ts,
-		       items[size(items)-1].msg_lid AS latest_msg,
-		       items[size(items)-1].conv_id AS latest_conv
-		ORDER BY ver_cnt DESC, last_ts DESC
-		LIMIT 12
-	`, nil)
-	if err != nil {
-		return InsightsResp{}, fmt.Errorf("查询文档版本谱系失败: %w", err)
-	}
-	for _, r := range qr.Rows {
-		resp.VersionLineages = append(resp.VersionLineages, VersionLineage{
-			Stem:         asString(r["stem"]),
-			FileExt:      asString(r["ext"]),
-			VersionCount: asInt(r["ver_cnt"]),
-			ConvCount:    asInt(r["conv_cnt"]),
-			Files:        asStringSlice(r["files"]),
-			FirstTime:    FormatUnixBeijing(asInt64(r["first_ts"])),
-			LastTime:     FormatUnixBeijing(asInt64(r["last_ts"])),
-			LatestMsgID:  asString(r["latest_msg"]),
-			LatestConvID: asString(r["latest_conv"]),
-		})
-	}
-
-	resp.ElapsedMs = time.Since(t0).Milliseconds()
-	return resp, nil
+	return false
 }
 
-const expertCypherTemplate = `
-	MATCH (e:Episode)
-	%s
-	WITH e, score
-	MATCH (p:Person)-[part:PARTICIPATED_IN]->(e)
-	WITH p,
-	     collect(e) AS eps,
-	     count(DISTINCT e) AS ep_hits,
-	     sum(score * (1.0 + coalesce(part.msg_count, 1) * 0.15)) AS raw_score,
-	     collect(e.conv_title)[0] AS top_conv,
-	     collect(e.first_msg_lid)[0] AS sample_msg,
-	     collect(e.conv_id)[0] AS sample_conv
-	UNWIND eps AS ep
-	OPTIONAL MATCH (ep)-[:SHARED_ASSET]->(a:Asset)<-[:SENT_ASSET]-(p)
-	WITH p, ep_hits, raw_score, top_conv, sample_msg, sample_conv, count(DISTINCT a) AS asset_hits
-	RETURN p.uid AS uid, p.name AS name, p.dept AS dept,
-	       ep_hits, asset_hits,
-	       (raw_score + asset_hits * 0.8) AS score,
-	       top_conv, sample_msg, sample_conv
-	ORDER BY score DESC
-	LIMIT $lim
-`
+// findTopicExperts executes concurrent 3-modality recall across Episode (`ep_vec_idx`),
+// DocUnit (`doc_vec_idx`), and Asset (`asset_vec_idx`) with empirically calibrated guardrails:
+//   1. Bot & system conversation exclusion (blocks 微盘/11006 noise)
+//   2. Relevance floor on DocUnit & Asset (`s >= max(0.82, top1 - 0.05)` in RelateDB score)
+//   3. Per-person stem/MD5 dedup so re-uploading drafts doesn't inflate score linearly
+//   4. Role classification splitting `output` (产出型) / `dual` (双核型) / `discuss` (推进型)
+func findTopicExperts(
+	ctx context.Context,
+	client *relateClient,
+	embedder *embedClient,
+	selfUID string,
+	topic string,
+	year string,
+	limit int,
+) (ExpertResp, error) {
+	return findTopicExpertsWithVec(ctx, client, embedder, nil, selfUID, topic, year, limit)
+}
 
-// findTopicExperts embeds a topic query and ranks people by semantic episode participation and asset output.
-func findTopicExperts(ctx context.Context, client *relateClient, embedder *embedClient, topic string, limit int) (ExpertResp, error) {
+func findTopicExpertsWithVec(
+	ctx context.Context,
+	client *relateClient,
+	embedder *embedClient,
+	precomputedVec []float64,
+	selfUID string,
+	topic string,
+	year string,
+	limit int,
+) (ExpertResp, error) {
 	t0 := time.Now()
 	topic = strings.TrimSpace(topic)
+	year = strings.TrimSpace(year)
 	if client == nil {
 		return ExpertResp{}, errors.New("知识图谱引擎未启动")
 	}
 	if topic == "" {
-		return ExpertResp{Topic: topic, Experts: []TopicExpert{}}, nil
+		return ExpertResp{Topic: topic, Year: year, Experts: []TopicExpert{}}, nil
 	}
 	if limit <= 0 || limit > 30 {
 		limit = 10
 	}
 
-	var qr *queryResult
-	var err error
-	if embedder != nil {
-		if qVec, eerr := embedder.EmbedText(ctx, topic); eerr == nil && len(qVec) > 0 {
-			cypher := fmt.Sprintf(expertCypherTemplate, "SEARCH e IN (VECTOR INDEX ep_vec_idx FOR $qv LIMIT 40) SCORE AS score")
-			qr, err = client.Query(ctx, cypher, map[string]any{"qv": qVec, "lim": limit})
-			if err != nil && ctx.Err() != nil {
-				return ExpertResp{}, err
-			}
+	qVec := precomputedVec
+	if len(qVec) == 0 && embedder != nil {
+		if v, eerr := embedder.EmbedText(ctx, topic); eerr == nil && len(v) > 0 {
+			qVec = v
 		}
 	}
-	if qr == nil {
-		ft := buildFulltextQuery(topic)
-		if ft == "" {
-			if err != nil {
-				return ExpertResp{}, err
-			}
-			return ExpertResp{Topic: topic, Experts: []TopicExpert{}, ElapsedMs: time.Since(t0).Milliseconds()}, nil
+	ftQuery := ""
+	if len(qVec) == 0 {
+		ftQuery = buildFulltextQuery(topic)
+		if ftQuery == "" {
+			return ExpertResp{Topic: topic, Year: year, Experts: []TopicExpert{}, ElapsedMs: time.Since(t0).Milliseconds()}, nil
 		}
-		cypher := fmt.Sprintf(expertCypherTemplate, "SEARCH e IN (FULLTEXT INDEX ep_ft_idx FOR $ft LIMIT 40) SCORE AS score")
-		qr, err = client.Query(ctx, cypher, map[string]any{"ft": ft, "lim": limit})
-	}
-	if err != nil {
-		return ExpertResp{}, err
 	}
 
-	experts := make([]TopicExpert, 0, len(qr.Rows))
-	for _, r := range qr.Rows {
-		experts = append(experts, TopicExpert{
-			UID:          asString(r["uid"]),
-			Name:         asString(r["name"]),
-			Dept:         asString(r["dept"]),
-			EpisodeHits:  asInt(r["ep_hits"]),
-			AssetHits:    asInt(r["asset_hits"]),
-			Score:        asFloat64(r["score"]),
-			TopConvTitle: asString(r["top_conv"]),
-			SampleMsgID:  asString(r["sample_msg"]),
-			SampleConvID: asString(r["sample_conv"]),
+	var (
+		wg        sync.WaitGroup
+		epQR      *queryResult
+		docQR     *queryResult
+		assetQR   *queryResult
+		epErr     error
+	)
+
+	makeParams := func(extra map[string]any) map[string]any {
+		p := map[string]any{}
+		if len(qVec) > 0 {
+			p["qv"] = qVec
+		} else {
+			p["ft"] = ftQuery
+		}
+		if year != "" {
+			p["year"] = year
+		}
+		for k, v := range extra {
+			p[k] = v
+		}
+		return p
+	}
+
+	yearClause := func(alias string) string {
+		if year == "" {
+			return ""
+		}
+		return "WHERE " + alias + ".ym STARTS WITH $year"
+	}
+
+	// Branch 1: Episodes (discussion & coordination signals)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sc := "SEARCH e IN (VECTOR INDEX ep_vec_idx FOR $qv LIMIT 60) SCORE AS score"
+		if len(qVec) == 0 {
+			sc = "SEARCH e IN (FULLTEXT INDEX ep_ft_idx FOR $ft LIMIT 60) SCORE AS score"
+		}
+		cypher := fmt.Sprintf(`
+			MATCH (e:Episode)
+			%s
+			%s
+			WITH e, score
+			OPTIONAL MATCH (e)-[:IN_CONVERSATION]->(c:Conversation)
+			WHERE NOT COALESCE(c.is_bot, false) AND COALESCE(c.category, 'group') IN ['dm', 'group']
+			MATCH (p:Person)-[part:PARTICIPATED_IN]->(e)
+			RETURN p.uid AS uid, p.name AS name, COALESCE(p.dept, '') AS dept,
+			       COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job,
+			       e.ep_id AS ep_id, e.conv_id AS conv_id, e.conv_title AS conv_title,
+			       e.first_msg_lid AS msg_lid, e.end_ts AS ts, e.snippet AS snippet,
+			       COALESCE(part.msg_count, 1) AS msg_cnt, COALESCE(c.is_bot, false) AS is_bot, score
+			ORDER BY score DESC
+			LIMIT 240
+		`, yearClause("e"), sc)
+		epQR, epErr = client.Query(ctx, cypher, makeParams(nil))
+	}()
+
+	// Branch 2: DocUnits (authored / shared substantive document chunks & PDF visual pages)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sc := "SEARCH u IN (VECTOR INDEX doc_vec_idx FOR $qv LIMIT 80) SCORE AS score"
+		if len(qVec) == 0 {
+			sc = "SEARCH u IN (FULLTEXT INDEX doc_ft_idx FOR $ft LIMIT 80) SCORE AS score"
+		}
+		cypher := fmt.Sprintf(`
+			MATCH (u:DocUnit)
+			%s
+			%s
+			WITH u, score
+			OPTIONAL MATCH (a:Asset {asset_id: u.asset_id})
+			OPTIONAL MATCH (p:Person {uid: u.sender_uid})
+			OPTIONAL MATCH (c:Conversation {conv_id: u.conv_id})
+			RETURN u.sender_uid AS uid, COALESCE(p.name, u.sender_name, '') AS name,
+			       COALESCE(p.dept, '') AS dept, COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job,
+			       u.asset_id AS asset_id, COALESCE(a.stem, '') AS stem, COALESCE(a.md5, '') AS md5,
+			       u.file_name AS file_name, u.conv_id AS conv_id, u.conv_title AS conv_title,
+			       u.msg_lid AS msg_lid, u.send_time AS ts, u.unit_kind AS unit_kind,
+			       u.page_num AS page_num, COALESCE(c.is_bot, false) AS is_bot, score
+			ORDER BY score DESC
+			LIMIT 80
+		`, yearClause("u"), sc)
+		docQR, _ = client.Query(ctx, cypher, makeParams(nil))
+	}()
+
+	// Branch 3: Multimodal Assets (images / audio / video / files)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sc := "SEARCH a IN (VECTOR INDEX asset_vec_idx FOR $qv LIMIT 60) SCORE AS score"
+		if len(qVec) == 0 {
+			sc = "SEARCH a IN (FULLTEXT INDEX asset_ft_idx FOR $ft LIMIT 60) SCORE AS score"
+		}
+		cypher := fmt.Sprintf(`
+			MATCH (a:Asset)
+			%s
+			%s
+			WITH a, score
+			OPTIONAL MATCH (p:Person {uid: a.sender_uid})
+			OPTIONAL MATCH (c:Conversation {conv_id: a.conv_id})
+			RETURN a.sender_uid AS uid, COALESCE(p.name, a.sender_name, '') AS name,
+			       COALESCE(p.dept, '') AS dept, COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job,
+			       a.asset_id AS asset_id, a.modality AS modality, COALESCE(a.stem, '') AS stem,
+			       COALESCE(a.md5, '') AS md5, a.file_name AS file_name, a.conv_id AS conv_id,
+			       a.conv_title AS conv_title, a.msg_lid AS msg_lid, a.send_time AS ts,
+			       COALESCE(c.is_bot, false) AS is_bot, score
+			ORDER BY score DESC
+			LIMIT 60
+		`, yearClause("a"), sc)
+		assetQR, _ = client.Query(ctx, cypher, makeParams(nil))
+	}()
+
+	wg.Wait()
+	if epErr != nil && docQR == nil && assetQR == nil {
+		return ExpertResp{}, epErr
+	}
+
+	type docAgg struct {
+		fileName  string
+		convTitle string
+		convID    string
+		msgLID    string
+		ts        int64
+		maxScore  float64
+		unitCount int
+	}
+	type personAcc struct {
+		uid          string
+		name         string
+		dept         string
+		l2Dept       string
+		job          string
+		epSeen       map[string]struct{}
+		docByKey     map[string]*docAgg // dedup by stem or md5 or asset_id
+		assetSeen    map[string]struct{}
+		convFreq     map[string]int
+		discussScore float64
+		outputScore  float64
+		docUnitHits  int
+		evidence     []ExpertEvidence
+	}
+	people := make(map[string]*personAcc)
+	getOrNew := func(uid, name, dept, l2, job string) *personAcc {
+		acc, ok := people[uid]
+		if !ok {
+			acc = &personAcc{
+				uid:       uid,
+				name:      name,
+				dept:      dept,
+				l2Dept:    l2,
+				job:       job,
+				epSeen:    make(map[string]struct{}),
+				docByKey:  make(map[string]*docAgg),
+				assetSeen: make(map[string]struct{}),
+				convFreq:  make(map[string]int),
+			}
+			people[uid] = acc
+		}
+		if acc.name == "" && name != "" {
+			acc.name = name
+		}
+		if acc.dept == "" && dept != "" {
+			acc.dept = dept
+		}
+		if acc.l2Dept == "" && l2 != "" {
+			acc.l2Dept = l2
+		}
+		if acc.job == "" && job != "" {
+			acc.job = job
+		}
+		return acc
+	}
+
+	// Process Episode rows
+	if epQR != nil {
+		for _, r := range epQR.Rows {
+			uid := asString(r["uid"])
+			name := asString(r["name"])
+			convTitle := asString(r["conv_title"])
+			if isBotExpertRow(uid, name, convTitle, asBool(r["is_bot"])) {
+				continue
+			}
+			epID := asString(r["ep_id"])
+			acc := getOrNew(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
+			if _, dup := acc.epSeen[epID]; dup {
+				continue
+			}
+			acc.epSeen[epID] = struct{}{}
+			if convTitle != "" {
+				acc.convFreq[convTitle]++
+			}
+			s := asFloat64(r["score"])
+			if len(qVec) == 0 {
+				s = normalizeWRRFScore(s)
+			}
+			msgCnt := min(10, max(1, asInt(r["msg_cnt"])))
+			acc.discussScore += s * (1.0 + math.Log2(1.0+float64(msgCnt))*0.25)
+			if len(acc.evidence) < 6 {
+				acc.evidence = append(acc.evidence, ExpertEvidence{
+					Kind:      "episode",
+					Title:     truncateRunes(redactSnippet(asString(r["snippet"])), 72),
+					ConvTitle: convTitle,
+					ConvLID:   asString(r["conv_id"]),
+					MsgLID:    asString(r["msg_lid"]),
+					TimeText:  FormatUnixBeijing(asInt64(r["ts"])),
+					Score:     math.Round(s*1000) / 1000,
+				})
+			}
+		}
+	}
+
+	// Process DocUnit rows with Track B relevance floor: s >= max(0.82, top1 - 0.05)
+	if docQR != nil && len(docQR.Rows) > 0 {
+		topDocScore := asFloat64(docQR.Rows[0]["score"])
+		docFloor := 0.0
+		if len(qVec) > 0 {
+			docFloor = math.Max(0.82, topDocScore-0.05)
+		}
+		for _, r := range docQR.Rows {
+			s := asFloat64(r["score"])
+			if len(qVec) > 0 && s < docFloor {
+				continue
+			}
+			uid := asString(r["uid"])
+			name := asString(r["name"])
+			convTitle := asString(r["conv_title"])
+			if isBotExpertRow(uid, name, convTitle, asBool(r["is_bot"])) {
+				continue
+			}
+			acc := getOrNew(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
+			acc.docUnitHits++
+			if convTitle != "" {
+				acc.convFreq[convTitle]++
+			}
+			// Dedup per person by normalized stem (collapsing V1/V2 drafts) -> md5 -> asset_id
+			dedupKey := strings.TrimSpace(asString(r["stem"]))
+			if dedupKey == "" {
+				dedupKey = strings.TrimSpace(asString(r["md5"]))
+			}
+			if dedupKey == "" {
+				dedupKey = asString(r["asset_id"])
+			}
+			da, exists := acc.docByKey[dedupKey]
+			if !exists {
+				da = &docAgg{
+					fileName:  asString(r["file_name"]),
+					convTitle: convTitle,
+					convID:    asString(r["conv_id"]),
+					msgLID:    asString(r["msg_lid"]),
+					ts:        asInt64(r["ts"]),
+					maxScore:  s,
+				}
+				acc.docByKey[dedupKey] = da
+			} else if s > da.maxScore {
+				da.maxScore = s
+				da.fileName = asString(r["file_name"])
+				da.convTitle = convTitle
+				da.convID = asString(r["conv_id"])
+				da.msgLID = asString(r["msg_lid"])
+				da.ts = asInt64(r["ts"])
+			}
+			da.unitCount++
+		}
+	}
+
+	// Process Asset rows (multimodal images/audio/video/unindexed files) with relevance floor
+	if assetQR != nil && len(assetQR.Rows) > 0 {
+		topAssetScore := asFloat64(assetQR.Rows[0]["score"])
+		assetFloor := 0.0
+		if len(qVec) > 0 {
+			assetFloor = math.Max(0.80, topAssetScore-0.06)
+		}
+		for _, r := range assetQR.Rows {
+			s := asFloat64(r["score"])
+			if len(qVec) > 0 && s < assetFloor {
+				continue
+			}
+			uid := asString(r["uid"])
+			name := asString(r["name"])
+			convTitle := asString(r["conv_title"])
+			if isBotExpertRow(uid, name, convTitle, asBool(r["is_bot"])) {
+				continue
+			}
+			assetID := asString(r["asset_id"])
+			mod := asString(r["modality"])
+			acc := getOrNew(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
+			dedupKey := strings.TrimSpace(asString(r["stem"]))
+			if dedupKey == "" {
+				dedupKey = strings.TrimSpace(asString(r["md5"]))
+			}
+			if dedupKey == "" {
+				dedupKey = assetID
+			}
+			if _, dupDoc := acc.docByKey[dedupKey]; dupDoc {
+				continue // already richly counted via DocUnit
+			}
+			if _, dupAst := acc.assetSeen[dedupKey]; dupAst {
+				continue
+			}
+			acc.assetSeen[dedupKey] = struct{}{}
+			weight := 0.75
+			if mod == "image" || mod == "audio" || mod == "video" {
+				weight = 0.90
+			}
+			acc.outputScore += s * weight
+			if convTitle != "" {
+				acc.convFreq[convTitle]++
+			}
+			if len(acc.evidence) < 6 {
+				title := asString(r["file_name"])
+				if title == "" {
+					title = "[" + mod + "资产]"
+				}
+				acc.evidence = append(acc.evidence, ExpertEvidence{
+					Kind:      "asset",
+					Title:     truncateRunes(title, 72),
+					ConvTitle: convTitle,
+					ConvLID:   asString(r["conv_id"]),
+					MsgLID:    asString(r["msg_lid"]),
+					TimeText:  FormatUnixBeijing(asInt64(r["ts"])),
+					Score:     math.Round(s*1000) / 1000,
+				})
+			}
+		}
+	}
+
+	// Finalize per-person scores (doc_weight = 1.6 with log-damped unit depth)
+	const docWeight = 1.6
+	allExperts := make([]TopicExpert, 0, len(people))
+	for _, acc := range people {
+		// Fold deduplicated docs into outputScore + prioritized doc evidence
+		docsList := make([]*docAgg, 0, len(acc.docByKey))
+		for _, da := range acc.docByKey {
+			docsList = append(docsList, da)
+			acc.outputScore += da.maxScore * docWeight * (1.0 + math.Log2(1.0+float64(da.unitCount))*0.20)
+		}
+		sort.Slice(docsList, func(i, j int) bool { return docsList[i].maxScore > docsList[j].maxScore })
+
+		ev := make([]ExpertEvidence, 0, 3)
+		for i := 0; i < len(docsList) && len(ev) < 2; i++ {
+			da := docsList[i]
+			ev = append(ev, ExpertEvidence{
+				Kind:      "doc",
+				Title:     truncateRunes(da.fileName, 72),
+				ConvTitle: da.convTitle,
+				ConvLID:   da.convID,
+				MsgLID:    da.msgLID,
+				TimeText:  FormatUnixBeijing(da.ts),
+				Score:     math.Round(da.maxScore*1000) / 1000,
+			})
+		}
+		for _, e := range acc.evidence {
+			if len(ev) >= 3 {
+				break
+			}
+			ev = append(ev, e)
+		}
+
+		totalScore := acc.discussScore + acc.outputScore
+		if totalScore <= 0 {
+			continue
+		}
+
+		role := "discuss"
+		roleLabel := "推进型 · 讨论协调"
+		outRatio := acc.outputScore / totalScore
+		switch {
+		case acc.outputScore > 0 && (outRatio >= 0.62 || len(acc.epSeen) == 0):
+			role = "output"
+			roleLabel = "产出型 · 文档资料"
+		case acc.outputScore > 0 && acc.discussScore > 0 && outRatio >= 0.25:
+			role = "dual"
+			roleLabel = "双核型 · 讨论+产出"
+		}
+
+		topConv := ""
+		topConvN := 0
+		for ct, n := range acc.convFreq {
+			if n > topConvN || (n == topConvN && ct < topConv) {
+				topConvN = n
+				topConv = ct
+			}
+		}
+		sampleConv, sampleMsg := "", ""
+		if len(ev) > 0 {
+			sampleConv = ev[0].ConvLID
+			sampleMsg = ev[0].MsgLID
+		}
+
+		allExperts = append(allExperts, TopicExpert{
+			UID:          acc.uid,
+			Name:         acc.name,
+			Dept:         acc.dept,
+			L2Dept:       firstNonEmpty(acc.l2Dept, acc.dept),
+			Job:          acc.job,
+			Role:         role,
+			RoleLabel:    roleLabel,
+			EpisodeHits:  len(acc.epSeen),
+			DocHits:      len(acc.docByKey),
+			DocUnitHits:  acc.docUnitHits,
+			AssetHits:    len(acc.docByKey) + len(acc.assetSeen),
+			DiscussScore: math.Round(acc.discussScore*100) / 100,
+			OutputScore:  math.Round(acc.outputScore*100) / 100,
+			Score:        math.Round(totalScore*100) / 100,
+			TopConvTitle: topConv,
+			SampleMsgID:  sampleMsg,
+			SampleConvID: sampleConv,
+			Evidence:     ev,
 		})
+	}
+
+	// Prefer colleagues over self when peers exist (avoid trivial self-dominance in expert discovery).
+	experts := allExperts
+	if selfUID != "" {
+		peers := make([]TopicExpert, 0, len(allExperts))
+		for _, ex := range allExperts {
+			if ex.UID != selfUID {
+				peers = append(peers, ex)
+			}
+		}
+		if len(peers) > 0 {
+			experts = peers
+		}
+	}
+
+	sort.Slice(experts, func(i, j int) bool {
+		if experts[i].Score != experts[j].Score {
+			return experts[i].Score > experts[j].Score
+		}
+		if experts[i].DocHits != experts[j].DocHits {
+			return experts[i].DocHits > experts[j].DocHits
+		}
+		return experts[i].UID < experts[j].UID
+	})
+	if len(experts) > limit {
+		experts = experts[:limit]
 	}
 
 	return ExpertResp{
 		Topic:     topic,
+		Year:      year,
 		Experts:   experts,
 		ElapsedMs: time.Since(t0).Milliseconds(),
 	}, nil
@@ -769,4 +1158,40 @@ func decodeBase64Payload(s string) ([]byte, error) {
 		return raw, nil
 	}
 	return base64.RawStdEncoding.DecodeString(s)
+}
+
+func loadEgoConvIDs(ctx context.Context, client *relateClient, selfUID string) map[string]struct{} {
+	convs := make(map[string]struct{})
+	if client == nil || selfUID == "" {
+		return convs
+	}
+	if qr, err := client.Query(ctx, `
+		MATCH (:Person {uid: $suid})-[:PARTICIPATED_IN]->(e:Episode)
+		RETURN DISTINCT e.conv_id AS cid
+	`, map[string]any{"suid": selfUID}); err == nil && qr != nil {
+		for _, r := range qr.Rows {
+			if cid := asString(r["cid"]); cid != "" {
+				convs[cid] = struct{}{}
+			}
+		}
+	}
+	return convs
+}
+
+func filterEgoHits(hits []Hit, selfUID string, egoConvs map[string]struct{}, limit int) []Hit {
+	if len(hits) == 0 || selfUID == "" {
+		return hits
+	}
+	out := make([]Hit, 0, min(len(hits), max(1, limit)))
+	for _, h := range hits {
+		if h.SenderUID == selfUID {
+			out = append(out, h)
+		} else if _, ok := egoConvs[h.ConvLID]; ok {
+			out = append(out, h)
+		}
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
 }

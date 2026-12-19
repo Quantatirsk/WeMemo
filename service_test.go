@@ -200,8 +200,8 @@ func TestNativeServiceLifecycleAndSecurity(t *testing.T) {
 	if favs := svc.ListFavorites("", ""); len(favs) != 0 {
 		t.Fatalf("expected empty favorites on minimal fixture")
 	}
-	if yb := svc.GetGlimmerData(); !yb.HasRealData || yb.Stats == nil {
-		t.Fatalf("GetGlimmerData failed: %+v", yb)
+	if arc := svc.GetGlimmerArchive(context.Background(), "all", false); !arc.HasData || len(arc.Years) == 0 {
+		t.Fatalf("GetGlimmerArchive failed: %+v", arc)
 	}
 
 	// RefreshLive

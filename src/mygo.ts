@@ -34,6 +34,28 @@ export interface AppStatus {
   lastExportDir?: string;
 }
 
+export interface ArchExample {
+  axis: string;
+  snippet: string;
+  convTitle?: string;
+  convLid?: string;
+  msgLid?: string;
+  time?: string;
+}
+
+export interface ArchMonth {
+  ym: string;
+  dominant: string;
+  shares: number[];
+}
+
+export interface ArchYear {
+  year: string;
+  values: number[];
+  dominant: string;
+  samples: number;
+}
+
 export interface ArchetypeEpisode {
   epId: string;
   convLid: string;
@@ -44,14 +66,64 @@ export interface ArchetypeEpisode {
   score: number;
 }
 
+export interface ArchetypeMonthPoint {
+  ym: string;
+  total: number;
+  dominantKey?: string;
+  shares: Record<string, number>;
+}
+
 export interface ArchetypeScore {
   key: string;
   label: string;
   subtitle: string;
   score: number;
+  excessMass: number;
   hitCount: number;
-  share: number;
+  domShare: number;
   topEpisodes: ArchetypeEpisode[];
+}
+
+export interface ArchetypeYearPoint {
+  year: string;
+  total: number;
+  dominantKey?: string;
+  scores: Record<string, number>;
+}
+
+export interface Archetypes {
+  axes: AxisDef[];
+  years: ArchYear[];
+  monthly: ArchMonth[];
+  shift?: string;
+  examples: ArchExample[];
+  note?: string;
+}
+
+export interface Archive {
+  version: number;
+  hasData: boolean;
+  scope: string;
+  years: string[];
+  generatedAt: string;
+  semantic: boolean;
+  capability: Capability;
+  sources: ChapterSources;
+  self: SelfInfo;
+  overview: Overview;
+  timeline: Timeline;
+  scopeStart: number;
+  scopeEnd: number;
+  eras: Era[];
+  rhythm: Rhythm;
+  relations: Relations;
+  org: OrgAtlas;
+  topics: TopicRiver;
+  archetypes: Archetypes;
+  assets: Assets;
+  lexicon: Lexicon;
+  moments: Moments;
+  signature: Signature;
 }
 
 export interface ArticleItem {
@@ -61,28 +133,79 @@ export interface ArticleItem {
   coverUrl?: string;
 }
 
-export interface AssetPropagation {
+export interface AssetIntelligence {
+  visualAvailable: boolean;
+  visualNote?: string;
+  totalImages: number;
+  classifiedImages: number;
+  visualTaxonomy: VisualCategoryBucket[];
+  resonanceSummary: ResonanceSummary;
+  docResonances: DocResonanceItem[];
+  semanticLineages: SemanticLineage[];
+  cascades: AssetPropagationChain[];
+  broadcasts: AssetPropagationChain[];
+}
+
+export interface AssetPropagationChain {
   md5: string;
   fileName: string;
-  modality: string;
+  fileExt?: string;
+  kind: string;
   convCount: number;
+  senderCount: number;
   shareCount: number;
-  originConv: string;
-  targetConvs: string[];
+  hasRename: boolean;
+  spanText: string;
   firstTime: string;
   lastTime: string;
   sampleMsgLid?: string;
   sampleConvLid?: string;
+  hops: PropagationHop[];
 }
 
-export interface BridgePerson {
+export interface AssetYear {
+  year: string;
+  files: number;
+  images: number;
+  voice: number;
+  videos: number;
+  links: number;
+  filesSent: number;
+  imagesSent: number;
+}
+
+export interface Assets {
+  yearly: AssetYear[];
+  lineages: Lineage[];
+  resonance: DocHeat[];
+  cascades: Cascade[];
+  visual: VisualBucket[];
+  visualNote?: string;
+  fileTypes: WordCount[];
+  classified: number;
+  images: number;
+}
+
+export interface AxisDef {
+  key: string;
+  label: string;
+  subtitle: string;
+}
+
+export interface Broker {
   uid: string;
   name: string;
   dept?: string;
-  convCount: number;
-  episodeCount: number;
-  assetCount: number;
-  mentionedCount: number;
+  score: number;
+  bridged: string[];
+}
+
+export interface Capability {
+  level: string;
+  kgState: string;
+  embeddingOnline: boolean;
+  kgEpisodes: number;
+  note?: string;
 }
 
 export interface CardItem {
@@ -111,6 +234,51 @@ export interface CardItem {
   cardKind?: string;
 }
 
+export interface Cascade {
+  name: string;
+  kind: string;
+  convs: number;
+  senders: number;
+  span: string;
+  hops: CascadeHop[];
+}
+
+export interface CascadeHop {
+  sender: string;
+  dept?: string;
+  isSelf: boolean;
+  convTitle: string;
+  convLid?: string;
+  msgLid?: string;
+  time: string;
+  renamed: boolean;
+}
+
+export interface ChapterSources {
+  eras: string;
+  rhythm: string;
+  relations: string;
+  org: string;
+  topics: string;
+  archetypes: string;
+  assets: string;
+  lexicon: string;
+  moments: string;
+}
+
+export interface ChronoYear {
+  year: string;
+  messages: number;
+  sent: number;
+  activeDays: number;
+  firstMedian: string;
+  lastMedian: string;
+  nightShare: number;
+  weekendShare: number;
+  replyMedianSec: number;
+  peakHour: number;
+}
+
 export type ClientState = string;
 
 export interface ClientStatus {
@@ -125,15 +293,34 @@ export interface ClientStatus {
   message: string;
 }
 
-export interface CollabPair {
-  uid1: string;
-  name1: string;
-  uid2: string;
-  name2: string;
-  sharedEpisodes: number;
-  mentions: number;
-  replies: number;
-  score: number;
+export interface ClockMoment {
+  date: string;
+  time: string;
+  convTitle?: string;
+  kind?: string;
+}
+
+export interface CollabGraphEdge {
+  source: string;
+  target: string;
+  weight: number;
+  episodes: number;
+  directed?: boolean;
+}
+
+export interface CollabGraphNode {
+  uid: string;
+  name: string;
+  l2Dept?: string;
+  isSelf: boolean;
+  role: string;
+  weight: number;
+  brokerScore?: number;
+}
+
+export interface CollabNetwork {
+  nodes: CollabGraphNode[];
+  edges: CollabGraphEdge[];
 }
 
 export interface ContactCardItem {
@@ -159,15 +346,6 @@ export interface ContactItem {
   email?: string;
   mobile?: string;
   dmConvLid?: string;
-}
-
-export interface ContactRank {
-  sharedDays: number;
-  total: number;
-  chatId: string;
-  name: string;
-  sent: number;
-  monthly: number[];
 }
 
 export interface ContactSearchResp {
@@ -255,6 +433,7 @@ export interface ConvTabCounts {
 
 export interface Counts {
   persons: number;
+  departments: number;
   conversations: number;
   episodes: number;
   assets: number;
@@ -285,6 +464,27 @@ export interface DBStatus {
   error?: string;
 }
 
+export interface DayMoment {
+  date: string;
+  count: number;
+  chats: number;
+  topConv?: string;
+  snippet?: string;
+  ratio?: number;
+}
+
+export interface DeptCollabRow {
+  l2Dept: string;
+  sharedEpisodes: number;
+  dmEpisodes: number;
+  groupEpisodes: number;
+  extPeopleCount: number;
+  assetCount: number;
+  topPeople: string[];
+  topConvs: string[];
+  sampleFiles: string[];
+}
+
 export interface DeptNode {
   rid: string;
   parentRid: string;
@@ -295,6 +495,145 @@ export interface DeptNode {
   dispOrder: number;
 }
 
+export interface DeptRow {
+  dept: string;
+  messages: number;
+  people: number;
+  share: number;
+  topPeople: string[];
+}
+
+export interface DeptYear {
+  year: string;
+  values: number[];
+  reach: number;
+  people: number;
+}
+
+export interface DocHeat {
+  name: string;
+  sender?: string;
+  convTitle?: string;
+  convLid?: string;
+  msgLid?: string;
+  time: string;
+  score: number;
+  replies: number;
+  convs: number;
+  tier: string;
+}
+
+export interface DocRef {
+  name: string;
+  convTitle?: string;
+  convLid?: string;
+  msgLid?: string;
+  time?: string;
+  sender?: string;
+  score?: number;
+  localPath?: string;
+}
+
+export interface DocResonanceItem {
+  assetId: string;
+  fileName: string;
+  fileExt?: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  senderName?: string;
+  timeText: string;
+  localPath?: string;
+  mediaUrl?: string;
+  tier: string;
+  episodeCount: number;
+  convCount: number;
+  maxScore: number;
+  versionCount: number;
+  topEpisodes: ResonanceEpisode[];
+}
+
+export interface DossierDoc {
+  assetId: string;
+  fileName: string;
+  fileExt?: string;
+  unitKind?: string;
+  pageNum?: number;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  senderName?: string;
+  timeText: string;
+  snippet?: string;
+  localPath?: string;
+  mediaUrl?: string;
+  score: number;
+}
+
+export interface DossierImage {
+  assetId: string;
+  fileName?: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  senderName?: string;
+  timeText: string;
+  context?: string;
+  localPath?: string;
+  mediaUrl?: string;
+  score: number;
+}
+
+export interface DossierMedia {
+  assetId: string;
+  modality: string;
+  fileName?: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  senderName?: string;
+  timeText: string;
+  mediaUrl?: string;
+  score: number;
+}
+
+export interface DossierTimelineItem {
+  epId: string;
+  ym: string;
+  convLid: string;
+  convTitle: string;
+  msgLid: string;
+  timeText: string;
+  snippet: string;
+  score: number;
+}
+
+export interface EgoCollaborator {
+  uid: string;
+  name: string;
+  dept?: string;
+  l2Dept?: string;
+  job?: string;
+  recencyScore: number;
+  sharedEpisodes: number;
+  dmBiEpisodes: number;
+  dmInOnly: number;
+  dmOutOnly: number;
+  smallGroupEps: number;
+  inboundAt: number;
+  outboundAt: number;
+  inboundReply: number;
+  outboundReply: number;
+  inboundAssets: number;
+  outboundAssets: number;
+  directionRole: string;
+  directionLabel: string;
+  trend: string;
+  trendLabel: string;
+  trendRatio: number;
+  lastActiveText?: string;
+}
+
 export interface EngineCounts {
   conversations: number;
   messages: number;
@@ -303,8 +642,38 @@ export interface EngineCounts {
   favorites: number;
 }
 
+export interface Era {
+  index: number;
+  label: string;
+  subtitle: string;
+  startYm: string;
+  endYm: string;
+  startIdx: number;
+  endIdx: number;
+  months: number;
+  messages: number;
+  share: number;
+  topics: string[];
+  partners: string[];
+  groups: string[];
+  docs: string[];
+  archetype?: string;
+  drift: number;
+}
+
+export interface ExpertEvidence {
+  kind: string;
+  title: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  timeText: string;
+  score: number;
+}
+
 export interface ExpertResp {
   topic: string;
+  year?: string;
   experts: TopicExpert[];
   elapsedMs: number;
 }
@@ -369,12 +738,6 @@ export interface ForwardEntryItem {
   subItems?: ForwardEntryItem[];
 }
 
-/** GlimmerPayload supplies real direct-DB analytics to the Glimmer (拾光) UI. */
-export interface GlimmerPayload {
-  hasRealData: boolean;
-  stats?: Stats;
-}
-
 export interface GlobalSearchReq {
   tab?: string;
   query: string;
@@ -385,11 +748,26 @@ export interface GlobalSearchReq {
   limit?: number;
 }
 
-export interface HeatEntry {
+export interface GroupFlowYear {
+  year: string;
+  joined: number;
+  active: number;
+  dormant: number;
+}
+
+export interface GroupLife {
   chatId: string;
   name: string;
+  members: number;
+  first: string;
+  last: string;
+  total: number;
+  sent: number;
+  scopeTotal: number;
+  myShare: number;
+  role: string;
   monthly: number[];
-  laugh: number[];
+  activeMonths: number;
 }
 
 export interface Hit {
@@ -412,14 +790,42 @@ export interface Hit {
   fileExt?: string;
   unitKind?: string;
   pageNum?: number;
+  isFavorited?: boolean;
   matchReason?: string;
 }
 
-export interface InsightsResp {
-  topPairs: CollabPair[];
-  bridges: BridgePerson[];
-  assetPropagations: AssetPropagation[];
-  versionLineages: VersionLineage[];
+export interface ImageRef {
+  mediaUrl?: string;
+  convTitle?: string;
+  convLid?: string;
+  msgLid?: string;
+  time?: string;
+  sender?: string;
+}
+
+export interface IntelligenceResp {
+  ready: boolean;
+  year?: string;
+  scope: string;
+  availableYears: string[];
+  selfUid?: string;
+  selfName?: string;
+  selfL2Dept?: string;
+  totalEpisodes: number;
+  analyzedEpisodes: number;
+  noiseFilteredCount: number;
+  months: string[];
+  topics: TopicDossier[];
+  drifts: MonthlyDrift[];
+  archetypesAvailable: boolean;
+  archetypesNote?: string;
+  archetypes: ArchetypeScore[];
+  archetypeYearly?: ArchetypeYearPoint[];
+  archetypeMonthly: ArchetypeMonthPoint[];
+  assets: AssetIntelligence;
+  sna: OrgSNA;
+  cacheHit: boolean;
+  generatedAt?: string;
   elapsedMs: number;
 }
 
@@ -457,6 +863,45 @@ export interface KeyExtractActionResult {
   total: number;
   message: string;
   elevatedAttempted: boolean;
+}
+
+export interface LexYear {
+  year: string;
+  texts: number;
+  words: WordCount[];
+  quick: WordCount[];
+  faces: WordCount[];
+  laughPer1k: number;
+  politePer1k: number;
+  questionPer1k: number;
+  avgLen: number;
+}
+
+export interface Lexicon {
+  years: LexYear[];
+  cloud: WordCount[];
+  quick: WordCount[];
+  faces: WordCount[];
+  rising: WordCount[];
+  fading: WordCount[];
+  steady: WordCount[];
+}
+
+export interface Lineage {
+  title: string;
+  kind: string;
+  crossFormat: boolean;
+  spanDays: number;
+  versions: LineageVersion[];
+}
+
+export interface LineageVersion {
+  name: string;
+  time: string;
+  sender?: string;
+  convTitle?: string;
+  convLid?: string;
+  msgLid?: string;
 }
 
 export interface LiveUpdate {
@@ -615,6 +1060,13 @@ export interface MessageWindowResp {
   hasAfter: boolean;
 }
 
+export interface Milestone {
+  date: string;
+  title: string;
+  desc: string;
+  kind: string;
+}
+
 export interface MiniUser {
   uid: string;
   name: string;
@@ -635,28 +1087,42 @@ export interface MixedItem {
   media?: MessageMedia;
 }
 
+export interface Moments {
+  peakDays: DayMoment[];
+  bursts: DayMoment[];
+  onThisDay: OnThisDay[];
+  latestNights: ClockMoment[];
+  milestones: Milestone[];
+  firstMessage: DayMoment;
+}
+
 export interface MonthlyDrift {
   fromYm: string;
   toYm: string;
   driftPct: number;
 }
 
-export interface NearDuplicatePair {
-  assetId1: string;
-  assetId2: string;
-  similarity: number;
-  fileName1: string;
-  fileName2: string;
-  convTitle1: string;
-  convTitle2: string;
-  convLid1: string;
-  convLid2: string;
-  msgLid1: string;
-  msgLid2: string;
-  timeText1: string;
-  timeText2: string;
-  mediaUrl1?: string;
-  mediaUrl2?: string;
+export interface NetEdge {
+  source: string;
+  target: string;
+  weight: number;
+}
+
+export interface NetNode {
+  uid: string;
+  name: string;
+  dept?: string;
+  weight: number;
+  role: string;
+  isSelf: boolean;
+}
+
+export interface OnThisDay {
+  year: string;
+  date: string;
+  count: number;
+  topConv?: string;
+  snippet?: string;
 }
 
 export interface OpenExportProgress {
@@ -688,6 +1154,15 @@ export interface OpenExportRequest {
   mediaMode?: string;
 }
 
+export interface OrgAtlas {
+  depts: string[];
+  yearShare: DeptYear[];
+  matrix: DeptRow[];
+  groups: GroupLife[];
+  groupFlow: GroupFlowYear[];
+  roleMix: WordCount[];
+}
+
 export interface OrgChildrenResp {
   parentDept?: DeptNode;
   breadcrumbs: DeptNode[];
@@ -695,10 +1170,122 @@ export interface OrgChildrenResp {
   members: ContactItem[];
 }
 
-export interface PeakDayGlimmer {
-  date: string;
-  count: number;
+export interface OrgSNA {
+  selfUid?: string;
+  selfName?: string;
+  selfDept?: string;
+  selfL2Dept?: string;
+  collaborators: EgoCollaborator[];
+  brokers: StructuralBroker[];
+  deptMatrix: DeptCollabRow[];
+  network: CollabNetwork;
+}
+
+export interface Overview {
+  first: string;
+  last: string;
+  spanDays: number;
+  activeDays: number;
+  messages: number;
+  sent: number;
+  received: number;
   chats: number;
+  people: number;
+  groups: number;
+  files: number;
+  images: number;
+  voice: number;
+  videos: number;
+  links: number;
+  stickers: number;
+  chars: number;
+  streak: StreakInfo;
+  headline: string;
+  narrative: string;
+}
+
+export interface PersonCollabResp {
+  ready: boolean;
+  uid: string;
+  name: string;
+  dept?: string;
+  l2Dept?: string;
+  job?: string;
+  year?: string;
+  sharedEpisodes: number;
+  dmBiEpisodes: number;
+  dmInOnly: number;
+  dmOutOnly: number;
+  smallGroupEps: number;
+  inboundAt: number;
+  outboundAt: number;
+  inboundReply: number;
+  outboundReply: number;
+  inboundAssets: number;
+  outboundAssets: number;
+  directionRole: string;
+  directionLabel: string;
+  selfReplyMedSec?: number;
+  peerReplyMedSec?: number;
+  replyTurns?: number;
+  monthly: TopicMonthPoint[];
+  workstreams: PersonWorkstream[];
+  exchangedFiles: PersonExchangedAsset[];
+  exchangedImages: PersonExchangedAsset[];
+  elapsedMs: number;
+}
+
+export interface PersonExchangedAsset {
+  assetId: string;
+  direction: string;
+  modality: string;
+  fileName: string;
+  fileExt?: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  timeText: string;
+  localPath?: string;
+  mediaUrl?: string;
+}
+
+export interface PersonLife {
+  uid: string;
+  name: string;
+  dept?: string;
+  l2Dept?: string;
+  chatId?: string;
+  first: string;
+  last: string;
+  peakYm: string;
+  monthly: number[];
+  total: number;
+  scopeTotal: number;
+  dmSent: number;
+  dmRecv: number;
+  groupInt: number;
+  mentions: number;
+  reciprocity: number;
+  activeMonths: number;
+  spanDays: number;
+  status: string;
+  trend: string;
+  role?: string;
+  direction?: string;
+  firstDate?: string;
+  firstSnippet?: string;
+}
+
+export interface PersonWorkstream {
+  id: number;
+  label: string;
+  count: number;
+  cohesion: number;
+  topConvTitle?: string;
+  sampleSnippet?: string;
+  sampleConvLid?: string;
+  sampleMsgLid?: string;
+  timeSpan?: string;
 }
 
 export interface PinnedMessageItem {
@@ -714,6 +1301,21 @@ export interface PinnedMessageItem {
   kind?: string;
   preview?: string;
   sendTimeText?: string;
+}
+
+export interface PropagationHop {
+  senderUid: string;
+  senderName: string;
+  senderL2Dept?: string;
+  isSelf: boolean;
+  convLid: string;
+  convTitle: string;
+  convCategory: string;
+  msgLid: string;
+  fileName: string;
+  renamed: boolean;
+  timeText: string;
+  deltaText?: string;
 }
 
 export interface QuoteInfo {
@@ -743,13 +1345,50 @@ export interface RefreshResult {
   counts: EngineCounts;
 }
 
-export interface RoomRank {
-  activeDays: number;
-  sent: number;
-  chatId: string;
-  total: number;
-  name: string;
-  monthly: number[];
+export interface Relations {
+  people: PersonLife[];
+  yearFlow: TieFlow[];
+  brokers: Broker[];
+  nodes: NetNode[];
+  edges: NetEdge[];
+  longestName?: string;
+  longestDays: number;
+  activeTies: number;
+  newTies: number;
+  dormantTies: number;
+  reciprocity: number;
+  networkSource: string;
+}
+
+export interface ResonanceEpisode {
+  epId: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  timeText: string;
+  snippet: string;
+  score: number;
+}
+
+export interface ResonanceSummary {
+  totalDocs: number;
+  highCount: number;
+  localCount: number;
+  silentCount: number;
+}
+
+export interface Rhythm {
+  dayCalendar: Record<string, number>;
+  hours: number[];
+  weekdays: number[];
+  hourWeek: number[][];
+  chrono: ChronoYear[];
+  peakHour: number;
+  nightShare: number;
+  weekendShare: number;
+  latestNight: ClockMoment;
+  earliestMorning: ClockMoment;
+  streak: StreakInfo;
 }
 
 export interface SearchHit {
@@ -773,6 +1412,7 @@ export interface SearchReq {
   senderUid?: string;
   year?: string;
   mode?: string;
+  egoOnly?: boolean;
   limit?: number;
 }
 
@@ -785,18 +1425,38 @@ export interface SearchResult {
   fallbackNote?: string;
 }
 
-export interface SemanticInsightsResp {
-  ready: boolean;
-  year?: string;
-  episodeCount: number;
-  months: string[];
-  topics: TopicCluster[];
-  drifts: MonthlyDrift[];
-  archetypesAvailable: boolean;
-  archetypesNote?: string;
-  archetypes: ArchetypeScore[];
-  nearDuplicates: NearDuplicatePair[];
-  elapsedMs: number;
+export interface SelfInfo {
+  uid?: string;
+  name?: string;
+  dept?: string;
+  l2Dept?: string;
+}
+
+export interface SemanticLineage {
+  id: string;
+  title: string;
+  matchKind: string;
+  hasCrossFormat: boolean;
+  versionCount: number;
+  convCount: number;
+  avgSimilarity: number;
+  firstTime: string;
+  lastTime: string;
+  latestMsgLid?: string;
+  latestConvLid?: string;
+  files: SemanticLineageFile[];
+}
+
+export interface SemanticLineageFile {
+  assetId: string;
+  fileName: string;
+  fileExt?: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  senderName?: string;
+  timeText: string;
+  similarity?: number;
 }
 
 export interface SenderOption {
@@ -827,16 +1487,19 @@ export interface SharedMediaItem {
   height?: number;
 }
 
-export interface Stats {
-  version: number;
-  years: Record<string, YearGlimmer>;
-  total: number;
-  chats: number;
-  undated: number;
-  first: string;
-  last: string;
-  span: number;
-  links: boolean;
+export interface Signature {
+  title: string;
+  subtitle: string;
+  stats: SignatureStat[];
+  eras: string[];
+  companion?: string;
+  archetype?: string;
+  lines: string[];
+}
+
+export interface SignatureStat {
+  label: string;
+  value: string;
 }
 
 export interface Status {
@@ -869,6 +1532,20 @@ export interface StreakInfo {
   end: string;
 }
 
+export interface StructuralBroker {
+  uid: string;
+  name: string;
+  dept?: string;
+  l2Dept?: string;
+  job?: string;
+  brokerScore: number;
+  betweenness: number;
+  deptEntropy: number;
+  extDeptCount: number;
+  externalRatio: number;
+  bridgedDepts: string[];
+}
+
 export interface SyncProgress {
   running: boolean;
   stage: string;
@@ -883,35 +1560,124 @@ export interface SyncProgress {
   lastError?: string;
 }
 
-export interface TopicCluster {
+export interface TieFlow {
+  year: string;
+  new: number;
+  continued: number;
+  lost: number;
+  active: number;
+}
+
+export interface Timeline {
+  months: string[];
+  totals: number[];
+  sent: number[];
+}
+
+export interface Topic {
+  id: number;
+  label: string;
+  keywords: string[];
+  monthly: number[];
+  total: number;
+  share: number;
+  peakYm: string;
+  firstYm: string;
+  lastYm: string;
+  spanMonths: number;
+  status: string;
+  topConv?: string;
+  drivers: string[];
+  docs: DocRef[];
+  images: ImageRef[];
+  sample?: string;
+  sampleConvLid?: string;
+  sampleMsgLid?: string;
+}
+
+export interface TopicDossier {
   id: number;
   label: string;
   keywords: string[];
   count: number;
   share: number;
+  msgCount: number;
+  nightCount: number;
+  convCount: number;
   topConvTitle?: string;
+  peakMonth?: string;
   sampleSnippet?: string;
   sampleConvLid?: string;
   sampleMsgLid?: string;
   monthly: TopicMonthPoint[];
+  drivers: TopicDriver[];
+  topDocs: DossierDoc[];
+  topImages: DossierImage[];
+  topMedia: DossierMedia[];
+}
+
+export interface TopicDossierReq {
+  query: string;
+  year?: string;
+  scope?: string;
+  limit?: number;
+}
+
+export interface TopicDossierResp {
+  query: string;
+  year?: string;
+  scope: string;
+  episodeCount: number;
+  monthly: TopicMonthPoint[];
+  timeline: DossierTimelineItem[];
+  docs: DossierDoc[];
+  images: DossierImage[];
+  media: DossierMedia[];
+  experts: TopicExpert[];
+  elapsedMs: number;
+  fallbackNote?: string;
+}
+
+export interface TopicDriver {
+  uid: string;
+  name: string;
+  dept?: string;
+  l2Dept?: string;
+  episodeCount: number;
 }
 
 export interface TopicExpert {
   uid: string;
   name: string;
   dept?: string;
+  l2Dept?: string;
+  job?: string;
+  role: string;
+  roleLabel: string;
   episodeHits: number;
+  docHits: number;
+  docUnitHits: number;
   assetHits: number;
+  discussScore: number;
+  outputScore: number;
   score: number;
   topConvTitle?: string;
   sampleMsgLid?: string;
   sampleConvLid?: string;
+  evidence: ExpertEvidence[];
 }
 
 export interface TopicMonthPoint {
   ym: string;
   count: number;
   share: number;
+}
+
+export interface TopicRiver {
+  months: string[];
+  topics: Topic[];
+  mainline?: string;
+  note?: string;
 }
 
 export interface UserCustomField {
@@ -957,16 +1723,34 @@ export interface UserWorkStatus {
   statusId?: string;
 }
 
-export interface VersionLineage {
-  stem: string;
-  fileExt: string;
-  versionCount: number;
-  convCount: number;
-  files: string[];
-  firstTime: string;
-  lastTime: string;
-  latestMsgLid?: string;
-  latestConvLid?: string;
+export interface VisualBucket {
+  key: string;
+  label: string;
+  count: number;
+  share: number;
+  samples: ImageRef[];
+}
+
+export interface VisualCategoryBucket {
+  key: string;
+  label: string;
+  subtitle: string;
+  count: number;
+  share: number;
+  samples: VisualSample[];
+}
+
+export interface VisualSample {
+  assetId: string;
+  fileName?: string;
+  convTitle: string;
+  convLid: string;
+  msgLid: string;
+  senderName?: string;
+  timeText: string;
+  mediaUrl?: string;
+  localPath?: string;
+  score: number;
 }
 
 export interface WeDocPreviewItem {
@@ -982,55 +1766,6 @@ export interface WeDocPreviewItem {
 export interface WordCount {
   word: string;
   count: number;
-}
-
-export interface YearGlimmer {
-  heat: HeatEntry[];
-  cloud: WordCount[];
-  late: string;
-  nextAfter: string;
-  lateType: string;
-  firstSent: string;
-  early: string;
-  quick: WordCount[];
-  dmRank: ContactRank[];
-  peakChats: number;
-  peakHr: string;
-  peakHrN: number;
-  burstAt: string;
-  burstN: number;
-  total: number;
-  allDays: number;
-  count: number;
-  first: string;
-  last: string;
-  sent: number;
-  chars: number;
-  active: number;
-  peak: PeakDayGlimmer[];
-  streak: StreakInfo;
-  hours: number[];
-  months: number[];
-  words: WordCount[];
-  faces: WordCount[];
-  night: number;
-  dm: number;
-  groups: number;
-  friends: ContactRank[];
-  rooms: RoomRank[];
-  text: number;
-  photos: number;
-  files: number;
-  emoji: number;
-  voice: number;
-  videos: number;
-  inFiles: number;
-  inPhotos: number;
-  allDM: number;
-  allRooms: number;
-  weekdays: number[];
-  hourDayGrid: number[][];
-  dayCalendar: Record<string, number>;
 }
 
 export interface ZipEntry {
@@ -1063,8 +1798,8 @@ export const NativeService = {
    * (triggering macOS native Touch ID / administrator password dialog when needed) and refreshes live mirrors on success.
    */
   extractKeysInApp: bind<[], KeyExtractActionResult>("NativeService.ExtractKeysInApp", () => []),
-  /** FindKGExperts locates domain experts for a topic using semantic vectors + graph participation. */
-  findKGExperts: bind<[string, number], ExpertResp>("NativeService.FindKGExperts", (topic: string, limit: number) => [topic, limit]),
+  /** FindKGExperts locates domain experts for a topic using 3-modality fusion (Episode + DocUnit + Asset). */
+  findKGExperts: bind<[string, string, number], ExpertResp>("NativeService.FindKGExperts", (topic: string, year: string, limit: number) => [topic, year, limit]),
   /** GetAppStatus returns live Xingyun client status, mirror readiness, key guidance, media origin URL, and counts. */
   getAppStatus: bind<[], AppStatus>("NativeService.GetAppStatus", () => []),
   /** GetConvFilterMeta returns available Beijing years and top senders inside convLID. */
@@ -1080,19 +1815,23 @@ export const NativeService = {
   getFavoriteForwardDetail: bind<[string], ForwardDetail>("NativeService.GetFavoriteForwardDetail", (localID: string) => [localID]),
   /** GetForwardDetail decodes a merged-forward message (ct=4) with nested sender names and media URLs. */
   getForwardDetail: bind<[string], ForwardDetail>("NativeService.GetForwardDetail", (msgLID: string) => [msgLID]),
-  /** GetGlimmerData loads cached or freshly computed Glimmer (拾光) analytics directly from mirrored SQLite databases. */
-  getGlimmerData: bind<[], GlimmerPayload>("NativeService.GetGlimmerData", () => []),
+  /**
+   * GetGlimmerArchive returns the unified 拾光 v5 archive for scope ("all" or "YYYY"),
+   * combining full-history SQLite analytics with optional RelateDB semantic/graph enrichment.
+   */
+  getGlimmerArchive: bind<[string, boolean], Archive>("NativeService.GetGlimmerArchive", (scope: string, forceRefresh: boolean) => [scope, forceRefresh]),
   /** GetGlobalFilterMeta returns available Beijing years and top senders across Info.db. */
   getGlobalFilterMeta: bind<[], FilterMeta>("NativeService.GetGlobalFilterMeta", () => []),
   /** GetHotContacts returns frequent colleagues from SessionFTS.db (or most active DM peers). */
   getHotContacts: bind<[number], ContactItem[]>("NativeService.GetHotContacts", (limit: number) => [limit]),
-  /** GetKGInsights returns SNA collaboration pairs, cross-group bridges, MD5 propagations, and document version lineages. */
-  getKGInsights: bind<[], InsightsResp>("NativeService.GetKGInsights", () => []),
   /**
-   * GetKGSemanticInsights computes Phase 3 Topic Evolution River, 5-Axis Operational Archetype Radar,
-   * and Cross-MD5 Visual Near-Duplicates from RelateDB's stored FLOAT16 vectors.
+   * GetKGIntelligence returns the unified v2 knowledge intelligence snapshot (Louvain cross-modal Topic Dossiers,
+   * 6-axis Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance & Semantic Lineages,
+   * Multi-Sender File Cascades, and Ego/L2-Dept SNA), backed by sync-versioned precompute caching.
    */
-  getKGSemanticInsights: bind<[string], SemanticInsightsResp>("NativeService.GetKGSemanticInsights", (year: string) => [year]),
+  getKGIntelligence: bind<[string, string, boolean], IntelligenceResp>("NativeService.GetKGIntelligence", (year: string, scope: string, forceRefresh: boolean) => [year, scope, forceRefresh]),
+  /** GetKGPersonCollab builds a real-time colleague relationship intelligence card with shared semantic workstreams. */
+  getKGPersonCollab: bind<[string, string], PersonCollabResp>("NativeService.GetKGPersonCollab", (uid: string, year: string) => [uid, year]),
   /** GetKGStatus returns the current RelateDB knowledge graph & WeMM-Embedding-Omni-3B status snapshot. */
   getKGStatus: bind<[boolean], Status>("NativeService.GetKGStatus", (probeEndpoint: boolean) => [probeEndpoint]),
   /** GetMacPermissions reports macOS Full Disk Access status, floating drag guide state, SIP status, and in-app elevation capability. */
@@ -1138,6 +1877,8 @@ export const NativeService = {
   openWeComContainerDir: bind<[], void>("NativeService.OpenWeComContainerDir", () => []),
   /** PickOpenExportDirectory opens a native OS folder picker for choosing an open data export output directory. */
   pickOpenExportDirectory: bind<[], string>("NativeService.PickOpenExportDirectory", () => []),
+  /** QueryKGTopicDossier builds an on-demand cross-modal dossier (timeline, docs, images, media, experts) for any topic. */
+  queryKGTopicDossier: bind<[TopicDossierReq], TopicDossierResp>("NativeService.QueryKGTopicDossier", (req: TopicDossierReq) => [req]),
   /** RefreshLive triggers an immediate read-only WAL/mirror refresh, reloads warm indexes, and broadcasts LiveUpdated. */
   refreshLive: bind<[], RefreshResult>("NativeService.RefreshLive", () => []),
   /** RelaunchApp relaunches the desktop application cleanly (useful after toggling macOS Full Disk Access). */
@@ -1176,4 +1917,5 @@ export const events = {
   openexportProgress: event<OpenExportProgress>("openexport:progress"),
   permissionsChanged: event<MacPermissionsStatus>("permissions:changed"),
   kgProgress: event<SyncProgress>("kg:progress"),
+  glimmerEnriched: event<Archive>("glimmer:enriched"),
 } as const;

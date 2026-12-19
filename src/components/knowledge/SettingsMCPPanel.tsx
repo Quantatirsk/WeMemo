@@ -313,9 +313,12 @@ export function SettingsMCPPanel({
             <p className="text-[11.5px] text-[#6b7280] mt-1">
               通过企微拾光语义 MCP 网关（Streamable HTTP，仅监听 127.0.0.1，严禁写入），提供{" "}
               <code className="font-mono text-[#374151]">wememo_hybrid_search</code>（五模态混合检索）、
-              <code className="font-mono text-[#374151]">wememo_find_experts</code>（主题专家发现）、
-              <code className="font-mono text-[#374151]">read_cypher</code> 与{" "}
-              <code className="font-mono text-[#374151]">get_schema</code> 四个只读工具，并在握手时自动注入字段语义指南。
+              <code className="font-mono text-[#374151]">wememo_find_experts</code>（三模态专家发现）、
+              <code className="font-mono text-[#374151]">wememo_topic_dossier</code>（跨模态议题卷宗）、
+              <code className="font-mono text-[#374151]">wememo_person_profile</code>（同事协作画像）、
+              <code className="font-mono text-[#374151]">wememo_workspace_overview</code>（工作台全景摘要），以及{" "}
+              <code className="font-mono text-[#374151]">read_cypher</code> /{" "}
+              <code className="font-mono text-[#374151]">get_schema</code> 共七个只读工具，并在握手时自动注入 v2 字段与组织树语义指南。
             </p>
           </div>
 

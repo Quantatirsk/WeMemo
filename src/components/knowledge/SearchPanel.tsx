@@ -44,6 +44,7 @@ export function SearchPanel({
   const [modality, setModality] = useState<ModalityFilter>("all");
   const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
   const [yearFilter, setYearFilter] = useState("");
+  const [egoOnly, setEgoOnly] = useState(false);
   const [imagePreview, setImagePreview] = useState<string>("");
   const [searching, setSearching] = useState(false);
   const [searchRes, setSearchRes] = useState<SearchResult | null>(null);
@@ -72,6 +73,7 @@ export function SearchPanel({
         modality,
         mode: searchMode,
         year: yearFilter.trim() || undefined,
+        egoOnly,
         limit: 30,
       });
       if (seq === searchSeqRef.current) {
@@ -208,6 +210,18 @@ export function SearchPanel({
           </div>
 
           <div className="flex items-center gap-2 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setEgoOnly((v) => !v)}
+              className={`h-7 px-2.5 rounded-md border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                egoOnly
+                  ? "border-[#2683f5] bg-[#eff6ff] text-[#2683f5]"
+                  : "border-[#e5e7eb] bg-white text-[#4b5563] hover:bg-[#f3f4f6]"
+              }`}
+              title="仅在自己参与过的对话段中检索"
+            >
+              {egoOnly ? "✓ 仅我参与" : "仅我参与"}
+            </button>
             <input
               type="text"
               value={yearFilter}
@@ -344,6 +358,11 @@ export function SearchPanel({
                       <span className="px-1.5 py-0.5 rounded bg-[#eff6ff] text-[#2683f5] text-[10.5px] font-medium">
                         {modalityLabel(hit.modality)}
                       </span>
+                      {hit.isFavorited && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#fef3c7] text-[#b45309] text-[10.5px] font-medium">
+                          ★ 收藏
+                        </span>
+                      )}
                       {hit.kind === "doc_unit" && (
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${

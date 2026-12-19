@@ -36,6 +36,7 @@ type builtEpisode struct {
 	EpID             string
 	ConvID           string
 	ConvTitle        string
+	ConvCategory     string
 	Modality         string // "text" | "mixed"
 	YM               string
 	StartTS          int64
@@ -43,6 +44,10 @@ type builtEpisode struct {
 	FirstMsgLID      string
 	ParticipantCount int
 	MsgCount         int
+	HasSelf          bool
+	SelfMsgCount     int
+	IsFavorited      bool
+	HasForward       bool
 	Snippet          string
 	FullText         string
 	LexicalText      string
@@ -55,8 +60,10 @@ type builtAsset struct {
 	EpID         string
 	ConvID       string
 	ConvTitle    string
+	ConvCategory string
 	SenderUID    string
 	SenderName   string
+	SenderL2Dept string
 	MsgLID       string
 	SendTime     int64
 	YM           string
@@ -68,6 +75,7 @@ type builtAsset struct {
 	LocalPath    string
 	AudioWavPath string
 	SizeBytes    int64
+	IsFavorited  bool
 	ContextText  string
 	LexicalText  string
 }
@@ -128,17 +136,20 @@ func runIncrementalSync(
 		afterLID        int64
 		prevCacheDigest string
 		prevSyncUnix    int64
+		prevMetaVer     int
 	)
 	if !fullRebuild {
-		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN m.last_lid AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix", nil); err == nil && len(qr.Rows) > 0 {
+		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN m.last_lid AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix, COALESCE(m.meta_version, 0) AS meta_ver", nil); err == nil && len(qr.Rows) > 0 {
 			afterLID = asInt64(qr.Rows[0]["last_lid"])
 			prevCacheDigest = asString(qr.Rows[0]["cache_digest"])
 			prevSyncUnix = asInt64(qr.Rows[0]["last_sync_unix"])
+			prevMetaVer = asInt(qr.Rows[0]["meta_ver"])
 		}
 	}
+	needsMetaUpgrade := fullRebuild || prevMetaVer < kgSchemaVersion
 
 	if !isAuto {
-		emit("scan", "扫描企微增量消息与媒体", 8, 0, 0, "从只读镜像读取增量消息、群成员与附件元数据")
+		emit("scan", "扫描企微增量消息与媒体", 8, 0, 0, "从只读镜像读取增量消息、组织架构树、群成员与附件元数据")
 	}
 	curCacheDigest := ds.MediaCacheFingerprint()
 	msgs, members, err := ds.ExportKGDelta(ctx, afterLID)
@@ -159,8 +170,8 @@ func runIncrementalSync(
 	}
 
 	// Zero-waste fast-path: skip probing/embedding/checkpointing when no new messages,
-	// no newly cached local files/images, and no pending unembedded nodes exist.
-	if !fullRebuild && len(msgs) == 0 && newlyCachedCount == 0 {
+	// no newly cached local files/images, no v2 metadata upgrade, and no pending unembedded nodes exist.
+	if !fullRebuild && !needsMetaUpgrade && len(msgs) == 0 && newlyCachedCount == 0 {
 		hasPending, perr := hasPendingVectorOrDocWork(ctx, client, cfg)
 		if perr == nil && !hasPending {
 			if curCacheDigest != "" && curCacheDigest != prevCacheDigest {
@@ -194,6 +205,19 @@ func runIncrementalSync(
 		emit("scan", "后台定时增量同步", 10, 0, 0, fmt.Sprintf("发现 %d 条新消息 / %d 个新缓存本地文件，开始增量更新", len(msgs), newlyCachedCount))
 	}
 
+	meta, _ := ds.ExportKGMetadata(ctx)
+	selfUID := meta.SelfUID
+	if selfUID <= 0 {
+		selfUID = ds.SelfUID()
+	}
+	if len(meta.FavoritedMsgLIDs) > 0 {
+		for i := range msgs {
+			if _, ok := meta.FavoritedMsgLIDs[msgs[i].LID]; ok {
+				msgs[i].IsFavorited = true
+			}
+		}
+	}
+
 	maxLID := afterLID
 	for _, m := range msgs {
 		if m.LID > maxLID {
@@ -201,9 +225,12 @@ func runIncrementalSync(
 		}
 	}
 
-	episodes, assets, mentions, replies := buildEpisodesAndAssets(msgs)
+	episodes, assets, mentions, replies := buildEpisodesAndAssets(msgs, selfUID)
 	includeAllMembers := fullRebuild || afterLID == 0
 	if err := upsertGraphDelta(ctx, client, msgs, members, episodes, assets, mentions, replies, includeAllMembers, emit); err != nil {
+		return SyncProgress{}, false, err
+	}
+	if err := syncV2Metadata(ctx, client, meta, needsMetaUpgrade, emit); err != nil {
 		return SyncProgress{}, false, err
 	}
 
@@ -234,8 +261,18 @@ func runIncrementalSync(
 	emit("checkpoint", "持久化图谱快照", 96, 1, 1, "写入增量水位并执行 RelateDB Checkpoint")
 	if _, err := client.Query(ctx, `
 		MERGE (m:SyncMeta {key: 'watermark'})
-		SET m.last_lid = $lid, m.last_sync_unix = $ts, m.cache_digest = $cd
-	`, map[string]any{"lid": maxLID, "ts": nowUnix, "cd": curCacheDigest}); err != nil {
+		SET m.last_lid = $lid,
+		    m.last_sync_unix = $ts,
+		    m.cache_digest = $cd,
+		    m.meta_version = $mv,
+		    m.self_uid = $suid
+	`, map[string]any{
+		"lid":  maxLID,
+		"ts":   nowUnix,
+		"cd":   curCacheDigest,
+		"mv":   kgSchemaVersion,
+		"suid": strconv.FormatInt(selfUID, 10),
+	}); err != nil {
 		return SyncProgress{}, false, err
 	}
 	_ = client.Checkpoint(ctx)
@@ -500,21 +537,41 @@ func upsertGraphDelta(
 	}
 	memberEdges := make([]map[string]any, 0, len(members))
 
-	addPerson := func(uid int64, name, dept string) {
+	addPerson := func(uid int64, name string, deptID int64, dept, l2Dept, job string) {
 		if uid <= 0 {
 			return
 		}
 		k := strconv.FormatInt(uid, 10)
+		did := ""
+		if deptID > 0 {
+			did = strconv.FormatInt(deptID, 10)
+		}
 		if existing, ok := persons[k]; ok {
 			if existing["name"] == "" && name != "" {
-				existing["name"] = name
+				existing["name"] = strings.TrimSpace(name)
 			}
 			if existing["dept"] == "" && dept != "" {
-				existing["dept"] = dept
+				existing["dept"] = strings.TrimSpace(dept)
+			}
+			if existing["dept_id"] == "" && did != "" {
+				existing["dept_id"] = did
+			}
+			if existing["l2_dept"] == "" && l2Dept != "" {
+				existing["l2_dept"] = strings.TrimSpace(l2Dept)
+			}
+			if existing["job"] == "" && job != "" {
+				existing["job"] = strings.TrimSpace(job)
 			}
 			return
 		}
-		persons[k] = map[string]any{"uid": k, "name": strings.TrimSpace(name), "dept": strings.TrimSpace(dept)}
+		persons[k] = map[string]any{
+			"uid":     k,
+			"name":    strings.TrimSpace(name),
+			"dept_id": did,
+			"dept":    strings.TrimSpace(dept),
+			"l2_dept": strings.TrimSpace(l2Dept),
+			"job":     strings.TrimSpace(job),
+		}
 	}
 
 	for _, mem := range members {
@@ -524,19 +581,19 @@ func upsertGraphDelta(
 		if !includeAllMembers && !touchedConvs[mem.ConvLID] {
 			continue
 		}
-		addPerson(mem.UID, mem.Name, mem.Dept)
+		addPerson(mem.UID, mem.Name, mem.DeptID, mem.Dept, mem.L2Dept, mem.Job)
 		memberEdges = append(memberEdges, map[string]any{
 			"uid":     strconv.FormatInt(mem.UID, 10),
 			"conv_id": strconv.FormatInt(mem.ConvLID, 10),
 		})
 	}
 	for _, m := range msgs {
-		addPerson(m.SenderUID, m.SenderName, m.SenderDept)
+		addPerson(m.SenderUID, m.SenderName, m.SenderDeptID, m.SenderDept, m.SenderL2Dept, m.SenderJob)
 		for _, targetUID := range m.MentionUIDs {
-			addPerson(targetUID, "", "")
+			addPerson(targetUID, "", 0, "", "", "")
 		}
 		if m.ReplyToUID > 0 {
-			addPerson(m.ReplyToUID, "", "")
+			addPerson(m.ReplyToUID, "", 0, "", "", "")
 		}
 		if m.ConvLID > 0 {
 			cid := strconv.FormatInt(m.ConvLID, 10)
@@ -561,7 +618,10 @@ func upsertGraphDelta(
 		UNWIND $rows AS r
 		MERGE (p:Person {uid: r.uid})
 		SET p.name = CASE WHEN r.name <> '' THEN r.name WHEN coalesce(p.name, '') <> '' THEN p.name ELSE '成员 ' + r.uid END,
-		    p.dept = CASE WHEN r.dept <> '' THEN r.dept ELSE coalesce(p.dept, '') END
+		    p.dept_id = CASE WHEN r.dept_id <> '' THEN r.dept_id ELSE coalesce(p.dept_id, '') END,
+		    p.dept = CASE WHEN r.dept <> '' THEN r.dept ELSE coalesce(p.dept, '') END,
+		    p.l2_dept = CASE WHEN r.l2_dept <> '' THEN r.l2_dept ELSE coalesce(p.l2_dept, '') END,
+		    p.job = CASE WHEN r.job <> '' THEN r.job ELSE coalesce(p.job, '') END
 	`); err != nil {
 		return err
 	}
@@ -593,6 +653,7 @@ func upsertGraphDelta(
 			"ep_id":             ep.EpID,
 			"conv_id":           ep.ConvID,
 			"conv_title":        ep.ConvTitle,
+			"conv_category":     ep.ConvCategory,
 			"modality":          ep.Modality,
 			"ym":                ep.YM,
 			"start_ts":          ep.StartTS,
@@ -600,6 +661,10 @@ func upsertGraphDelta(
 			"first_msg_lid":     ep.FirstMsgLID,
 			"participant_count": ep.ParticipantCount,
 			"msg_count":         ep.MsgCount,
+			"has_self":          ep.HasSelf,
+			"self_msg_count":    ep.SelfMsgCount,
+			"is_favorited":      ep.IsFavorited,
+			"has_forward":       ep.HasForward,
 			"snippet":           ep.Snippet,
 			"embed_text":        ep.FullText,
 			"fused_image_path":  ep.FusedImagePath,
@@ -621,6 +686,7 @@ func upsertGraphDelta(
 		MERGE (e:Episode {ep_id: r.ep_id})
 		SET e.conv_id = r.conv_id,
 		    e.conv_title = r.conv_title,
+		    e.conv_category = r.conv_category,
 		    e.modality = r.modality,
 		    e.ym = r.ym,
 		    e.start_ts = r.start_ts,
@@ -628,6 +694,10 @@ func upsertGraphDelta(
 		    e.first_msg_lid = r.first_msg_lid,
 		    e.participant_count = r.participant_count,
 		    e.msg_count = r.msg_count,
+		    e.has_self = r.has_self,
+		    e.self_msg_count = r.self_msg_count,
+		    e.is_favorited = r.is_favorited,
+		    e.has_forward = r.has_forward,
 		    e.snippet = r.snippet,
 		    e.embed_text = CASE WHEN e.embedding IS NULL THEN r.embed_text ELSE coalesce(e.embed_text, '') END,
 		    e.fused_image_path = CASE WHEN r.fused_image_path <> '' THEN r.fused_image_path ELSE coalesce(e.fused_image_path, '') END,
@@ -654,8 +724,10 @@ func upsertGraphDelta(
 			"ep_id":          a.EpID,
 			"conv_id":        a.ConvID,
 			"conv_title":     a.ConvTitle,
+			"conv_category":  a.ConvCategory,
 			"sender_uid":     a.SenderUID,
 			"sender_name":    a.SenderName,
+			"sender_l2_dept": a.SenderL2Dept,
 			"msg_lid":        a.MsgLID,
 			"send_time":      a.SendTime,
 			"ym":             a.YM,
@@ -667,6 +739,7 @@ func upsertGraphDelta(
 			"local_path":     a.LocalPath,
 			"audio_wav_path": a.AudioWavPath,
 			"size_bytes":     a.SizeBytes,
+			"is_favorited":   a.IsFavorited,
 			"context_text":   truncateRunes(a.ContextText, 240),
 			"lexical_text":   a.LexicalText,
 		})
@@ -676,8 +749,10 @@ func upsertGraphDelta(
 		MERGE (a:Asset {asset_id: r.asset_id})
 		SET a.conv_id = r.conv_id,
 		    a.conv_title = r.conv_title,
+		    a.conv_category = r.conv_category,
 		    a.sender_uid = r.sender_uid,
 		    a.sender_name = r.sender_name,
+		    a.sender_l2_dept = r.sender_l2_dept,
 		    a.msg_lid = r.msg_lid,
 		    a.send_time = r.send_time,
 		    a.ym = r.ym,
@@ -689,6 +764,7 @@ func upsertGraphDelta(
 		    a.local_path = r.local_path,
 		    a.audio_wav_path = r.audio_wav_path,
 		    a.size_bytes = r.size_bytes,
+		    a.is_favorited = r.is_favorited,
 		    a.context_text = r.context_text,
 		    a.lexical_text = r.lexical_text
 		WITH a, r
@@ -725,6 +801,190 @@ func upsertGraphDelta(
 		SET rel.ts = r.ts
 	`); err != nil {
 		return err
+	}
+	return nil
+}
+
+// syncV2Metadata upserts the organizational Department tree, enriched Person profiles (l2_dept, job),
+// Conversation hygiene flags (is_bot, is_broadcast, self_msg_ratio), favorited badges, and on v1->v2
+// schema upgrades backfills Episode/Asset metadata & cleans obsolete legacy edges without re-embedding.
+func syncV2Metadata(
+	ctx context.Context,
+	client *relateClient,
+	meta SourceMetadata,
+	fullMetaBackfill bool,
+	emit progressEmitter,
+) error {
+	if len(meta.Departments) > 0 {
+		deptRows := make([]map[string]any, 0, len(meta.Departments))
+		parentRows := make([]map[string]any, 0, len(meta.Departments))
+		for _, d := range meta.Departments {
+			if d.DeptID <= 0 {
+				continue
+			}
+			did := strconv.FormatInt(d.DeptID, 10)
+			pid := ""
+			if d.ParentID > 0 {
+				pid = strconv.FormatInt(d.ParentID, 10)
+				parentRows = append(parentRows, map[string]any{"child": did, "parent": pid})
+			}
+			deptRows = append(deptRows, map[string]any{
+				"dept_id":   did,
+				"parent_id": pid,
+				"name":      d.Name,
+				"level":     d.Level,
+				"l2_name":   d.L2Name,
+				"path":      d.Path,
+			})
+		}
+		if err := unwindBatches(ctx, client, deptRows, `
+			UNWIND $rows AS r
+			MERGE (d:Department {dept_id: r.dept_id})
+			SET d.parent_id = r.parent_id,
+			    d.name = r.name,
+			    d.level = r.level,
+			    d.l2_name = r.l2_name,
+			    d.path = r.path
+		`); err != nil {
+			return err
+		}
+		if err := unwindBatches(ctx, client, parentRows, `
+			UNWIND $rows AS r
+			MATCH (p:Department {dept_id: r.parent}), (c:Department {dept_id: r.child})
+			MERGE (p)-[:PARENT_OF]->(c)
+		`); err != nil {
+			return err
+		}
+	}
+
+	if len(meta.Persons) > 0 {
+		pRows := make([]map[string]any, 0, len(meta.Persons))
+		inDeptRows := make([]map[string]any, 0, len(meta.Persons))
+		for _, p := range meta.Persons {
+			if p.UID <= 0 {
+				continue
+			}
+			uid := strconv.FormatInt(p.UID, 10)
+			did := ""
+			if p.DeptID > 0 {
+				did = strconv.FormatInt(p.DeptID, 10)
+				inDeptRows = append(inDeptRows, map[string]any{"uid": uid, "dept_id": did, "job": p.Job})
+			}
+			pRows = append(pRows, map[string]any{
+				"uid":     uid,
+				"name":    strings.TrimSpace(p.Name),
+				"dept_id": did,
+				"dept":    strings.TrimSpace(p.Dept),
+				"l2_dept": strings.TrimSpace(p.L2Dept),
+				"job":     strings.TrimSpace(p.Job),
+			})
+		}
+		if err := unwindBatches(ctx, client, pRows, `
+			UNWIND $rows AS r
+			MATCH (p:Person {uid: r.uid})
+			SET p.name = CASE WHEN r.name <> '' THEN r.name ELSE p.name END,
+			    p.dept_id = CASE WHEN r.dept_id <> '' THEN r.dept_id ELSE coalesce(p.dept_id, '') END,
+			    p.dept = CASE WHEN r.dept <> '' THEN r.dept ELSE coalesce(p.dept, '') END,
+			    p.l2_dept = CASE WHEN r.l2_dept <> '' THEN r.l2_dept ELSE coalesce(p.l2_dept, '') END,
+			    p.job = CASE WHEN r.job <> '' THEN r.job ELSE coalesce(p.job, '') END
+		`); err != nil {
+			return err
+		}
+		if err := unwindBatches(ctx, client, inDeptRows, `
+			UNWIND $rows AS r
+			MATCH (p:Person {uid: r.uid}), (d:Department {dept_id: r.dept_id})
+			MERGE (p)-[rel:IN_DEPT]->(d)
+			SET rel.job = r.job
+		`); err != nil {
+			return err
+		}
+	}
+
+	if len(meta.Conversations) > 0 {
+		cRows := make([]map[string]any, 0, len(meta.Conversations))
+		for _, c := range meta.Conversations {
+			if c.ConvLID <= 0 {
+				continue
+			}
+			cRows = append(cRows, map[string]any{
+				"conv_id":        strconv.FormatInt(c.ConvLID, 10),
+				"title":          c.Title,
+				"category":       c.Category,
+				"is_bot":         c.IsBot,
+				"is_broadcast":   c.IsBroadcast,
+				"is_sticky":      c.IsSticky,
+				"is_exited":      c.IsExited,
+				"member_count":   c.MemberCount,
+				"self_msg_ratio": c.SelfMsgRatio,
+			})
+		}
+		if err := unwindBatches(ctx, client, cRows, `
+			UNWIND $rows AS r
+			MATCH (c:Conversation {conv_id: r.conv_id})
+			SET c.title = CASE WHEN r.title <> '' THEN r.title ELSE c.title END,
+			    c.category = CASE WHEN r.category <> '' THEN r.category ELSE c.category END,
+			    c.is_bot = r.is_bot,
+			    c.is_broadcast = r.is_broadcast,
+			    c.is_sticky = r.is_sticky,
+			    c.is_exited = r.is_exited,
+			    c.member_count = r.member_count,
+			    c.self_msg_ratio = r.self_msg_ratio
+		`); err != nil {
+			return err
+		}
+	}
+
+	if len(meta.FavoritedMsgLIDs) > 0 {
+		favRows := make([]map[string]any, 0, len(meta.FavoritedMsgLIDs))
+		for lid := range meta.FavoritedMsgLIDs {
+			favRows = append(favRows, map[string]any{"msg_lid": strconv.FormatInt(lid, 10)})
+		}
+		_ = unwindBatches(ctx, client, favRows, `
+			UNWIND $rows AS r
+			OPTIONAL MATCH (a:Asset {asset_id: 'asset_' + r.msg_lid})
+			FOREACH (_ IN CASE WHEN a IS NOT NULL THEN [1] ELSE [] END | SET a.is_favorited = true)
+		`)
+		_ = unwindBatches(ctx, client, favRows, `
+			UNWIND $rows AS r
+			OPTIONAL MATCH (e:Episode) WHERE e.first_msg_lid = r.msg_lid
+			FOREACH (_ IN CASE WHEN e IS NOT NULL THEN [1] ELSE [] END | SET e.is_favorited = true)
+		`)
+	}
+
+	if fullMetaBackfill {
+		if emit != nil {
+			emit("graph", "升级 v2 图谱结构与组织层级", 30, 0, 1, "同步 Episode/Asset 视角标记并清理废弃旧边")
+		}
+		// Backfill Episode.conv_category and Asset.conv_category / sender_l2_dept on existing v1 stores in place.
+		_, _ = client.Query(ctx, `
+			MATCH (e:Episode)-[:IN_CONVERSATION]->(c:Conversation)
+			WHERE coalesce(e.conv_category, '') = ''
+			SET e.conv_category = coalesce(c.category, '')
+		`, nil)
+		_, _ = client.Query(ctx, `
+			MATCH (a:Asset)
+			WHERE coalesce(a.conv_category, '') = ''
+			OPTIONAL MATCH (c:Conversation {conv_id: a.conv_id})
+			OPTIONAL MATCH (p:Person {uid: a.sender_uid})
+			SET a.conv_category = coalesce(c.category, ''),
+			    a.sender_l2_dept = coalesce(p.l2_dept, coalesce(p.dept, ''))
+		`, nil)
+		if meta.SelfUID > 0 {
+			selfStr := strconv.FormatInt(meta.SelfUID, 10)
+			_, _ = client.Query(ctx, `
+				MATCH (p:Person {uid: $suid})-[part:PARTICIPATED_IN]->(e:Episode)
+				SET e.has_self = true,
+				    e.self_msg_count = coalesce(part.msg_count, 1)
+			`, map[string]any{"suid": selfStr})
+			_, _ = client.Query(ctx, `
+				MATCH (e:Episode)
+				WHERE e.has_self IS NULL
+				SET e.has_self = false, e.self_msg_count = 0
+			`, nil)
+		}
+		// Remove stale orphaned edges left over from legacy pre-v2 builds.
+		_, _ = client.Query(ctx, `MATCH ()-[r:SAME_MD5]->() DELETE r`, nil)
+		_, _ = client.Query(ctx, `MATCH ()-[r:SAME_STEM_LINEAGE]->() DELETE r`, nil)
 	}
 	return nil
 }
@@ -1300,7 +1560,7 @@ func indexPendingDocuments(
 	return nil
 }
 
-func buildEpisodesAndAssets(msgs []SourceMessage) ([]builtEpisode, []builtAsset, []edgeMention, []edgeReply) {
+func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode, []builtAsset, []edgeMention, []edgeReply) {
 	if len(msgs) == 0 {
 		return nil, nil, nil, nil
 	}
@@ -1354,17 +1614,20 @@ func buildEpisodesAndAssets(msgs []SourceMessage) ([]builtEpisode, []builtAsset,
 
 		for _, w := range windows {
 			var (
-				textParts     []string
-				participants  = make(map[int64]int)
-				winMentions   []edgeMention
-				winReplies    []edgeReply
-				hasMedia      bool
-				fusedImg      string
-				fusedImgTS    int64
-				fusedImgUID   int64
-				firstMsg      = w[0]
-				lastMsg       = w[len(w)-1]
-				convTitle     = strings.TrimSpace(firstMsg.ConvTitle)
+				textParts    []string
+				participants = make(map[int64]int)
+				winMentions  []edgeMention
+				winReplies   []edgeReply
+				hasMedia     bool
+				hasFav       bool
+				hasFwd       bool
+				fusedImg     string
+				fusedImgTS   int64
+				fusedImgUID  int64
+				firstMsg     = w[0]
+				lastMsg      = w[len(w)-1]
+				convTitle    = strings.TrimSpace(firstMsg.ConvTitle)
+				convCat      = firstMsg.ConvCategory
 			)
 			if convTitle == "" {
 				convTitle = "会话 " + convIDStr
@@ -1376,6 +1639,12 @@ func buildEpisodesAndAssets(msgs []SourceMessage) ([]builtEpisode, []builtAsset,
 			for _, m := range w {
 				if m.SenderUID > 0 {
 					participants[m.SenderUID]++
+				}
+				if m.IsFavorited {
+					hasFav = true
+				}
+				if m.HasForward {
+					hasFwd = true
 				}
 				txt := strings.TrimSpace(m.Text)
 				if txt != "" {
@@ -1457,10 +1726,15 @@ func buildEpisodesAndAssets(msgs []SourceMessage) ([]builtEpisode, []builtAsset,
 				snippet = "[多模态媒体消息]"
 			}
 
+			selfMsgCnt := 0
+			if selfUID > 0 {
+				selfMsgCnt = participants[selfUID]
+			}
 			episodes = append(episodes, builtEpisode{
 				EpID:             epID,
 				ConvID:           convIDStr,
 				ConvTitle:        convTitle,
+				ConvCategory:     convCat,
 				Modality:         epModality,
 				YM:               ym,
 				StartTS:          firstMsg.SendTime,
@@ -1468,6 +1742,10 @@ func buildEpisodesAndAssets(msgs []SourceMessage) ([]builtEpisode, []builtAsset,
 				FirstMsgLID:      strconv.FormatInt(firstMsg.LID, 10),
 				ParticipantCount: len(participants),
 				MsgCount:         len(w),
+				HasSelf:          selfMsgCnt > 0,
+				SelfMsgCount:     selfMsgCnt,
+				IsFavorited:      hasFav,
+				HasForward:       hasFwd,
 				Snippet:          snippet,
 				FullText:         truncateRunes(fullText, 1600),
 				LexicalText:      tokenizeLexical(convTitle + " " + truncateRunes(fullText, 1200)),
@@ -1500,8 +1778,10 @@ func buildAssetRecord(
 		EpID:         epID,
 		ConvID:       convIDStr,
 		ConvTitle:    convTitle,
+		ConvCategory: m.ConvCategory,
 		SenderUID:    strconv.FormatInt(m.SenderUID, 10),
 		SenderName:   m.SenderName,
+		SenderL2Dept: m.SenderL2Dept,
 		MsgLID:       strconv.FormatInt(m.LID, 10),
 		SendTime:     m.SendTime,
 		YM:           time.Unix(m.SendTime, 0).In(loc).Format("2006-01"),
@@ -1513,6 +1793,7 @@ func buildAssetRecord(
 		LocalPath:    localPath,
 		AudioWavPath: m.AudioWavPath,
 		SizeBytes:    m.MediaSize,
+		IsFavorited:  m.IsFavorited,
 		ContextText:  txt,
 		LexicalText:  tokenizeLexical(fname + " " + convTitle + " " + txt),
 	}

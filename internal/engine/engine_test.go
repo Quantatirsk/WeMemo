@@ -21,7 +21,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"wememo/internal/analytics"
+	"wememo/internal/glimmer"
 	"wememo/internal/crypto"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
@@ -864,10 +864,10 @@ func TestEngineEndToEndAllModules(t *testing.T) {
 		t.Fatalf("favs[0] jump/media mismatch: %+v", favs[0])
 	}
 
-	// 10. Glimmer Stats
-	yb, err := eng.GetGlimmerStats()
-	if err != nil || yb == nil || yb.Total == 0 {
-		t.Fatalf("GetGlimmerStats failed: err=%v yb=%+v", err, yb)
+	// 10. Glimmer BaseStore
+	yb, err := eng.GetGlimmerBase(false)
+	if err != nil || yb == nil || yb.TotalMessages == 0 {
+		t.Fatalf("GetGlimmerBase failed: err=%v yb=%+v", err, yb)
 	}
 
 	// 11. Concurrency smoke test: parallel reads alongside Reload
@@ -1248,32 +1248,31 @@ func TestSnowflake63BitIDLosslessJSONRoundTrip(t *testing.T) {
 		t.Fatalf("GetOrgChildren(63-bit deptRID) mismatch: %+v", org)
 	}
 
-	// 10. analytics.Stats JSON round-trip preserves exact 63-bit string chatIDs in dmRank/friends/rooms/heat
-	stats, err := eng.GetGlimmerStats()
+	// 10. glimmer.BaseStore JSON round-trip preserves exact 63-bit string chatIDs in people/groups
+	baseStore, err := eng.GetGlimmerBase(false)
 	if err != nil {
-		t.Fatalf("GetGlimmerStats: %v", err)
+		t.Fatalf("GetGlimmerBase: %v", err)
 	}
-	var statsRT analytics.Stats
-	jsonRoundTrip(stats, &statsRT)
-	if statsRT.Version != analytics.CurrentStatsVersion {
-		t.Fatalf("analytics Version = %d, want %d", statsRT.Version, analytics.CurrentStatsVersion)
+	var baseRT glimmer.BaseStore
+	jsonRoundTrip(baseStore, &baseRT)
+	if baseRT.Version != glimmer.ArchiveVersion {
+		t.Fatalf("glimmer Version = %d, want %d", baseRT.Version, glimmer.ArchiveVersion)
 	}
-	y2026 := statsRT.Years["2026"]
-	dmRank := y2026.DMRank
-	if len(dmRank) != 1 || dmRank[0].ChatID != "7553852506404138540" {
-		t.Fatalf("analytics dmRank lost 63-bit string chatID: %+v", dmRank)
+	foundDM := false
+	for _, p := range baseRT.People {
+		if p.ChatID == "7553852506404138540" {
+			foundDM = true
+		}
 	}
-	heat := y2026.Heat
-	if len(heat) != 1 || heat[0].ChatID != "7553852506404138540" {
-		t.Fatalf("analytics heat lost 63-bit string chatID: %+v", heat)
+	if !foundDM {
+		t.Fatalf("glimmer People lost 63-bit string chatID: %+v", baseRT.People)
 	}
-	rooms := y2026.Rooms
 	roomIDs := map[string]bool{}
-	for _, r := range rooms {
-		roomIDs[r.ChatID] = true
+	for _, g := range baseRT.Groups {
+		roomIDs[g.ChatID] = true
 	}
 	if !roomIDs["7553852506404138667"] || !roomIDs["7553852506404138592"] {
-		t.Fatalf("analytics rooms lost colliding 63-bit string chatIDs: %+v", rooms)
+		t.Fatalf("glimmer Groups lost colliding 63-bit string chatIDs: %+v", baseRT.Groups)
 	}
 }
 

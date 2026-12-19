@@ -13,6 +13,7 @@ import (
 
 	"wememo/internal/crypto"
 	"wememo/internal/engine"
+	"wememo/internal/glimmer"
 	"wememo/internal/kg"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
@@ -78,6 +79,7 @@ type Options struct {
 	OnLiveUpdate         func(LiveUpdate)
 	OnOpenExportProgress func(openexport.OpenExportProgress)
 	OnKGSyncProgress     func(kg.SyncProgress)
+	OnGlimmerEnriched    func(glimmer.Archive)
 }
 
 // Controller is the single deep runtime session module owning live mirror lifecycle,
@@ -106,6 +108,10 @@ type Controller struct {
 	revealPathFn         func(string) error
 	onLiveUpdate         func(LiveUpdate)
 	onOpenExportProgress func(openexport.OpenExportProgress)
+	onGlimmerEnriched    func(glimmer.Archive)
+
+	glimmerMu     sync.Mutex
+	glimmerCancel context.CancelFunc
 }
 
 // New creates a session Controller wired to a fresh mirror.Manager and engine.Engine.
@@ -151,6 +157,7 @@ func New(opts Options) *Controller {
 		revealPathFn:         opts.RevealPath,
 		onLiveUpdate:         opts.OnLiveUpdate,
 		onOpenExportProgress: opts.OnOpenExportProgress,
+		onGlimmerEnriched:    opts.OnGlimmerEnriched,
 	}
 }
 
@@ -235,6 +242,7 @@ func (c *Controller) StopWatcher() {
 
 // Shutdown stops background watchers and exports, and closes KG, Engine, and mirror.Manager cleanly.
 func (c *Controller) Shutdown() {
+	c.cancelGlimmerEnrich()
 	c.StopWatcher()
 	c.openExporter.CancelAndWait()
 	if c.kgMgr != nil {

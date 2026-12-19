@@ -3,22 +3,22 @@ package engine
 import (
 	"errors"
 
-	"wememo/internal/analytics"
+	"wememo/internal/glimmer"
 	"wememo/internal/mirror"
 )
 
-// GetGlimmerStats returns Glimmer (拾光) analytics computed directly from mirrored Info.db + Session.db,
-// backed by a fingerprint-keyed JSON cache (< 3 ms warm).
-func (e *Engine) GetGlimmerStats() (*analytics.Stats, error) {
+// GetGlimmerBase returns the full-history Glimmer v5 BaseStore computed directly from mirrored
+// Info.db + Session.db, backed by a fingerprint-keyed JSON cache (< 3 ms warm).
+func (e *Engine) GetGlimmerBase(force bool) (*glimmer.BaseStore, error) {
 	e.mu.RLock()
-	cached := e.glimmerStats
+	cached := e.glimmerBase
 	cachePath := e.insightsCachePath
 	mgr := e.mgr
 	epoch := e.stateEpoch
 	st := e.state
 	e.mu.RUnlock()
 
-	if cached != nil {
+	if !force && cached != nil {
 		return cached, nil
 	}
 	if mgr == nil {
@@ -34,7 +34,6 @@ func (e *Engine) GetGlimmerStats() (*analytics.Stats, error) {
 	}
 	sessDB := mgr.DB(mirror.DBSession)
 
-	// Prefer stable source DB (+WAL) paths so insights.json survives mirror rebuilds across restarts.
 	status := mgr.Status()
 	var fpPaths []string
 	for _, key := range []string{mirror.DBInfo, mirror.DBSession} {
@@ -48,17 +47,17 @@ func (e *Engine) GetGlimmerStats() (*analytics.Stats, error) {
 			fpPaths = append(fpPaths, ds.MirrorPath)
 		}
 	}
-	fingerprint := analytics.ComputeDBFingerprint(fpPaths...)
+	fingerprint := glimmer.ComputeDBFingerprint(fpPaths...)
 
-	stats, err := analytics.LoadOrBuildCache(cachePath, fingerprint, infoDB, sessDB, st.selfUID)
+	store, err := glimmer.LoadOrBuildBaseStore(cachePath, fingerprint, infoDB, sessDB, st.selfUID, force)
 	if err != nil {
 		return nil, err
 	}
 
 	e.mu.Lock()
 	if e.stateEpoch == epoch {
-		e.glimmerStats = stats
+		e.glimmerBase = store
 	}
 	e.mu.Unlock()
-	return stats, nil
+	return store, nil
 }

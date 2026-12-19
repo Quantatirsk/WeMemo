@@ -11,8 +11,8 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"wememo/internal/analytics"
 	"wememo/internal/engine"
+	"wememo/internal/glimmer"
 	"wememo/internal/kg"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
@@ -34,12 +34,6 @@ type JumpTarget struct {
 	MsgLID  string `json:"msgLid"`
 }
 
-// GlimmerPayload supplies real direct-DB analytics to the Glimmer (拾光) UI.
-type GlimmerPayload struct {
-	HasRealData bool             `json:"hasRealData"`
-	Stats       *analytics.Stats `json:"stats,omitempty"`
-}
-
 // Typed MyGo events broadcast from Go to all open desktop windows.
 var (
 	LiveUpdated        = mygo.NewEvent[LiveUpdatePayload]("live:updated")
@@ -47,6 +41,7 @@ var (
 	OpenExportProgress = mygo.NewEvent[openexport.OpenExportProgress]("openexport:progress")
 	PermissionsChanged = mygo.NewEvent[MacPermissionsStatus]("permissions:changed")
 	KGSyncProgress     = mygo.NewEvent[kg.SyncProgress]("kg:progress")
+	GlimmerEnriched    = mygo.NewEvent[glimmer.Archive]("glimmer:enriched")
 )
 
 type nativeServiceConfig struct {
@@ -89,6 +84,9 @@ func newNativeService(cfg nativeServiceConfig) *NativeService {
 		},
 		OnKGSyncProgress: func(p kg.SyncProgress) {
 			_ = KGSyncProgress.Broadcast(p)
+		},
+		OnGlimmerEnriched: func(arc glimmer.Archive) {
+			_ = GlimmerEnriched.Broadcast(arc)
 		},
 	})
 	return &NativeService{ctrl: ctrl}
@@ -206,13 +204,10 @@ func (s *NativeService) ListFavorites(filterType, query string) []engine.Favorit
 	return s.ctrl.Engine().ListFavorites(filterType, query)
 }
 
-// GetGlimmerData loads cached or freshly computed Glimmer (拾光) analytics directly from mirrored SQLite databases.
-func (s *NativeService) GetGlimmerData() GlimmerPayload {
-	stats, err := s.ctrl.Engine().GetGlimmerStats()
-	if err != nil || stats == nil {
-		return GlimmerPayload{HasRealData: false}
-	}
-	return GlimmerPayload{HasRealData: true, Stats: stats}
+// GetGlimmerArchive returns the unified 拾光 v5 archive for scope ("all" or "YYYY"),
+// combining full-history SQLite analytics with optional RelateDB semantic/graph enrichment.
+func (s *NativeService) GetGlimmerArchive(ctx context.Context, scope string, forceRefresh bool) glimmer.Archive {
+	return s.ctrl.GetGlimmerArchive(ctx, scope, forceRefresh)
 }
 
 // InspectZip inspects a ZIP archive's Central Directory after validating localPath strictly inside the WeCom container.
@@ -293,7 +288,7 @@ func (s *NativeService) OpenGlimmer(_ context.Context) error {
 		TitleBarStyle:     mygo.TitleBarHidden,
 		TitleBarHeight:    48,
 		HideWindowButtons: true,
-		BackgroundColor:   "#faf6ef",
+		BackgroundColor:   "#F5EFE3",
 		URL:               "/?view=glimmer",
 	})
 	return nil
@@ -428,20 +423,26 @@ func (s *NativeService) SearchKG(ctx context.Context, req kg.SearchReq) (kg.Sear
 	return s.ctrl.KG().Search(ctx, req)
 }
 
-// GetKGInsights returns SNA collaboration pairs, cross-group bridges, MD5 propagations, and document version lineages.
-func (s *NativeService) GetKGInsights(ctx context.Context) (kg.InsightsResp, error) {
-	return s.ctrl.KG().Insights(ctx)
+// FindKGExperts locates domain experts for a topic using 3-modality fusion (Episode + DocUnit + Asset).
+func (s *NativeService) FindKGExperts(ctx context.Context, topic, year string, limit int) (kg.ExpertResp, error) {
+	return s.ctrl.KG().FindExperts(ctx, topic, year, limit)
 }
 
-// FindKGExperts locates domain experts for a topic using semantic vectors + graph participation.
-func (s *NativeService) FindKGExperts(ctx context.Context, topic string, limit int) (kg.ExpertResp, error) {
-	return s.ctrl.KG().FindExperts(ctx, topic, limit)
+// GetKGIntelligence returns the unified v2 knowledge intelligence snapshot (Louvain cross-modal Topic Dossiers,
+// 6-axis Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance & Semantic Lineages,
+// Multi-Sender File Cascades, and Ego/L2-Dept SNA), backed by sync-versioned precompute caching.
+func (s *NativeService) GetKGIntelligence(ctx context.Context, year, scope string, forceRefresh bool) (kg.IntelligenceResp, error) {
+	return s.ctrl.KG().Intelligence(ctx, year, scope, forceRefresh)
 }
 
-// GetKGSemanticInsights computes Phase 3 Topic Evolution River, 5-Axis Operational Archetype Radar,
-// and Cross-MD5 Visual Near-Duplicates from RelateDB's stored FLOAT16 vectors.
-func (s *NativeService) GetKGSemanticInsights(ctx context.Context, year string) (kg.SemanticInsightsResp, error) {
-	return s.ctrl.KG().SemanticInsights(ctx, year)
+// QueryKGTopicDossier builds an on-demand cross-modal dossier (timeline, docs, images, media, experts) for any topic.
+func (s *NativeService) QueryKGTopicDossier(ctx context.Context, req kg.TopicDossierReq) (kg.TopicDossierResp, error) {
+	return s.ctrl.KG().QueryTopicDossier(ctx, req)
+}
+
+// GetKGPersonCollab builds a real-time colleague relationship intelligence card with shared semantic workstreams.
+func (s *NativeService) GetKGPersonCollab(ctx context.Context, uid, year string) (kg.PersonCollabResp, error) {
+	return s.ctrl.KG().PersonCollab(ctx, uid, year)
 }
 
 // TestKGMCP probes the running local read-only RelateDB Streamable HTTP MCP server (`initialize` + `tools/list`).

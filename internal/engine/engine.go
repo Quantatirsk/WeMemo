@@ -16,7 +16,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"wememo/internal/analytics"
+	"wememo/internal/glimmer"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
 	"wememo/internal/platform"
@@ -138,14 +138,14 @@ type Engine struct {
 	avatarCacheDir    string
 	state             *engineState
 	stateEpoch        uint64
-	glimmerStats     *analytics.Stats
+	glimmerBase      *glimmer.BaseStore
 }
 
 // New constructs a new Engine backed by opts.Manager. Call Open(ctx) before querying.
 func New(opts Options) *Engine {
 	cachePath := strings.TrimSpace(opts.InsightsCachePath)
 	if cachePath == "" {
-		cachePath = analytics.DefaultCachePath()
+		cachePath = glimmer.DefaultBaseCachePath()
 	}
 	avatarCacheDir := strings.TrimSpace(opts.AvatarCacheDir)
 	if avatarCacheDir == "" {
@@ -483,13 +483,13 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			msgCounts, totalMsgs, countsErr = loadMessageCounts(ctx, infoDB)
-			st.selfUID = analytics.DetectSelfUID(infoDB, sessDB)
+			st.selfUID = glimmer.DetectSelfUID(infoDB, sessDB)
 		}()
 	} else if sessDB != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			st.selfUID = analytics.DetectSelfUID(nil, sessDB)
+			st.selfUID = glimmer.DetectSelfUID(nil, sessDB)
 		}()
 	}
 
@@ -542,7 +542,7 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 	e.mu.Lock()
 	e.state = st
 	e.stateEpoch++
-	e.glimmerStats = nil
+	e.glimmerBase = nil
 	e.mu.Unlock()
 	return nil
 }

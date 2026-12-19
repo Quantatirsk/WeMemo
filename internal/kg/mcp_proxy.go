@@ -21,40 +21,58 @@ func GenerateMCPToken() string {
 	return randomSecretHex(32)
 }
 
-const wememoMCPInstructions = `WeMemo (企微拾光) Read-Only Knowledge Graph MCP Gateway (RelateDB v1.7.1 + WeMM-Embedding-Omni-3B).
+const wememoMCPInstructions = `WeMemo (企微拾光) v2 Read-Only Knowledge Graph & Multimodal Intelligence MCP Gateway (RelateDB v1.7 + WeMM-Embedding-Omni-3B).
 
 Tool selection:
-- Use wememo_hybrid_search for semantic, natural-language, keyword, or multimodal (chat episodes, images zero-OCR, voice zero-ASR, videos, PDF/Word/Excel/PPT document chunks) queries. It automatically calls the local WeMM-Omni embedding model and CJK tokenizer.
-- Use wememo_find_experts to find colleagues who know most about a topic, with evidence episodes.
-- Use read_cypher for structured graph analytics (counts, timelines, collaboration networks, MD5 file propagation, exact filters). Always include LIMIT or aggregate.
-- Use get_schema to inspect node labels, properties, and indexes. (Note: get_ontology is not enabled in RelateDB v1.7.1.)
+- Use wememo_hybrid_search for semantic, keyword, or 5-modality (chat episodes, zero-OCR images, zero-ASR audio, videos, PDF/Office document chunks & scanned visual pages) queries. Supports ego_only filtering.
+- Use wememo_find_experts for 3-modality expert discovery fusing chat episodes + DocUnits + assets, separating output-heavy authors from discussion coordinators.
+- Use wememo_topic_dossier to build an instant cross-modal dossier (chronological timeline, linked docs/PDF pages, screenshots, audio/video, and experts) for any project or business topic.
+- Use wememo_person_profile to inspect collaboration history, monthly intensity, semantic workstreams, reply latency, and mutually exchanged files with a specific colleague.
+- Use wememo_workspace_overview to get a cached macro intelligence digest (Louvain project dossiers, 6-axis work archetypes, top ego collaborators, L2 organizational unit collaboration matrix, visual taxonomy, and high-resonance docs).
+- Use read_cypher for custom structured graph analytics (Department hierarchy, exact filters, shortest paths). Always include LIMIT or aggregate.
 
-Critical field semantics for read_cypher:
-- NEVER run CONTAINS or regex on *.lexical_text: it stores internal hashed CJK bigram tokens (tk<hex>) for WeMemo's fulltext index and will return 0 hits for plain Chinese/English text. Use wememo_hybrid_search instead, or filter human-readable properties: Episode.snippet, Asset.file_name, Asset.context_text, Conversation.title, Person.name, DocUnit.snippet.
-- *.embedding holds 512-dim FLOAT16 WeMM-Omni vectors. Do not inspect raw embedding arrays in Cypher; use wememo_hybrid_search for vector similarity.
-- Timestamps (start_ts, end_ts, send_time) are Unix seconds; ym is Beijing time "YYYY-MM".
-- Indexed lookup fields: Person.uid (unique), Person.name, Conversation.conv_id (unique), Conversation.title, Episode.conv_id/ym/modality, Asset.md5/modality/stem, DocUnit.asset_id.`
+Critical field & RelateDB conventions for read_cypher:
+- NEVER run CONTAINS on *.lexical_text (it stores hashed CJK tokens tk<hex>). Use wememo_hybrid_search, or filter Episode.snippet, DocUnit.snippet, Asset.file_name, Conversation.title, Person.name.
+- RelateDB vector.similarity.cosine(a, b) and SEARCH SCORE return Neo4j-rescaled (1 + cos) / 2 in [0, 1], NOT raw [-1, 1].
+- Always push equality filters (conv_id, modality, exact YYYY-MM ym) INLINE into SEARCH ... IN (VECTOR INDEX ... WHERE ...) for 85x-232x speedup.
+- Filter bot/system noise via NOT COALESCE(c.is_bot, false) AND c.category IN ['dm', 'group'].`
 
 const wememoSchemaFieldGuide = `
---- WeMemo Field Semantics & Query Guide ---
-• lexical_text (Episode / Asset / DocUnit): Internal hashed CJK tokens (tk<hex>). DO NOT use CONTAINS on lexical_text — use the wememo_hybrid_search tool for keyword/semantic search, or use Episode.snippet / DocUnit.snippet / Asset.file_name / Asset.context_text / Conversation.title in read_cypher.
-• embedding (Episode / Asset / DocUnit): 512-dim WeMM-Embedding-Omni-3B FLOAT16 vector. Use wememo_hybrid_search or wememo_find_experts instead of querying raw vectors in Cypher.
+--- WeMemo v2 Field Semantics & Graph Schema ---
+• lexical_text (Episode / Asset / DocUnit): Internal hashed CJK tokens (tk<hex>). DO NOT run CONTAINS on lexical_text.
+• embedding (Episode / Asset / DocUnit): 512-dim WeMM-Embedding-Omni-3B FLOAT16 vector. RelateDB vector.similarity.cosine returns (1+cos)/2 in [0,1].
 • Timestamps: start_ts, end_ts, send_time are Unix epoch seconds; ym is Beijing "YYYY-MM".
-• Node labels: Person(uid, name, dept), Conversation(conv_id, title, category), Episode(ep_id, conv_id, conv_title, modality, ym, start_ts, end_ts, first_msg_lid, msg_count, participant_count, snippet), Asset(asset_id, conv_id, conv_title, sender_uid, sender_name, msg_lid, send_time, ym, modality, file_name, file_ext, stem, md5, size_bytes, context_text), DocUnit(unit_id, asset_id, conv_id, conv_title, sender_name, msg_lid, send_time, ym, file_name, unit_kind[text|visual_page|embedded_image], page_num, snippet), SyncMeta(key, last_lid, last_sync_unix, dimensions).
-• Relationships: (Person)-[:MEMBER_OF]->(Conversation), (Person)-[:PARTICIPATED_IN {msg_count}]->(Episode), (Episode)-[:IN_CONVERSATION]->(Conversation), (Person)-[:MENTIONED {ep_id, ts}]->(Person), (Person)-[:REPLIED_TO {ep_id, ts}]->(Person), (Episode)-[:SHARED_ASSET]->(Asset), (Person)-[:SENT_ASSET]->(Asset), (Asset)-[:HAS_UNIT]->(DocUnit).`
+• Node labels:
+  - Department(dept_id, parent_id, name, level, l2_name, path)
+  - Person(uid, name, dept_id, dept, l2_dept, job)
+  - Conversation(conv_id, title, category, is_bot, is_broadcast, is_sticky, is_exited, member_count, self_msg_ratio)
+  - Episode(ep_id, conv_id, conv_title, conv_category, modality, ym, start_ts, end_ts, first_msg_lid, msg_count, participant_count, has_self, self_msg_count, is_favorited, snippet)
+  - Asset(asset_id, conv_id, conv_title, conv_category, sender_uid, sender_name, sender_l2_dept, msg_lid, send_time, ym, modality, file_name, file_ext, stem, md5, size_bytes, is_favorited, context_text)
+  - DocUnit(unit_id, asset_id, conv_id, conv_title, sender_name, msg_lid, send_time, ym, file_name, unit_kind[text|visual_page|embedded_image], page_num, snippet)
+  - SyncMeta(key, last_lid, last_sync_unix, dimensions, schema_version, meta_version, self_uid)
+• Relationships:
+  - (Department)-[:PARENT_OF]->(Department)
+  - (Person)-[:IN_DEPT {job}]->(Department)
+  - (Person)-[:MEMBER_OF]->(Conversation)
+  - (Person)-[:PARTICIPATED_IN {msg_count}]->(Episode)
+  - (Episode)-[:IN_CONVERSATION]->(Conversation)
+  - (Person)-[:MENTIONED {ep_id, ts}]->(Person)
+  - (Person)-[:REPLIED_TO {ep_id, ts}]->(Person)
+  - (Episode)-[:SHARED_ASSET]->(Asset)
+  - (Person)-[:SENT_ASSET]->(Asset)
+  - (Asset)-[:HAS_UNIT]->(DocUnit)`
 
 var reDanglingOntologyRef = regexp.MustCompile(`(?i)\s*Prefer\s+` + "`?" + `get_ontology` + "`?" + `[^.]*\.`)
 
-// mcpGatewayHooks connects WeMemo's semantic/multimodal Go engines to the local MCP gateway.
+// mcpGatewayHooks connects WeMemo's v2 semantic/multimodal/SNA Go engines to the local MCP gateway.
 type mcpGatewayHooks struct {
-	Search      func(ctx context.Context, req SearchReq) (SearchResult, error)
-	FindExperts func(ctx context.Context, topic string, limit int) (ExpertResp, error)
+	Search            func(ctx context.Context, req SearchReq) (SearchResult, error)
+	FindExperts       func(ctx context.Context, topic, year string, limit int) (ExpertResp, error)
+	QueryTopicDossier func(ctx context.Context, req TopicDossierReq) (TopicDossierResp, error)
+	PersonCollab      func(ctx context.Context, uid, year string) (PersonCollabResp, error)
+	Intelligence      func(ctx context.Context, year, scope string, forceRefresh bool) (IntelligenceResp, error)
 }
 
-// mcpProxy fronts RelateDB's private ephemeral read-only MCP server on 127.0.0.1:<port>,
-// blocking DNS rebinding (Host check), browser cross-origin calls (Origin rejection),
-// and unauthenticated local clients (256-bit persistent Bearer token), while enriching the
-// MCP surface with WeMemo's semantic/multimodal search, expert discovery, and schema guide.
 type mcpProxy struct {
 	ln    net.Listener
 	srv   *http.Server
@@ -94,18 +112,24 @@ func startMCPProxy(
 		},
 	}
 
+	isLocalTool := func(name string) bool {
+		switch name {
+		case "wememo_hybrid_search", "wememo_find_experts", "wememo_topic_dossier", "wememo_person_profile", "wememo_workspace_overview":
+			return true
+		default:
+			return false
+		}
+	}
+
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 1. Block DNS rebinding by requiring exact loopback Host header.
 		if _, ok := allowedHosts[strings.ToLower(strings.TrimSpace(r.Host))]; !ok {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		// 2. Reject browser-originated requests entirely (MCP clients are local native processes).
 		if strings.TrimSpace(r.Header.Get("Origin")) != "" {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
-		// 3. Require valid 256-bit Bearer token.
 		auth := strings.TrimSpace(r.Header.Get("Authorization"))
 		const prefix = "Bearer "
 		if !strings.HasPrefix(auth, prefix) {
@@ -130,7 +154,6 @@ func startMCPProxy(
 			return
 		}
 
-		// Inspect JSON-RPC envelope on POST to serve WeMemo domain tools & enrich metadata.
 		var rpcReq struct {
 			JSONRPC string          `json:"jsonrpc"`
 			ID      json.RawMessage `json:"id"`
@@ -152,8 +175,7 @@ func startMCPProxy(
 			}
 		}
 
-		// Local WeMemo domain tools (semantic hybrid search + expert discovery).
-		if rpcReq.Method == "tools/call" && (callName == "wememo_hybrid_search" || callName == "wememo_find_experts") {
+		if rpcReq.Method == "tools/call" && isLocalTool(callName) {
 			if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
 				w.Header().Set("Mcp-Session-Id", sid)
 			}
@@ -278,7 +300,7 @@ func enrichUpstreamMCPResponse(raw []byte, method, callName string, hooks mcpGat
 
 	case "tools/list":
 		tools, _ := result["tools"].([]any)
-		cleaned := make([]any, 0, len(tools)+2)
+		cleaned := make([]any, 0, len(tools)+5)
 		for _, item := range tools {
 			mp, ok := item.(map[string]any)
 			if !ok {
@@ -291,7 +313,7 @@ func enrichUpstreamMCPResponse(raw []byte, method, callName string, hooks mcpGat
 				if desc == "" {
 					desc = "Inspect graph node labels, relationship types, properties, and indexes."
 				}
-				mp["description"] = desc + " Includes WeMemo field semantics (note: lexical_text is hashed internal tokens; use wememo_hybrid_search for semantic/keyword queries)."
+				mp["description"] = desc + " Includes WeMemo v2 field semantics (Department tree, is_bot/has_self flags, and RelateDB (1+cos)/2 cosine scale)."
 			}
 			cleaned = append(cleaned, mp)
 		}
@@ -300,6 +322,15 @@ func enrichUpstreamMCPResponse(raw []byte, method, callName string, hooks mcpGat
 		}
 		if hooks.FindExperts != nil {
 			cleaned = append(cleaned, wememoFindExpertsToolSpec())
+		}
+		if hooks.QueryTopicDossier != nil {
+			cleaned = append(cleaned, wememoTopicDossierToolSpec())
+		}
+		if hooks.PersonCollab != nil {
+			cleaned = append(cleaned, wememoPersonProfileToolSpec())
+		}
+		if hooks.Intelligence != nil {
+			cleaned = append(cleaned, wememoWorkspaceOverviewToolSpec())
 		}
 		result["tools"] = cleaned
 
@@ -322,90 +353,105 @@ func enrichUpstreamMCPResponse(raw []byte, method, callName string, hooks mcpGat
 	return out, true
 }
 
+func readOnlyToolAnnotations() map[string]any {
+	return map[string]any{
+		"readOnlyHint":    true,
+		"destructiveHint": false,
+		"idempotentHint":  true,
+		"openWorldHint":   false,
+	}
+}
+
 func wememoHybridSearchToolSpec() map[string]any {
 	return map[string]any{
 		"name": "wememo_hybrid_search",
-		"description": "Search WeMemo enterprise chat history using WeMM-Embedding-Omni-3B 512-dim semantic vectors fused with CJK fulltext search (WRRF). " +
-			"Covers chat episodes, images (zero-OCR), voice messages (zero-ASR), videos, and indexed document chunks / scanned PDF pages. " +
-			"Prefer this tool over read_cypher CONTAINS for any topic, semantic, keyword, or multimodal lookup.",
+		"description": "Search WeMemo enterprise chat history using WeMM-Embedding-Omni-3B 512-dim vectors fused with CJK fulltext search (WRRF). " +
+			"Covers chat episodes, images (zero-OCR), voice messages (zero-ASR), videos, and indexed document chunks / scanned PDF pages.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"query": map[string]any{
-					"type":        "string",
-					"description": "Natural-language description or keywords to search (Chinese or English).",
-				},
-				"modality": map[string]any{
-					"type":        "string",
-					"enum":        []string{"all", "episode", "image", "audio", "video", "file"},
-					"default":     "all",
-					"description": "Filter by modality: all (default), episode (chat segments), image, audio, video, or file (includes DocUnit chunks & PDF visual pages).",
-				},
-				"mode": map[string]any{
-					"type":        "string",
-					"enum":        []string{"hybrid", "vector", "fulltext"},
-					"default":     "hybrid",
-					"description": "Retrieval mode: hybrid (WRRF vector+fulltext, recommended), vector (pure semantic), or fulltext (CJK bigram BM25).",
-				},
-				"year": map[string]any{
-					"type":        "string",
-					"description": "Optional Beijing year or year-month prefix filter, e.g. '2025' or '2025-08'.",
-				},
-				"conv_id": map[string]any{
-					"type":        "string",
-					"description": "Optional Conversation.conv_id to restrict search to one chat.",
-				},
-				"sender_uid": map[string]any{
-					"type":        "string",
-					"description": "Optional Person.uid to restrict search to one participant.",
-				},
-				"limit": map[string]any{
-					"type":        "integer",
-					"minimum":     1,
-					"maximum":     50,
-					"default":     15,
-					"description": "Maximum ranked hits to return (default 15, max 50).",
-				},
+				"query":      map[string]any{"type": "string", "description": "Natural-language description or keywords (Chinese or English)."},
+				"modality":   map[string]any{"type": "string", "enum": []string{"all", "episode", "image", "audio", "video", "file"}, "default": "all"},
+				"mode":       map[string]any{"type": "string", "enum": []string{"hybrid", "vector", "fulltext"}, "default": "hybrid"},
+				"year":       map[string]any{"type": "string", "description": "Optional Beijing year or YYYY-MM filter, e.g. '2026' or '2026-10'."},
+				"conv_id":    map[string]any{"type": "string", "description": "Optional Conversation.conv_id filter (inline pre-filtered)."},
+				"sender_uid": map[string]any{"type": "string", "description": "Optional Person.uid filter."},
+				"ego_only":   map[string]any{"type": "boolean", "default": false, "description": "When true, restricts Episode recall to conversations the current user participated in."},
+				"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 15},
 			},
 			"required": []string{"query"},
 		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   false,
-		},
+		"annotations": readOnlyToolAnnotations(),
 	}
 }
 
 func wememoFindExpertsToolSpec() map[string]any {
 	return map[string]any{
 		"name": "wememo_find_experts",
-		"description": "Find the top colleagues who discussed a topic most actively in WeMemo chat history, " +
-			"combining semantic vector recall with graph participation and returning evidence episodes.",
+		"description": "Find top domain experts for a topic using 3-modality fusion (Episode + DocUnit + Asset), " +
+			"distinguishing output-heavy document authors (产出型) from discussion coordinators (推进型) and dual contributors (双核型).",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"topic": map[string]any{
-					"type":        "string",
-					"description": "Topic, project name, technology, or domain keyword (e.g. '围串标审计', '供应链结算').",
-				},
-				"limit": map[string]any{
-					"type":        "integer",
-					"minimum":     1,
-					"maximum":     20,
-					"default":     8,
-					"description": "Maximum number of experts to return (default 8, max 20).",
-				},
+				"topic": map[string]any{"type": "string", "description": "Topic, project name, technology, or domain keyword."},
+				"year":  map[string]any{"type": "string", "description": "Optional Beijing year filter (e.g. '2026')."},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
 			},
 			"required": []string{"topic"},
 		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   false,
+		"annotations": readOnlyToolAnnotations(),
+	}
+}
+
+func wememoTopicDossierToolSpec() map[string]any {
+	return map[string]any{
+		"name": "wememo_topic_dossier",
+		"description": "Assemble an instant cross-modal project/topic dossier: chronological discussion timeline, " +
+			"monthly volume, linked documents & scanned PDF pages, related screenshots, audio/video highlights, and 3-modality experts.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "Project, milestone, or business topic to assemble into a cross-modal dossier."},
+				"year":  map[string]any{"type": "string", "description": "Optional Beijing year filter (e.g. '2026')."},
+				"scope": map[string]any{"type": "string", "enum": []string{"ego", "all"}, "default": "ego"},
+				"limit": map[string]any{"type": "integer", "minimum": 5, "maximum": 40, "default": 15},
+			},
+			"required": []string{"query"},
 		},
+		"annotations": readOnlyToolAnnotations(),
+	}
+}
+
+func wememoPersonProfileToolSpec() map[string]any {
+	return map[string]any{
+		"name": "wememo_person_profile",
+		"description": "Inspect collaboration intelligence between the current user and a specific colleague (by Person.uid): " +
+			"monthly intensity curve, directed @/reply counts, median DM reply latency, semantically clustered shared workstreams, and exchanged files.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"uid":  map[string]any{"type": "string", "description": "Colleague Person.uid."},
+				"year": map[string]any{"type": "string", "description": "Optional Beijing year filter (e.g. '2026')."},
+			},
+			"required": []string{"uid"},
+		},
+		"annotations": readOnlyToolAnnotations(),
+	}
+}
+
+func wememoWorkspaceOverviewToolSpec() map[string]any {
+	return map[string]any{
+		"name": "wememo_workspace_overview",
+		"description": "Retrieve the high-level v2 intelligence overview for a year and perspective ('ego' or 'all'): " +
+			"Louvain cross-group project dossiers, 6-axis work archetypes + monthly evolution, top collaborators, L2 organizational collaboration matrix, high-resonance docs, and zero-OCR visual taxonomy summary.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"year":  map[string]any{"type": "string", "description": "Optional Beijing year (e.g. '2026'). Omit for full-archive overview."},
+				"scope": map[string]any{"type": "string", "enum": []string{"ego", "all"}, "default": "ego"},
+			},
+		},
+		"annotations": readOnlyToolAnnotations(),
 	}
 }
 
@@ -477,7 +523,7 @@ func handleLocalWeMemoTool(
 		switch modality {
 		case "", "all", "episode", "image", "audio", "video", "file":
 		default:
-			writeToolResult(nil, fmt.Errorf("invalid modality %q: expected one of all, episode, image, audio, video, file", modality))
+			writeToolResult(nil, fmt.Errorf("invalid modality %q", modality))
 			return
 		}
 		res, err := hooks.Search(ctx, SearchReq{
@@ -487,13 +533,13 @@ func handleLocalWeMemoTool(
 			Year:      strings.TrimSpace(asString(args["year"])),
 			ConvLID:   strings.TrimSpace(asString(args["conv_id"])),
 			SenderUID: strings.TrimSpace(asString(args["sender_uid"])),
+			EgoOnly:   asBool(args["ego_only"]),
 			Limit:     lim,
 		})
 		if err != nil {
 			writeToolResult(nil, err)
 			return
 		}
-		// Strip internal loopback mediaUrl / raw disk path to keep MCP payload clean & token-light.
 		cleanItems := make([]map[string]any, 0, len(res.Items))
 		for _, it := range res.Items {
 			row := map[string]any{
@@ -521,6 +567,9 @@ func handleLocalWeMemoTool(
 			}
 			if it.PageNum > 0 {
 				row["page_num"] = it.PageNum
+			}
+			if it.IsFavorited {
+				row["is_favorited"] = true
 			}
 			if it.MatchReason != "" {
 				row["match_reason"] = it.MatchReason
@@ -554,12 +603,136 @@ func handleLocalWeMemoTool(
 		if lim > 20 {
 			lim = 20
 		}
-		res, err := hooks.FindExperts(ctx, topic, lim)
+		res, err := hooks.FindExperts(ctx, topic, strings.TrimSpace(asString(args["year"])), lim)
 		if err != nil {
 			writeToolResult(nil, err)
 			return
 		}
 		writeToolResult(res, nil)
+
+	case "wememo_topic_dossier":
+		if hooks.QueryTopicDossier == nil {
+			writeToolResult(nil, errors.New("wememo_topic_dossier 未就绪"))
+			return
+		}
+		q := strings.TrimSpace(asString(args["query"]))
+		if q == "" {
+			writeToolResult(nil, errors.New("参数 query 不能为空"))
+			return
+		}
+		lim := asInt(args["limit"])
+		if lim <= 0 {
+			lim = 15
+		}
+		res, err := hooks.QueryTopicDossier(ctx, TopicDossierReq{
+			Query: q,
+			Year:  strings.TrimSpace(asString(args["year"])),
+			Scope: strings.TrimSpace(asString(args["scope"])),
+			Limit: lim,
+		})
+		if err != nil {
+			writeToolResult(nil, err)
+			return
+		}
+		// Strip local disk paths & loopback media URLs before handing to external MCP agents.
+		for i := range res.Docs {
+			res.Docs[i].LocalPath = ""
+			res.Docs[i].MediaURL = ""
+		}
+		for i := range res.Images {
+			res.Images[i].LocalPath = ""
+			res.Images[i].MediaURL = ""
+		}
+		for i := range res.Media {
+			res.Media[i].MediaURL = ""
+		}
+		writeToolResult(res, nil)
+
+	case "wememo_person_profile":
+		if hooks.PersonCollab == nil {
+			writeToolResult(nil, errors.New("wememo_person_profile 未就绪"))
+			return
+		}
+		uid := strings.TrimSpace(asString(args["uid"]))
+		if uid == "" {
+			writeToolResult(nil, errors.New("参数 uid 不能为空"))
+			return
+		}
+		res, err := hooks.PersonCollab(ctx, uid, strings.TrimSpace(asString(args["year"])))
+		if err != nil {
+			writeToolResult(nil, err)
+			return
+		}
+		for i := range res.ExchangedFiles {
+			res.ExchangedFiles[i].LocalPath = ""
+			res.ExchangedFiles[i].MediaURL = ""
+		}
+		for i := range res.ExchangedImages {
+			res.ExchangedImages[i].LocalPath = ""
+			res.ExchangedImages[i].MediaURL = ""
+		}
+		writeToolResult(res, nil)
+
+	case "wememo_workspace_overview":
+		if hooks.Intelligence == nil {
+			writeToolResult(nil, errors.New("wememo_workspace_overview 未就绪"))
+			return
+		}
+		res, err := hooks.Intelligence(ctx, strings.TrimSpace(asString(args["year"])), strings.TrimSpace(asString(args["scope"])), false)
+		if err != nil {
+			writeToolResult(nil, err)
+			return
+		}
+		// Return a token-efficient structured digest without loopback URLs / raw local file paths.
+		topicBriefs := make([]map[string]any, 0, len(res.Topics))
+		for _, t := range res.Topics {
+			docs := make([]string, 0, len(t.TopDocs))
+			for _, d := range t.TopDocs {
+				docs = append(docs, d.FileName)
+			}
+			drivers := make([]string, 0, len(t.Drivers))
+			for _, dr := range t.Drivers {
+				drivers = append(drivers, dr.Name)
+			}
+			topicBriefs = append(topicBriefs, map[string]any{
+				"label":          t.Label,
+				"count":          t.Count,
+				"share":          t.Share,
+				"peak_month":     t.PeakMonth,
+				"top_conv":       t.TopConvTitle,
+				"drivers":        drivers,
+				"top_docs":       docs,
+				"sample_snippet": t.SampleSnippet,
+			})
+		}
+		visSummary := make([]map[string]any, 0, len(res.Assets.VisualTaxonomy))
+		for _, v := range res.Assets.VisualTaxonomy {
+			visSummary = append(visSummary, map[string]any{
+				"key": v.Key, "label": v.Label, "count": v.Count, "share": v.Share,
+			})
+		}
+		topResDocs := make([]map[string]any, 0, min(6, len(res.Assets.DocResonances)))
+		for i := 0; i < len(res.Assets.DocResonances) && i < 6; i++ {
+			d := res.Assets.DocResonances[i]
+			topResDocs = append(topResDocs, map[string]any{
+				"file_name": d.FileName, "tier": d.Tier, "episodes": d.EpisodeCount, "convs": d.ConvCount, "time": d.TimeText,
+			})
+		}
+		writeToolResult(map[string]any{
+			"year":                 res.Year,
+			"scope":                res.Scope,
+			"analyzed_episodes":    res.AnalyzedEpisodes,
+			"noise_filtered_count": res.NoiseFilteredCount,
+			"topics":               topicBriefs,
+			"archetypes":           res.Archetypes,
+			"top_collaborators":    res.SNA.Collaborators[:min(8, len(res.SNA.Collaborators))],
+			"top_brokers":          res.SNA.Brokers[:min(6, len(res.SNA.Brokers))],
+			"dept_matrix":          res.SNA.DeptMatrix[:min(8, len(res.SNA.DeptMatrix))],
+			"visual_taxonomy":      visSummary,
+			"resonance_summary":    res.Assets.ResonanceSummary,
+			"top_resonance_docs":   topResDocs,
+			"cache_hit":            res.CacheHit,
+		}, nil)
 
 	default:
 		writeToolResult(nil, fmt.Errorf("unknown local tool: %s", name))
