@@ -16,6 +16,8 @@ resources/*-*/relate
 resources/*-*/relate.exe
 resources/*-*/wememo-anydoc
 resources/*-*/wememo-anydoc.exe
+resources/*-*/wememo-agent
+resources/*-*/wememo-agent.exe
 resources/*-*/*.tmp
 
 # Rust build artifacts
