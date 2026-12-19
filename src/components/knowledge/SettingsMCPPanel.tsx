@@ -504,7 +504,7 @@ export function SettingsMCPPanel({
             </label>
           )}
           <label className="space-y-1 block md:col-span-2">
-            <span className="text-[#4b5563] font-medium">定时自动增量同步与新缓存补算</span>
+            <span className="text-[#4b5563] font-medium">定时自动同步与新缓存补算</span>
             <select
               value={cfgDraft.autoSyncMinutes ?? 30}
               onChange={(e) => onChangeDraft({ ...cfgDraft, autoSyncMinutes: Number(e.target.value) })}
@@ -513,7 +513,7 @@ export function SettingsMCPPanel({
               <option value={30}>每 30 分钟（推荐 · 自动发现新消息与后续下载到本地的图片/文件并补做向量化）</option>
               <option value={15}>每 15 分钟</option>
               <option value={60}>每 60 分钟</option>
-              <option value={-1}>关闭（仅手动点击增量同步）</option>
+              <option value={-1}>关闭（仅手动点击同步）</option>
             </select>
           </label>
         </div>
@@ -674,7 +674,7 @@ export function SettingsMCPPanel({
             </div>
             {status?.config?.enabled && (status.config.autoSyncMinutes ?? 30) > 0 && !status?.indexMismatch && (
               <div className="text-[#2563eb]">
-                定时自动增量：每 {status.config.autoSyncMinutes} 分钟检查新消息与新缓存文件
+                定时自动同步：每 {status.config.autoSyncMinutes} 分钟检查新消息与新缓存文件
                 {status.nextAutoSyncText ? ` · 下次检查 ${status.nextAutoSyncText}` : ""}
               </div>
             )}

@@ -206,7 +206,7 @@ func runIncrementalSync(
 	}
 
 	if isAuto {
-		emit("scan", "后台定时增量同步", 10, 0, 0, fmt.Sprintf("发现 %d 条新消息 / %d 个新缓存本地文件，开始增量更新", len(msgs), newlyCachedCount))
+		emit("scan", "后台定时同步", 10, 0, 0, fmt.Sprintf("发现 %d 条新消息 / %d 个新缓存本地文件，开始更新", len(msgs), newlyCachedCount))
 	}
 
 	meta, _ := ds.ExportKGMetadata(ctx)

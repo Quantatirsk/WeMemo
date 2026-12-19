@@ -277,7 +277,7 @@ export function SearchPanel({
           <div className="text-[13px] font-medium text-[#374151]">
             {hasVectors
               ? "知识图谱已就绪，试试这些全模态与文档跨模态查询："
-              : "图谱已启动，点击右上角「增量同步」构建多模态向量索引"}
+              : "图谱尚未同步，点击右上角「开始同步」构建多模态向量索引"}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {["最近讨论的方案评审", "架构图截图", "合同与预算 PDF", "昨天说的语音安排"].map((sample) => (

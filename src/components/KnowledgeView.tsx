@@ -187,8 +187,8 @@ export function KnowledgeView({
 					text: next.config.enabled
 						? next.state === "empty"
 							? next.endpointHealthy
-								? `配置已保存 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms) · 图谱当前为空，点击「增量同步」即可按新配置新建`
-								: "配置已保存 · 图谱当前为空（点击「增量同步」即可按新配置新建）"
+								? `配置已保存 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms) · 图谱当前为空，点击「开始同步」即可按新配置构建`
+								: "配置已保存 · 图谱当前为空（点击「开始同步」即可按新配置构建）"
 							: next.endpointHealthy
 								? `配置已保存 · RelateDB 已就绪 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms)`
 								: "配置已保存 · RelateDB 已就绪（向量服务暂不可达，已启用全文降级）"
@@ -228,19 +228,20 @@ export function KnowledgeView({
 	};
 
 	const handleStartSync = async (fullRebuild = false) => {
-		setNotice({ tone: "info", text: fullRebuild ? "正在清空旧图谱与向量并启动全量重建…" : "正在启动增量图谱与多模态同步…" });
+		setNotice({ tone: "info", text: fullRebuild ? "正在清空旧图谱与向量并启动全量重建…" : "正在启动图谱与多模态向量同步…" });
 		try {
+			const shouldPersistDraft = fullRebuild || status?.state === "empty" || status?.state === "disabled";
+			if (shouldPersistDraft && cfgDraft) {
+				const saved = await NativeService.saveKGConfig({ ...cfgDraft, enabled: true });
+				setStatus(saved);
+				setCfgDraft(saved.config);
+			}
 			if (fullRebuild) {
-				if (cfgDraft) {
-					const saved = await NativeService.saveKGConfig({ ...cfgDraft, enabled: true });
-					setStatus(saved);
-					setCfgDraft(saved.config);
-				}
 				setIntel(null);
 				intelLoadedKeyRef.current = "";
 			}
 			await NativeService.startKGSync(fullRebuild);
-			if (fullRebuild) {
+			if (shouldPersistDraft) {
 				void loadStatus(false);
 			}
 		} catch (e) {
@@ -385,7 +386,9 @@ export function KnowledgeView({
 							className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
 						>
 							<RefreshCw className="w-3.5 h-3.5" />
-							增量同步
+							{!status || status.state === "empty" || status.state === "disabled" || status.counts.episodes === 0
+								? "开始同步"
+								: "同步图谱"}
 						</button>
 					)}
 				</div>

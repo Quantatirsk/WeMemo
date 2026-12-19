@@ -827,7 +827,7 @@ func (m *Manager) launchSync(
 	prevState := m.syncState
 	var initProg SyncProgress
 	if !isAuto {
-		stageLabel := "开始增量同步"
+		stageLabel := "开始同步图谱"
 		if fullRebuild {
 			stageLabel = "清空旧库并全量重建"
 		}

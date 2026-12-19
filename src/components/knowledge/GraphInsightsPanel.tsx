@@ -270,7 +270,7 @@ export function GraphInsightsPanel({
 				</div>
 			) : !intel || !intel.ready ? (
 				<div className="rounded-xl border border-dashed border-[#d1d5db] bg-white py-14 px-6 text-center text-[13px] text-[#6b7280]">
-					暂无足够已向量化的图谱数据，请先点击右上角「增量同步」。
+					暂无足够已向量化的图谱数据，请先点击右上角「开始同步」。
 				</div>
 			) : (
 				<>
