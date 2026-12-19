@@ -285,3 +285,157 @@ export function buildYearCalendarGrid(yearStr: string, dayCalendar: Record<strin
   }
   return { weeks, maxDay };
 }
+
+export interface PlacedCloudWord {
+  word: string;
+  count: number;
+  rank: number;
+  norm: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  fontWeight: number;
+}
+
+export interface WordCloudResult {
+  words: PlacedCloudWord[];
+  halfW: number;
+  halfH: number;
+}
+
+function estimateWordWidth(text: string, fontSize: number): number {
+  let units = 0;
+  for (const ch of Array.from(text)) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp > 0x2e7f) {
+      units += 1.04;
+    } else if (/[A-Z]/.test(ch)) {
+      units += 0.68;
+    } else {
+      units += 0.56;
+    }
+  }
+  return Math.max(fontSize * 0.92, units * fontSize);
+}
+
+/**
+ * Deterministic center-outward Archimedean elliptical spiral word-cloud layout.
+ * Places the highest-frequency word at (0, 0) with the largest font size, and spirals
+ * remaining words outward in golden-angle phase order without bounding-box overlap.
+ */
+export function wordCloudLayout(
+  items: ReadonlyArray<{ word: string; count: number }>,
+  opts: { maxWords?: number; minFont?: number; maxFont?: number; aspect?: number } = {},
+): WordCloudResult {
+  const maxWords = opts.maxWords ?? 44;
+  const minFont = opts.minFont ?? 13;
+  const maxFont = opts.maxFont ?? 48;
+  const aspect = opts.aspect ?? 1.92;
+
+  const cleaned = items
+    .filter((it) => Boolean(it?.word?.trim()) && (it.count ?? 0) > 0)
+    .slice()
+    .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word, "zh"))
+    .slice(0, maxWords);
+
+  if (cleaned.length === 0) {
+    return { words: [], halfW: 260, halfH: 135 };
+  }
+
+  const maxC = cleaned[0].count;
+  const minC = cleaned[cleaned.length - 1].count;
+  const span = Math.max(1, maxC - minC);
+
+  const boxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+  const placed: PlacedCloudWord[] = [];
+  let frontierR = 0;
+
+  const collides = (x0: number, y0: number, x1: number, y1: number) => {
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  cleaned.forEach((item, rank) => {
+    const linear = cleaned.length === 1 || maxC === minC ? 1 : (item.count - minC) / span;
+    const rankDecay = Math.pow(1 - rank / Math.max(1, cleaned.length), 1.55);
+    const norm = rank === 0 ? 1 : Math.min(0.74, Math.pow(linear, 0.82) * 0.56 + rankDecay * 0.22);
+    const fontSize = +(minFont + norm * (maxFont - minFont)).toFixed(1);
+    const fontWeight = rank === 0 ? 700 : rank <= 3 || norm >= 0.48 ? 600 : 400;
+
+    const w = estimateWordWidth(item.word, fontSize);
+    const h = fontSize * 1.12;
+    const padX = 5.5 + fontSize * 0.1;
+    const padY = 3 + fontSize * 0.07;
+    const hw = w / 2 + padX;
+    const hh = h / 2 + padY;
+
+    let chosenX = 0;
+    let chosenY = 0;
+    let placedR = 0;
+
+    if (rank > 0) {
+      // Golden-angle phase distributes words evenly around all 360° while monotonic frontierR
+      // prevents smaller later words from sneaking back into inner pockets near the center word.
+      const startAngle = rank * 2.39996323;
+      const spiralB = 4.6 / (2 * Math.PI);
+      const r0 = Math.max(6, frontierR);
+      let deltaTheta = 0;
+      for (let step = 0; step < 4000; step++) {
+        const r = r0 + spiralB * deltaTheta;
+        const theta = startAngle + deltaTheta;
+        const cx = r * aspect * Math.cos(theta);
+        const cy = r * Math.sin(theta);
+        if (!collides(cx - hw, cy - hh, cx + hw, cy + hh)) {
+          chosenX = cx;
+          chosenY = cy;
+          placedR = r;
+          break;
+        }
+        deltaTheta += 3.4 / Math.max(10, r);
+      }
+      frontierR = Math.max(frontierR, placedR * 0.86);
+    } else {
+      frontierR = hh * 0.9;
+    }
+
+    boxes.push({
+      x0: chosenX - hw,
+      y0: chosenY - hh,
+      x1: chosenX + hw,
+      y1: chosenY + hh,
+    });
+
+    placed.push({
+      word: item.word,
+      count: item.count,
+      rank,
+      norm,
+      x: +chosenX.toFixed(1),
+      y: +chosenY.toFixed(1),
+      width: +w.toFixed(1),
+      height: +h.toFixed(1),
+      fontSize,
+      fontWeight,
+    });
+  });
+
+  let maxAbsX = 180;
+  let maxAbsY = 95;
+  for (const p of placed) {
+    maxAbsX = Math.max(maxAbsX, Math.abs(p.x) + p.width / 2);
+    maxAbsY = Math.max(maxAbsY, Math.abs(p.y) + p.height / 2);
+  }
+
+  return {
+    words: placed,
+    halfW: Math.ceil(maxAbsX + 18),
+    halfH: Math.ceil(maxAbsY + 16),
+  };
+}

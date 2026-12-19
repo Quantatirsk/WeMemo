@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ArrowLeft, ArrowUpRight, Loader2, RefreshCw, Search, X } from "lucide-react";
 
 import { events, NativeService, type Archive, type SearchHit } from "../mygo";
+import type { LightboxTarget } from "../lib/previewTypes";
 import { TrafficLights } from "../components/TrafficLights";
 import { PersonCollabDrawer } from "../components/knowledge/PersonCollabDrawer";
 import { ErasChapter, RhythmChapter } from "./chapters/ErasRhythm";
@@ -13,9 +14,12 @@ import { ALMANAC, CHAPTER_DEFS, MONO, SERIF, capabilitySummary, fmtNum } from ".
 
 export interface GlimmerViewProps {
   active?: boolean;
+  backLabel?: string;
   onBack?: () => void;
   onJumpToChat?: (convLid: string, msgLid?: string) => void;
   onOpenKnowledge?: () => void;
+  onOpenLightbox?: (target: LightboxTarget) => void;
+  onSelectUser?: (uid: string) => void;
 }
 
 interface WordDrilldown {
@@ -25,7 +29,15 @@ interface WordDrilldown {
   hits: SearchHit[];
 }
 
-export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowledge }: GlimmerViewProps = {}) {
+export function GlimmerView({
+  active = true,
+  backLabel = "返回拾光图谱",
+  onBack,
+  onJumpToChat,
+  onOpenKnowledge,
+  onOpenLightbox,
+  onSelectUser,
+}: GlimmerViewProps = {}) {
   const [scope, setScope] = useState<string>("all");
   const [archive, setArchive] = useState<Archive | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -196,7 +208,7 @@ export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowled
               style={{ color: ALMANAC.muted, fontFamily: SERIF }}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              返回消息
+              {backLabel}
             </button>
           )}
           <button
@@ -292,7 +304,7 @@ export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowled
                 className="mt-1 inline-flex items-center gap-1 text-[11px] underline underline-offset-2 cursor-pointer"
                 style={{ color: ALMANAC.red }}
               >
-                前往知识图谱配置 / 同步 →
+                前往开启深度分析 →
               </button>
             )}
             <div className="text-[9.5px] pt-1" style={{ fontFamily: MONO }}>
@@ -311,14 +323,14 @@ export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowled
             <Loader2 className="w-6 h-6 animate-spin" style={{ color: ALMANAC.red }} />
             <div className="text-[15px]">正在翻开时光档案馆…</div>
             <div className="text-[12px]" style={{ color: ALMANAC.muted }}>
-              首次加载正在顺序扫描本地数据库并融合图谱语义
+              首次打开正在整理本地历史记录
             </div>
           </div>
         ) : !archive || !archive.hasData ? (
           <div className="h-[80%] flex flex-col items-center justify-center gap-3 px-8 text-center" style={{ fontFamily: SERIF }}>
             <div className="text-[24px] font-semibold">尚无可用的聊天档案</div>
             <p className="text-[13.5px] max-w-[420px] leading-7" style={{ color: ALMANAC.muted }}>
-              {archive?.capability?.note || "请先在主界面完成本地只读镜像解密后，再回来打开拾光时光档案馆。"}
+              {archive?.capability?.note || "请先在主界面完成本地连接后，再回来打开拾光档案馆。"}
             </p>
             {onBack && (
               <button
@@ -395,6 +407,7 @@ export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowled
       <PersonCollabDrawer
         uid={drawerPerson?.uid ?? null}
         year={scope === "all" ? "" : scope}
+        parentActive={active}
         kgAvailable={archive ? archive.capability.level !== "base" : false}
         fallbackPerson={
           drawerPerson
@@ -403,6 +416,11 @@ export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowled
         }
         onClose={() => setDrawerPerson(null)}
         onJumpToMessage={(convLid, msgLid) => handleJumpToChat(convLid, msgLid)}
+        onOpenUserProfile={onSelectUser}
+        onPreviewFile={(t) => {
+          if (t.localPath) handleOpenFile(t.localPath);
+        }}
+        onOpenLightbox={onOpenLightbox}
       />
 
       {/* Lexicon Word Drilldown Sheet */}
@@ -457,11 +475,11 @@ export function GlimmerView({ active = true, onBack, onJumpToChat, onOpenKnowled
                     className="w-full text-left p-3 border hover:bg-[#EDE4D1] transition-colors cursor-pointer"
                     style={{ background: ALMANAC.card, borderColor: ALMANAC.ruleSoft }}
                   >
-                    <div className="flex items-baseline justify-between text-[11px]" style={{ color: ALMANAC.muted }}>
-                      <span className="font-medium" style={{ color: ALMANAC.ink, fontFamily: SERIF }}>
+                    <div className="flex items-baseline justify-between gap-2 text-[11px]" style={{ color: ALMANAC.muted }}>
+                      <span className="font-medium truncate" style={{ color: ALMANAC.ink, fontFamily: SERIF }}>
                         {h.title} · {h.sender}
                       </span>
-                      <span style={{ fontFamily: MONO }}>
+                      <span className="shrink-0 whitespace-nowrap" style={{ fontFamily: MONO }}>
                         {h.timeText}
                         <ArrowUpRight className="inline w-3 h-3 ml-1" style={{ color: ALMANAC.red }} />
                       </span>

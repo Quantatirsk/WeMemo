@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
-import { Download, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Loader2 } from "lucide-react";
 import { toPng } from "html-to-image";
-import type { Archive } from "../../mygo";
+import { NativeService, type Archive } from "../../mygo";
 import { ChapterFrame } from "../ChapterFrame";
 import { ALMANAC, MONO, SERIF } from "../theme";
 
@@ -13,30 +13,36 @@ interface Props {
 export function SignatureChapter({ archive, onUpgrade }: Props) {
   const sig = archive.signature;
   const cardRef = useRef<HTMLDivElement>(null);
-  const [exporting, setExporting] = useState(false);
-  const [exportedHint, setExportedHint] = useState("");
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [copyErr, setCopyErr] = useState("");
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleExportPng = async () => {
-    if (!cardRef.current || exporting) return;
-    setExporting(true);
-    setExportedHint("");
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyPng = async () => {
+    if (!cardRef.current || copying) return;
+    setCopying(true);
+    setCopyErr("");
     try {
       const dataUrl = await toPng(cardRef.current, {
         pixelRatio: 2,
         backgroundColor: ALMANAC.card,
         cacheBust: true,
       });
-      const a = document.createElement("a");
-      a.href = dataUrl;
-      a.download = `企微拾光-${archive.scope === "all" ? "全历史档案" : archive.scope}.png`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setExportedHint("已生成高清 PNG（2×）");
+      await NativeService.copyImageToClipboard(dataUrl);
+      setCopied(true);
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = setTimeout(() => setCopied(false), 2400);
     } catch (e) {
-      setExportedHint(`导出失败：${String(e)}`);
+      setCopied(false);
+      setCopyErr(`复制失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      setExporting(false);
+      setCopying(false);
     }
   };
 
@@ -57,7 +63,7 @@ export function SignatureChapter({ archive, onUpgrade }: Props) {
       onUpgrade={onUpgrade}
     >
       <div className="flex flex-col lg:flex-row items-start gap-10">
-        {/* Exportable Ex-Libris Archival Card */}
+        {/* Copyable Ex-Libris Archival Card */}
         <div
           ref={cardRef}
           className="relative w-full max-w-[540px] p-9 border-[1.5px] shrink-0"
@@ -119,21 +125,30 @@ export function SignatureChapter({ archive, onUpgrade }: Props) {
 
         <div className="pt-2 max-w-[360px] text-[14px] leading-7" style={{ fontFamily: SERIF, color: ALMANAC.inkSoft }}>
           <p>
-            档案卡以藏书票为母题：双线边框、朱红印章与衬线数字。顶部切换「全部历史」或任意单年后，可分别导出对应的全历史年鉴卡或年度印记卡。
+            档案卡以藏书票为母题：双线边框、朱红印章与衬线数字。顶部切换「全部历史」或任意单年后，可一键复制对应的全历史年鉴卡或年度印记卡，直接粘贴至聊天或文档。
           </p>
           <button
             type="button"
-            disabled={exporting}
-            onClick={() => void handleExportPng()}
-            className="mt-5 px-5 py-2.5 text-[13px] tracking-[0.18em] border-[1.5px] inline-flex items-center gap-2 hover:bg-[#221D17] hover:text-[#F5EFE3] disabled:opacity-50 transition-colors cursor-pointer"
-            style={{ borderColor: ALMANAC.ink, color: ALMANAC.ink }}
+            disabled={copying}
+            onClick={() => void handleCopyPng()}
+            className={`mt-5 px-5 py-2.5 text-[13px] tracking-[0.16em] border-[1.5px] inline-flex items-center gap-2 transition-all duration-150 cursor-pointer select-none active:scale-[0.98] disabled:opacity-55 ${
+              copied
+                ? "border-[#2A6F68] bg-[#E6EFEA] text-[#1F5A54]"
+                : "border-[#2A241D] bg-[#FBF6EC] text-[#1F1B16] hover:bg-[#EDE3CF] active:bg-[#E1D4BA]"
+            }`}
           >
-            {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-            导出高清 PNG
+            {copying ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : copied ? (
+              <Check className="w-4 h-4" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+            {copying ? "正在复制图片…" : copied ? "已复制高清图片" : "复制高清图片"}
           </button>
-          {exportedHint && (
-            <div className="mt-2.5 text-[12px]" style={{ color: ALMANAC.teal }}>
-              {exportedHint}
+          {copyErr && (
+            <div className="mt-2.5 text-[12px]" style={{ color: ALMANAC.red }}>
+              {copyErr}
             </div>
           )}
         </div>

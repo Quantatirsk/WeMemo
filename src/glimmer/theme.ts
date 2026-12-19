@@ -70,11 +70,11 @@ export function sourceMeta(src: string | undefined): {
 } {
   switch (src) {
     case "semantic":
-      return { label: "语义完整", color: ALMANAC.teal, degraded: false };
+      return { label: "深度分析", color: ALMANAC.teal, degraded: false };
     case "graph":
-      return { label: "图谱离线", color: ALMANAC.ochre, degraded: true };
+      return { label: "已建索引", color: ALMANAC.ochre, degraded: true };
     case "approx":
-      return { label: "词典近似", color: ALMANAC.plum, degraded: true };
+      return { label: "关键词估算", color: ALMANAC.plum, degraded: true };
     default:
       return { label: "基础统计", color: ALMANAC.muted, degraded: true };
   }
@@ -87,10 +87,10 @@ export function capabilitySummary(level: string | undefined): {
 } {
   switch (level) {
     case "semantic":
-      return { title: "语义完整 · 图谱与向量在线", dot: ALMANAC.teal, badge: "L3" };
+      return { title: "深度洞察 · 智能分析已就绪", dot: ALMANAC.teal, badge: "L3" };
     case "graph":
-      return { title: "图谱离线 · 已存向量与本地锚点", dot: ALMANAC.ochre, badge: "L2" };
+      return { title: "离线洞察 · 使用已建索引数据", dot: ALMANAC.ochre, badge: "L2" };
     default:
-      return { title: "基础统计 · 纯本地 SQLite 引擎", dot: ALMANAC.muted, badge: "L1" };
+      return { title: "基础统计 · 本地历史直读", dot: ALMANAC.muted, badge: "L1" };
   }
 }

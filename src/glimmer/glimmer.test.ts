@@ -7,6 +7,7 @@ import {
   seriesPaths,
   streamLayers,
   wobblyCircle,
+  wordCloudLayout,
   yearRings,
 } from "./charts";
 import { capabilitySummary, fmtSecDuration, sourceMeta } from "./theme";
@@ -75,7 +76,43 @@ describe("glimmer v5 chart geometry & theme helpers", () => {
     expect(capabilitySummary("graph").badge).toBe("L2");
     expect(capabilitySummary("base").badge).toBe("L1");
     expect(sourceMeta("semantic").degraded).toBe(false);
-    expect(sourceMeta("approx").label).toBe("词典近似");
+    expect(sourceMeta("approx").label).toBe("关键词估算");
     expect(fmtSecDuration(185)).toBe("3分");
+  });
+
+  test("places word cloud radially from largest centered word outward without overlaps", () => {
+    const sample = [
+      "审计", "李处", "主任", "问题", "项目", "郭处", "系统", "资料",
+      "三峡", "工作", "集团", "公司", "中心", "会议", "管理", "领导", "提供",
+      "单位", "报告", "文件", "联系", "意见", "时间", "信息", "业务", "材料", "要求",
+      "反馈", "平台", "模型", "需求", "帮忙", "整改", "沟通", "流程", "人员",
+    ].map((word, idx) => ({ word, count: 500 - idx * 12 }));
+
+    const res = wordCloudLayout(sample);
+    expect(res.words.length).toBe(sample.length);
+    // Highest-frequency word sits dead-center at (0, 0) with largest font
+    expect(res.words[0].word).toBe("审计");
+    expect(res.words[0].x).toBe(0);
+    expect(res.words[0].y).toBe(0);
+    expect(res.words[0].fontSize).toBeGreaterThan(res.words[1].fontSize);
+    expect(res.words[1].fontSize).toBeGreaterThan(res.words[res.words.length - 1].fontSize);
+
+    // Outer words sit further from center than inner words
+    const innerDist =
+      res.words.slice(1, 6).reduce((acc, w) => acc + Math.hypot(w.x, w.y), 0) / 5;
+    const outerDist =
+      res.words.slice(-6).reduce((acc, w) => acc + Math.hypot(w.x, w.y), 0) / 6;
+    expect(outerDist).toBeGreaterThan(innerDist);
+
+    // Pairwise glyph bounding boxes never overlap
+    for (let i = 0; i < res.words.length; i++) {
+      const a = res.words[i];
+      for (let j = i + 1; j < res.words.length; j++) {
+        const b = res.words[j];
+        const overlapX = Math.abs(a.x - b.x) < (a.width + b.width) / 2;
+        const overlapY = Math.abs(a.y - b.y) < (a.height + b.height) / 2;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
   });
 });

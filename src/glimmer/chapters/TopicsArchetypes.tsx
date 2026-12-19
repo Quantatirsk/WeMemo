@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowUpRight, FileText, Image as ImageIcon } from "lucide-react";
 import type { Archive } from "../../mygo";
 import { ChapterFrame } from "../ChapterFrame";
+import { DialogueSnippet } from "../../components/DialogueSnippet";
 import { radarAxis, radarPoints, streamLayers } from "../charts";
 import { ALMANAC, EARTH_PALETTE, MONO, SERIF } from "../theme";
 
@@ -29,9 +30,29 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
     return streamLayers(series, W, H);
   }, [topics, months]);
 
-  const focusedIdx = hoverIdx ?? Math.min(activeIdx, Math.max(0, topics.length - 1));
-  const focused = topics[focusedIdx];
+  const selectedIdx = Math.min(activeIdx, Math.max(0, topics.length - 1));
+  const focused = topics[selectedIdx];
   const yearsTick = Array.from(new Set(months.map((m) => m.slice(0, 4))));
+
+  const visibleRiverLabels = useMemo(() => {
+    const placed: Array<{ x: number; y: number }> = [];
+    const ordered = [...layers].sort((a, b) => {
+      if (a.key === selectedIdx) return -1;
+      if (b.key === selectedIdx) return 1;
+      return b.thickness - a.thickness;
+    });
+    const keep = new Set<number>();
+    for (const l of ordered) {
+      const minThick = l.key === selectedIdx ? 12 : 20;
+      if (l.thickness <= minThick) continue;
+      if (l.key !== selectedIdx && placed.some((p) => Math.abs(p.x - l.labelX) < 125 && Math.abs(p.y - l.labelY) < 16)) {
+        continue;
+      }
+      keep.add(l.key);
+      placed.push({ x: l.labelX, y: l.labelY });
+    }
+    return keep;
+  }, [layers, selectedIdx]);
 
   const statusColor = (st: string) => {
     switch (st) {
@@ -68,46 +89,56 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
 
       {topics.length === 0 ? (
         <div className="p-8 border text-center text-[13.5px] italic" style={{ borderColor: ALMANAC.rule, color: ALMANAC.muted }}>
-          当前时间范围内暂未聚出足够规模的主题社区。
+          当前时间范围内暂无足够规模的重点议题。
         </div>
       ) : (
         <>
           <svg viewBox={`0 0 ${W} ${H + 30}`} className="w-full h-auto select-none">
             {layers.map((l) => {
-              const isFocus = hoverIdx === null ? l.key === activeIdx : l.key === hoverIdx;
-              const dim = hoverIdx !== null && hoverIdx !== l.key;
+              const isSelected = l.key === selectedIdx;
+              const isHovered = hoverIdx === l.key;
               return (
                 <path
                   key={l.key}
                   d={l.path}
                   fill={EARTH_PALETTE[l.key % EARTH_PALETTE.length]}
-                  opacity={dim ? 0.2 : isFocus ? 0.96 : 0.78}
-                  stroke={ALMANAC.paper}
-                  strokeWidth={isFocus ? 1.4 : 0.8}
+                  opacity={isSelected ? 0.98 : isHovered ? 0.86 : 0.54}
+                  stroke={isSelected ? ALMANAC.ink : ALMANAC.paper}
+                  strokeWidth={isSelected ? 1.6 : isHovered ? 1.1 : 0.8}
                   onMouseEnter={() => setHoverIdx(l.key)}
                   onMouseLeave={() => setHoverIdx(null)}
                   onClick={() => setActiveIdx(l.key)}
                   className="cursor-pointer"
-                  style={{ transition: "opacity 0.22s" }}
-                />
+                  style={{ transition: "opacity 0.18s, stroke-width 0.18s" }}
+                >
+                  <title>{`${topics[l.key]?.label ?? ""}（点击选中）`}</title>
+                </path>
               );
             })}
             {layers
-              .filter((l) => l.thickness > 18)
-              .map((l) => (
-                <text
-                  key={l.key}
-                  x={l.labelX}
-                  y={l.labelY + 4}
-                  textAnchor="middle"
-                  fontFamily={SERIF}
-                  fontSize={12.5}
-                  fill="#FBF6EC"
-                  pointerEvents="none"
-                >
-                  {topics[l.key]?.label}
-                </text>
-              ))}
+              .filter((l) => visibleRiverLabels.has(l.key))
+              .map((l) => {
+                const isSelected = l.key === selectedIdx;
+                return (
+                  <text
+                    key={l.key}
+                    x={l.labelX}
+                    y={l.labelY + 4}
+                    textAnchor="middle"
+                    fontFamily={SERIF}
+                    fontSize={isSelected ? 13 : 12}
+                    fontWeight={isSelected ? 700 : 500}
+                    fill="#FBF6EC"
+                    stroke="rgba(31, 27, 22, 0.42)"
+                    strokeWidth={2.2}
+                    strokeLinejoin="round"
+                    style={{ paintOrder: "stroke" }}
+                    pointerEvents="none"
+                  >
+                    {topics[l.key]?.label}
+                  </text>
+                );
+              })}
             {yearsTick.map((yr) => {
               const idx = months.findIndex((m) => m.startsWith(yr));
               const xi = (Math.max(0, idx) / Math.max(1, months.length - 1)) * W;
@@ -125,28 +156,32 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
           {/* Topic Selector Pills */}
           <div className="mt-4 flex flex-wrap gap-2">
             {topics.map((t, idx) => {
-              const sel = idx === focusedIdx;
+              const sel = idx === selectedIdx;
+              const color = EARTH_PALETTE[idx % EARTH_PALETTE.length];
               return (
                 <button
                   key={t.id}
                   type="button"
+                  aria-pressed={sel}
                   onClick={() => setActiveIdx(idx)}
-                  onMouseEnter={() => setHoverIdx(idx)}
-                  onMouseLeave={() => setHoverIdx(null)}
-                  className="px-2.5 py-1 text-[12px] border inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className={`px-2.5 py-1 text-[12px] border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    sel ? "" : "hover:bg-[#F1E8D6]"
+                  }`}
                   style={{
                     fontFamily: SERIF,
-                    borderColor: sel ? EARTH_PALETTE[idx % EARTH_PALETTE.length] : ALMANAC.rule,
-                    background: sel ? ALMANAC.card : "transparent",
-                    color: sel ? ALMANAC.ink : ALMANAC.muted,
+                    borderWidth: sel ? 1.5 : 1,
+                    borderColor: sel ? color : ALMANAC.rule,
+                    background: sel ? "#EFE5D0" : "transparent",
+                    color: sel ? ALMANAC.ink : ALMANAC.inkSoft,
+                    fontWeight: sel ? 600 : 400,
                   }}
                 >
                   <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ background: EARTH_PALETTE[idx % EARTH_PALETTE.length] }}
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ background: color }}
                   />
-                  <span>{t.label}</span>
-                  <span className="text-[10px]" style={{ color: statusColor(t.status) }}>
+                  <span className="whitespace-nowrap">{t.label}</span>
+                  <span className="text-[10px] whitespace-nowrap" style={{ color: statusColor(t.status) }}>
                     {t.status}
                   </span>
                 </button>
@@ -157,10 +192,10 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
           {/* Focused Topic Cross-Modal Dossier Card */}
           {focused && (
             <div
-              className="mt-5 p-5 border grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-6"
+              className="mt-5 p-5 border grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-6"
               style={{ background: ALMANAC.card, borderColor: ALMANAC.rule }}
             >
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-baseline gap-2.5">
                   <span
                     className="text-[10.5px] px-1.5 py-0.5 border"
@@ -202,20 +237,25 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
                   <button
                     type="button"
                     onClick={() => focused.sampleConvLid && onJumpToChat?.(focused.sampleConvLid, focused.sampleMsgLid)}
-                    className="mt-3 w-full text-left p-3 border-l-2 text-[12.5px] leading-6 hover:opacity-80 cursor-pointer"
+                    className="mt-3 w-full text-left p-3 border-l-2 text-[12.5px] leading-6 hover:opacity-85 cursor-pointer"
                     style={{ borderColor: ALMANAC.red, background: ALMANAC.paper, fontFamily: SERIF }}
                   >
-                    <span style={{ color: ALMANAC.muted }}>代表片段：</span>
-                    {focused.sample}
-                    {focused.sampleConvLid && (
-                      <ArrowUpRight className="inline w-3.5 h-3.5 ml-1" style={{ color: ALMANAC.red }} />
-                    )}
+                    <div className="flex items-center justify-between text-[11px] mb-1" style={{ color: ALMANAC.muted }}>
+                      <span>代表片段</span>
+                      {focused.sampleConvLid && (
+                        <span className="inline-flex items-center gap-0.5" style={{ color: ALMANAC.red }}>
+                          定位原文
+                          <ArrowUpRight className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+                    <DialogueSnippet text={focused.sample} tone="almanac" maxTurns={4} />
                   </button>
                 )}
               </div>
 
               {/* Attached Cross-Modal Docs & Images */}
-              <div className="space-y-3">
+              <div className="min-w-0 space-y-3">
                 <div className="text-[11.5px] font-semibold flex items-center gap-1.5" style={{ fontFamily: SERIF }}>
                   <FileText className="w-3.5 h-3.5" style={{ color: ALMANAC.red }} />
                   卷宗挂接文档（{focused.docs?.length ?? 0}）
@@ -240,7 +280,7 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
                         <span className="text-[12.5px] truncate flex-1" style={{ fontFamily: SERIF }}>
                           {d.name}
                         </span>
-                        <span className="text-[10.5px] shrink-0" style={{ color: ALMANAC.muted }}>
+                        <span className="text-[10.5px] shrink-0 whitespace-nowrap" style={{ color: ALMANAC.muted }}>
                           {d.sender || d.time}
                         </span>
                       </button>
@@ -252,7 +292,7 @@ export function TopicsChapter({ archive, onJumpToChat, onOpenFile, onUpgrade }: 
                   <div className="pt-2">
                     <div className="text-[11.5px] font-semibold flex items-center gap-1.5 mb-2" style={{ fontFamily: SERIF }}>
                       <ImageIcon className="w-3.5 h-3.5" style={{ color: ALMANAC.teal }} />
-                      跨模态关联视觉（{focused.images.length}）
+                      相关图片（{focused.images.length}）
                     </div>
                     <div className="grid grid-cols-4 gap-2">
                       {focused.images.slice(0, 4).map((im, i) => (
@@ -375,7 +415,7 @@ export function ArchetypesChapter({ archive, onJumpToChat, onUpgrade }: Omit<Pro
           })}
         </div>
       ) : years.length === 1 ? (
-        <div className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-8 items-center">
+        <div className="grid grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)] gap-8 items-center">
           <svg viewBox="0 0 240 240" className="w-full max-w-[240px] mx-auto">
             {[0.25, 0.5, 0.75, 1].map((k) => (
               <polygon
@@ -485,8 +525,8 @@ export function ArchetypesChapter({ archive, onJumpToChat, onUpgrade }: Omit<Pro
                   </span>
                   <span style={{ fontFamily: MONO, color: ALMANAC.muted }}>{ex.time?.slice(0, 10)}</span>
                 </div>
-                <div className="mt-1.5 text-[12px] leading-5 line-clamp-2" style={{ fontFamily: SERIF, color: ALMANAC.inkSoft }}>
-                  {ex.snippet}
+                <div className="mt-1.5 text-[12px] leading-5" style={{ fontFamily: SERIF, color: ALMANAC.inkSoft }}>
+                  <DialogueSnippet text={ex.snippet} tone="almanac" maxTurns={3} compact />
                 </div>
               </button>
             );

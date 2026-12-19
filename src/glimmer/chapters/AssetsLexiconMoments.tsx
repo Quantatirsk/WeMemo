@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRight, Flame, GitBranch, Sparkles } from "lucide-react";
 import type { Archive } from "../../mygo";
 import { ChapterFrame } from "../ChapterFrame";
+import { DialogueSnippet } from "../../components/DialogueSnippet";
+import { wordCloudLayout } from "../charts";
 import { ALMANAC, EARTH_PALETTE, MONO, SERIF, fmtNum } from "../theme";
 
 interface CommonProps {
@@ -29,10 +31,10 @@ export function AssetsChapter({ archive, onJumpToChat, onUpgrade }: CommonProps)
       onUpgrade={onUpgrade}
     >
       {/* Yearly multimodal output + File extension mix */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-8 mb-8">
-        <div>
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-8 mb-8">
+        <div className="min-w-0">
           <div className="text-[12px] font-semibold mb-3" style={{ fontFamily: SERIF }}>
-            逐年多模态资产流转（文件 / 图片 / 语音视频）
+            逐年资料往来（文件 / 图片 / 语音视频）
           </div>
           <div className="space-y-2.5">
             {yearly.map((y) => {
@@ -69,14 +71,14 @@ export function AssetsChapter({ archive, onJumpToChat, onUpgrade }: CommonProps)
         </div>
 
         {/* High-Resonance Document Hall of Fame */}
-        <div>
+        <div className="min-w-0">
           <div className="text-[12px] font-semibold mb-3 flex items-center gap-1.5" style={{ fontFamily: SERIF }}>
             <Flame className="w-3.5 h-3.5" style={{ color: ALMANAC.red }} />
-            高共振文档名人堂（引发最多跨群讨论的文档）
+            热门讨论文档（引发最多跨群讨论的文件）
           </div>
           {(ast.resonance ?? []).length === 0 ? (
             <div className="text-[12px] italic" style={{ color: ALMANAC.muted }}>
-              当前范围暂无高共振文档记录。
+              当前范围暂无热门讨论文档记录。
             </div>
           ) : (
             <div className="space-y-2">
@@ -112,10 +114,10 @@ export function AssetsChapter({ archive, onJumpToChat, onUpgrade }: CommonProps)
 
       {/* Document Version Lineages + Multi-Sender Cascades */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 pt-6 border-t" style={{ borderColor: ALMANAC.rule }}>
-        <div>
+        <div className="min-w-0">
           <div className="text-[12px] font-semibold mb-3 flex items-center gap-1.5" style={{ fontFamily: SERIF }}>
             <GitBranch className="w-3.5 h-3.5" style={{ color: ALMANAC.teal }} />
-            文档演化血缘（跨版本 / 跨格式演进链）
+            文档版本演进（同系列修订与跨格式定稿）
           </div>
           {(ast.lineages ?? []).length === 0 ? (
             <div className="text-[12px] italic" style={{ color: ALMANAC.muted }}>
@@ -163,13 +165,13 @@ export function AssetsChapter({ archive, onJumpToChat, onUpgrade }: CommonProps)
           )}
         </div>
 
-        <div>
+        <div className="min-w-0">
           <div className="text-[12px] font-semibold mb-3" style={{ fontFamily: SERIF }}>
-            文件跨群传播链（多人接力 vs 单人广播）
+            文件跨群流转（多人接力转发 vs 单人多群分发）
           </div>
           {(ast.cascades ?? []).length === 0 ? (
             <div className="text-[12px] italic" style={{ color: ALMANAC.muted }}>
-              当前范围未检测到跨会话流转的同 MD5 文件。
+              当前范围未检测到跨多个会话流转的同一文件。
             </div>
           ) : (
             <div className="space-y-3">
@@ -217,7 +219,7 @@ export function AssetsChapter({ archive, onJumpToChat, onUpgrade }: CommonProps)
       <div className="mt-7 pt-6 border-t" style={{ borderColor: ALMANAC.rule }}>
         <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
           <span className="text-[12px] font-semibold" style={{ fontFamily: SERIF }}>
-            零 OCR 视觉资产分类画廊
+            聊天图片智能分类
             {ast.classified > 0 && (
               <span className="ml-2 font-normal text-[11px]" style={{ color: ALMANAC.muted }}>
                 已分类 {fmtNum(ast.classified)} / {fmtNum(ast.images)} 张图片
@@ -289,7 +291,8 @@ export function LexiconChapter({
   onUpgrade?: () => void;
 }) {
   const lex = archive.lexicon;
-  const maxW = Math.max(1, ...(lex.cloud ?? []).map((w) => w.count));
+  const [hoveredWord, setHoveredWord] = useState<{ word: string; count: number } | null>(null);
+  const cloud = useMemo(() => wordCloudLayout(lex.cloud ?? [], { maxWords: 44 }), [lex.cloud]);
 
   return (
     <ChapterFrame
@@ -300,37 +303,92 @@ export function LexiconChapter({
       source={archive.sources.lexicon}
       onUpgrade={onUpgrade}
     >
-      <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-9">
-        {/* Clickable Word Cloud */}
-        <div>
-          <div className="text-[12px] italic mb-3" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
-            点击任意高频词可检索历史原文上下文。
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-9">
+        {/* Center-Outward Spiral Word Cloud */}
+        <div className="min-w-0">
+          <div className="h-5 flex items-center justify-between gap-3 mb-3">
+            <span className="text-[12px] italic truncate min-w-0" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
+              点击高频词检索原文
+            </span>
+            {hoveredWord && (
+              <span className="text-[11.5px] shrink-0 whitespace-nowrap" style={{ fontFamily: SERIF, color: ALMANAC.red }}>
+                「{hoveredWord.word}」 · <span style={{ fontFamily: MONO }}>{fmtNum(hoveredWord.count)}</span> 次
+              </span>
+            )}
           </div>
           <div
-            className="p-5 border flex flex-wrap items-baseline gap-x-4 gap-y-2.5"
+            className="border relative overflow-hidden"
             style={{ background: ALMANAC.card, borderColor: ALMANAC.rule }}
           >
-            {(lex.cloud ?? []).slice(0, 42).map((w, i) => {
-              const ratio = w.count / maxW;
-              const size = 12 + Math.round(ratio * 18);
-              return (
-                <button
-                  key={w.word}
-                  type="button"
-                  onClick={() => onSearchWord(w.word, w.count)}
-                  className="hover:underline cursor-pointer transition-opacity hover:opacity-80"
-                  style={{
-                    fontFamily: SERIF,
-                    fontSize: `${size}px`,
-                    fontWeight: ratio > 0.55 ? 700 : 400,
-                    color: i < 3 ? ALMANAC.red : EARTH_PALETTE[i % EARTH_PALETTE.length],
-                  }}
-                  title={`${w.word} · 出现 ${w.count} 次`}
-                >
-                  {w.word}
-                </button>
-              );
-            })}
+            {cloud.words.length === 0 ? (
+              <div className="p-10 text-center text-[12.5px] italic" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
+                当前范围暂无高频词记录。
+              </div>
+            ) : (
+              <svg
+                viewBox={`${-cloud.halfW} ${-cloud.halfH} ${cloud.halfW * 2} ${cloud.halfH * 2}`}
+                className="w-full h-auto block select-none"
+              >
+                {[0.38, 0.7, 0.94].map((k) => (
+                  <ellipse
+                    key={k}
+                    cx={0}
+                    cy={0}
+                    rx={cloud.halfW * k - 8}
+                    ry={cloud.halfH * k - 6}
+                    fill="none"
+                    stroke={ALMANAC.ruleSoft}
+                    strokeWidth={0.7}
+                    strokeDasharray="2 5"
+                    opacity={0.55}
+                    pointerEvents="none"
+                  />
+                ))}
+                {cloud.words.map((w) => {
+                  const isHovered = hoveredWord?.word === w.word;
+                  const color =
+                    w.rank === 0 ? ALMANAC.red : EARTH_PALETTE[w.rank % EARTH_PALETTE.length];
+                  const opacity = isHovered ? 1 : hoveredWord ? 0.38 : +(0.74 + w.norm * 0.26).toFixed(2);
+                  return (
+                    <g
+                      key={w.word}
+                      transform={`translate(${w.x}, ${w.y}) scale(${isHovered ? 1.07 : 1})`}
+                      onClick={() => onSearchWord(w.word, w.count)}
+                      onMouseEnter={() => setHoveredWord({ word: w.word, count: w.count })}
+                      onMouseLeave={() => setHoveredWord(null)}
+                      className="cursor-pointer"
+                      style={{ transition: "opacity 0.16s ease, transform 0.16s ease" }}
+                      opacity={opacity}
+                    >
+                      <title>{`${w.word} · 出现 ${w.count} 次（点击检索原文）`}</title>
+                      <rect
+                        x={-w.width / 2 - 3}
+                        y={-w.height / 2 - 2}
+                        width={w.width + 6}
+                        height={w.height + 4}
+                        fill="transparent"
+                      />
+                      <text
+                        x={0}
+                        y={0}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontFamily={SERIF}
+                        fontSize={w.fontSize}
+                        fontWeight={w.fontWeight}
+                        fill={color}
+                        style={{
+                          textDecoration: isHovered ? "underline" : "none",
+                          textUnderlineOffset: "3px",
+                        }}
+                      >
+                        {w.word}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            )}
           </div>
 
           {/* Vocabulary Shift (Rising / Fading / Steady) */}
@@ -365,7 +423,7 @@ export function LexiconChapter({
         </div>
 
         {/* Yearly Voice Evolution Table + Quick Replies & Emojis */}
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           <table className="w-full text-[12px]" style={{ fontFamily: SERIF }}>
             <thead>
               <tr className="border-b text-[10px]" style={{ borderColor: ALMANAC.ink, color: ALMANAC.muted }}>
@@ -446,34 +504,37 @@ export function MomentsChapter({ archive, onUpgrade }: Omit<CommonProps, "onJump
       source={archive.sources.moments}
       onUpgrade={onUpgrade}
     >
-      <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-9">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-9">
         {/* Chronological Milestones */}
-        <div>
+        <div className="min-w-0">
           <div className="text-[12px] font-semibold mb-3" style={{ fontFamily: SERIF }}>
             历史大事记（起点 · 峰值 · 深夜 · 时期转折 · 初识）
           </div>
           <div className="border-l pl-5 space-y-4" style={{ borderColor: ALMANAC.rule }}>
             {(mom.milestones ?? []).slice(0, 8).map((m, i) => (
-              <div key={i} className="relative">
+              <div key={i} className="relative min-w-0">
                 <span
-                  className="absolute -left-[25px] top-1.5 w-2.5 h-2.5 rounded-full border-2"
+                  className="absolute -left-[25.5px] top-[5px] w-2.5 h-2.5 rounded-full border-2"
                   style={{ borderColor: ALMANAC.red, background: ALMANAC.paper }}
                 />
-                <div className="flex items-baseline gap-2.5">
-                  <span className="text-[11px] tabular-nums" style={{ fontFamily: MONO, color: ALMANAC.red }}>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                  <span
+                    className="text-[11.5px] tabular-nums shrink-0 whitespace-nowrap"
+                    style={{ fontFamily: MONO, color: ALMANAC.red }}
+                  >
                     {m.date}
                   </span>
                   <span
-                    className="text-[10px] px-1.5 py-0.5 border"
-                    style={{ borderColor: ALMANAC.rule, color: ALMANAC.muted }}
+                    className="text-[10.5px] leading-none px-1.5 py-1 border shrink-0 whitespace-nowrap"
+                    style={{ borderColor: ALMANAC.rule, color: ALMANAC.muted, background: ALMANAC.card }}
                   >
                     {m.kind}
                   </span>
-                  <span className="text-[14px] font-semibold" style={{ fontFamily: SERIF }}>
+                  <span className="text-[14px] font-semibold min-w-0" style={{ fontFamily: SERIF }}>
                     {m.title}
                   </span>
                 </div>
-                <p className="mt-1 text-[12.5px] leading-6" style={{ fontFamily: SERIF, color: ALMANAC.inkSoft }}>
+                <p className="mt-1.5 text-[12.5px] leading-6 break-words" style={{ fontFamily: SERIF, color: ALMANAC.inkSoft }}>
                   {m.desc}
                 </p>
               </div>
@@ -482,41 +543,55 @@ export function MomentsChapter({ archive, onUpgrade }: Omit<CommonProps, "onJump
         </div>
 
         {/* Peak Days + On This Day */}
-        <div className="space-y-6">
-          <div>
+        <div className="min-w-0 space-y-6">
+          <div className="min-w-0">
             <div className="text-[12px] font-semibold mb-3" style={{ fontFamily: SERIF }}>
-              爆发峰值日（相对平日中位数的异常放大倍数）
+              消息高峰日（相对日常平均水平的倍数）
             </div>
             <div className="space-y-2">
-              {(mom.peakDays ?? []).slice(0, 5).map((d) => (
-                <div
-                  key={d.date}
-                  className="p-3 border"
-                  style={{ background: ALMANAC.card, borderColor: ALMANAC.ruleSoft }}
-                >
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-[12.5px] font-semibold tabular-nums" style={{ fontFamily: MONO }}>
-                      {d.date}
-                    </span>
-                    <span className="text-[11.5px] tabular-nums" style={{ color: ALMANAC.red, fontFamily: MONO }}>
-                      {fmtNum(d.count)} 条 · {d.ratio}×
-                    </span>
-                  </div>
-                  <div className="mt-1 text-[11.5px]" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
-                    活跃 {d.chats} 个会话 · 主场「{d.topConv || "多个工作群"}」
-                  </div>
-                  {d.snippet && (
-                    <div className="mt-1 text-[11.5px] italic truncate" style={{ color: ALMANAC.inkSoft, fontFamily: SERIF }}>
-                      「{d.snippet}」
+              {(mom.peakDays ?? []).slice(0, 5).map((d) => {
+                const chatLabel = `活跃 ${d.chats} 个会话 · 主场「${d.topConv || "多个工作群"}」`;
+                return (
+                  <div
+                    key={d.date}
+                    className="p-3 border min-w-0"
+                    style={{ background: ALMANAC.card, borderColor: ALMANAC.ruleSoft }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[12.5px] font-semibold tabular-nums whitespace-nowrap" style={{ fontFamily: MONO }}>
+                        {d.date}
+                      </span>
+                      <span
+                        className="text-[11.5px] tabular-nums shrink-0 whitespace-nowrap"
+                        style={{ color: ALMANAC.red, fontFamily: MONO }}
+                      >
+                        {fmtNum(d.count)} 条 · {d.ratio}×
+                      </span>
                     </div>
-                  )}
-                </div>
-              ))}
+                    <div
+                      className="mt-1 text-[11.5px] truncate"
+                      style={{ color: ALMANAC.muted, fontFamily: SERIF }}
+                      title={chatLabel}
+                    >
+                      {chatLabel}
+                    </div>
+                    {d.snippet && (
+                      <div
+                        className="mt-1 text-[11.5px] italic leading-5 break-words"
+                        style={{ color: ALMANAC.inkSoft, fontFamily: SERIF }}
+                        title={d.snippet}
+                      >
+                        <DialogueSnippet text={d.snippet} tone="almanac" maxTurns={2} compact />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
           {(mom.onThisDay ?? []).length > 0 && (
-            <div>
+            <div className="min-w-0">
               <div className="text-[12px] font-semibold mb-2.5 flex items-center gap-1.5" style={{ fontFamily: SERIF }}>
                 <Sparkles className="w-3.5 h-3.5" style={{ color: ALMANAC.ochre }} />
                 那年今日
@@ -525,14 +600,16 @@ export function MomentsChapter({ archive, onUpgrade }: Omit<CommonProps, "onJump
                 {mom.onThisDay.slice(0, 4).map((o) => (
                   <div
                     key={o.date}
-                    className="px-3 py-2 border-l-2"
+                    className="px-3 py-2 border-l-2 min-w-0"
                     style={{ borderColor: ALMANAC.ochre, background: ALMANAC.card }}
                   >
-                    <div className="flex justify-between text-[11.5px]">
-                      <span className="font-semibold" style={{ fontFamily: SERIF }}>
+                    <div className="flex justify-between gap-2 text-[11.5px]">
+                      <span className="font-semibold whitespace-nowrap" style={{ fontFamily: SERIF }}>
                         {o.date}
                       </span>
-                      <span style={{ fontFamily: MONO, color: ALMANAC.muted }}>{fmtNum(o.count)} 条</span>
+                      <span className="shrink-0 whitespace-nowrap" style={{ fontFamily: MONO, color: ALMANAC.muted }}>
+                        {fmtNum(o.count)} 条
+                      </span>
                     </div>
                     <div className="text-[12px] truncate mt-0.5" style={{ fontFamily: SERIF, color: ALMANAC.inkSoft }}>
                       {o.snippet || `主要在「${o.topConv}」活跃`}

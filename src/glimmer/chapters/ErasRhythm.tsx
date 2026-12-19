@@ -166,7 +166,7 @@ function EraTimeline({ archive }: { archive: Archive }) {
                   <line x1={x0} y1={0} x2={x0} y2={H + 8} stroke={ALMANAC.red} strokeDasharray="2 3" />
                   {e.drift > 0 && (
                     <text x={x0} y={H + 22} textAnchor="middle" fontSize={10} fill={ALMANAC.red} fontFamily={SERIF}>
-                      重心漂移 {Math.round(e.drift)}%
+                      重心变化 {Math.round(e.drift)}%
                     </text>
                   )}
                 </g>
@@ -260,8 +260,8 @@ export function ErasChapter({ archive, onSelectYear, onUpgrade }: Props) {
       source={archive.sources.eras}
       onUpgrade={onUpgrade}
     >
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_410px] gap-10 items-center">
-        <div>
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_410px] gap-10 items-center">
+        <div className="min-w-0">
           <h1
             style={{ fontFamily: SERIF }}
             className="text-[44px] xl:text-[52px] leading-[1.14] font-semibold tracking-tight"
@@ -366,8 +366,8 @@ export function RhythmChapter({ archive, onUpgrade }: Omit<Props, "onSelectYear"
       source={archive.sources.rhythm}
       onUpgrade={onUpgrade}
     >
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-9">
-        <div>
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-9">
+        <div className="min-w-0">
           <div className="flex items-baseline justify-between mb-3">
             <div className="text-[12.5px] italic" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
               {isAll

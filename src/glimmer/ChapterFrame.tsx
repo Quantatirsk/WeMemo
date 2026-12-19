@@ -42,7 +42,7 @@ export function ChapterFrame({ id, index, title, en, source, onUpgrade, children
         <div className="ml-auto flex items-center gap-2.5 text-[11px]" style={{ fontFamily: SERIF }}>
           <span className="inline-flex items-center gap-1.5 italic" style={{ color: meta.color }}>
             <span className="w-1.5 h-1.5 rounded-full" style={{ background: meta.color }} />
-            数据源 · {meta.label}
+            {meta.label}
           </span>
           {meta.degraded && onUpgrade && (
             <button
@@ -51,7 +51,7 @@ export function ChapterFrame({ id, index, title, en, source, onUpgrade, children
               className="px-2 py-0.5 text-[10.5px] border rounded-sm hover:opacity-80 cursor-pointer transition-opacity"
               style={{ borderColor: ALMANAC.rule, color: ALMANAC.inkSoft, background: ALMANAC.card }}
             >
-              升级图谱 →
+              开启深度分析 →
             </button>
           )}
         </div>

@@ -169,7 +169,10 @@ export function RelationsChapter({ archive, onSelectPerson, onUpgrade }: Props) 
       )}
 
       {/* Lower 3-column insight strip: Annual Tie Flow | Structural Brokers | Ego Constellation */}
-      <div className="mt-9 grid grid-cols-1 lg:grid-cols-[260px_1fr_340px] gap-7 pt-6 border-t" style={{ borderColor: ALMANAC.rule }}>
+      <div
+        className="mt-9 grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)_340px] gap-7 pt-6 border-t"
+        style={{ borderColor: ALMANAC.rule }}
+      >
         {/* Annual Tie Flow */}
         <div>
           <div className="text-[12px] font-semibold mb-3" style={{ fontFamily: SERIF }}>
@@ -197,43 +200,60 @@ export function RelationsChapter({ archive, onSelectPerson, onUpgrade }: Props) 
         </div>
 
         {/* Structural Brokers */}
-        <div>
+        <div className="min-w-0">
           <div className="text-[12px] font-semibold mb-3" style={{ fontFamily: SERIF }}>
-            跨部门结构桥接者（Brandes 介数 × 跨部熵）
+            跨部门关键桥梁人物
           </div>
           {(rel.brokers ?? []).length === 0 ? (
             <div className="text-[12px] italic" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
-              当前范围暂无足够的跨部门共现数据以识别桥接者。
+              当前范围暂无足够的跨部门协作记录。
             </div>
           ) : (
             <div className="space-y-2">
-              {(rel.brokers ?? []).slice(0, 6).map((b, i) => (
-                <button
-                  key={b.uid}
-                  type="button"
-                  onClick={() => onSelectPerson({ uid: b.uid, name: b.name })}
-                  className="w-full text-left flex items-baseline gap-2.5 py-1.5 border-b hover:opacity-75 cursor-pointer"
-                  style={{ borderColor: ALMANAC.ruleSoft }}
-                >
-                  <span className="text-[11px] w-4" style={{ fontFamily: MONO, color: ALMANAC.red }}>
-                    {i + 1}
-                  </span>
-                  <span className="text-[13.5px] font-medium" style={{ fontFamily: SERIF }}>
-                    {b.name}
-                  </span>
-                  {b.dept && (
-                    <span className="text-[11px]" style={{ color: ALMANAC.muted }}>
-                      {b.dept}
+              {(rel.brokers ?? []).slice(0, 6).map((b, i) => {
+                const bridgedText = `连接 ${(b.bridged ?? []).slice(0, 3).join(" · ")}`;
+                return (
+                  <button
+                    key={b.uid}
+                    type="button"
+                    onClick={() => onSelectPerson({ uid: b.uid, name: b.name })}
+                    className="w-full min-w-0 text-left flex items-center gap-2.5 py-1.5 border-b hover:opacity-75 cursor-pointer"
+                    style={{ borderColor: ALMANAC.ruleSoft }}
+                  >
+                    <span
+                      className="text-[11px] w-4 shrink-0 whitespace-nowrap tabular-nums"
+                      style={{ fontFamily: MONO, color: ALMANAC.red }}
+                    >
+                      {i + 1}
                     </span>
-                  )}
-                  <span className="ml-auto text-[11px] truncate max-w-[200px]" style={{ color: ALMANAC.inkSoft }}>
-                    连接 {(b.bridged ?? []).slice(0, 3).join(" · ")}
-                  </span>
-                  <span className="text-[11px] tabular-nums" style={{ fontFamily: MONO, color: ALMANAC.red }}>
-                    {Math.round(b.score)}
-                  </span>
-                </button>
-              ))}
+                    <span className="text-[13.5px] font-medium shrink-0 whitespace-nowrap" style={{ fontFamily: SERIF }}>
+                      {b.name}
+                    </span>
+                    {b.dept && (
+                      <span
+                        className="text-[11px] shrink-0 max-w-[112px] truncate whitespace-nowrap"
+                        style={{ color: ALMANAC.muted }}
+                        title={b.dept}
+                      >
+                        {b.dept}
+                      </span>
+                    )}
+                    <span
+                      className="min-w-0 flex-1 text-right text-[11px] truncate whitespace-nowrap"
+                      style={{ color: ALMANAC.inkSoft }}
+                      title={bridgedText}
+                    >
+                      {bridgedText}
+                    </span>
+                    <span
+                      className="text-[11px] tabular-nums shrink-0 whitespace-nowrap w-7 text-right"
+                      style={{ fontFamily: MONO, color: ALMANAC.red }}
+                    >
+                      {Math.round(b.score)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -326,11 +346,11 @@ export function OrgChapter({ archive, onJumpToChat, onUpgrade }: Omit<Props, "on
       source={archive.sources.org}
       onUpgrade={onUpgrade}
     >
-      <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-10">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-10">
         {/* Stacked Area: L2 Dept Share Evolution */}
-        <div>
+        <div className="min-w-0">
           <div className="text-[12.5px] italic mb-3" style={{ color: ALMANAC.muted, fontFamily: SERIF }}>
-            二级单位协作占比逐年演化（按组织树归并，呈现跨部门半径如何扩张）
+            各部门协作占比逐年变化（呈现跨部门协作范围如何拓展）
           </div>
           {stacked.length > 0 ? (
             <svg viewBox={`0 0 ${W + 130} ${H + 28}`} className="w-full h-auto">
@@ -382,30 +402,39 @@ export function OrgChapter({ archive, onJumpToChat, onUpgrade }: Omit<Props, "on
           {/* Dept Matrix Table */}
           {(org.matrix ?? []).length > 0 && (
             <div className="mt-5">
-              <table className="w-full text-[12.5px]" style={{ fontFamily: SERIF }}>
+              <table className="w-full text-[12.5px] table-fixed" style={{ fontFamily: SERIF }}>
                 <thead>
-                  <tr className="border-b text-[10px]" style={{ borderColor: ALMANAC.ink, color: ALMANAC.muted }}>
-                    <th className="text-left py-1.5 font-normal">协同单位</th>
-                    <th className="text-right font-normal">人数</th>
-                    <th className="text-right font-normal">互动占比</th>
-                    <th className="text-right font-normal">核心接口人</th>
+                  <tr className="border-b text-[10px] whitespace-nowrap" style={{ borderColor: ALMANAC.ink, color: ALMANAC.muted }}>
+                    <th className="w-[34%] text-left py-1.5 pr-2 font-normal">协同单位</th>
+                    <th className="w-[14%] text-right px-2 font-normal">人数</th>
+                    <th className="w-[18%] text-right px-2 font-normal">互动占比</th>
+                    <th className="w-[34%] text-right pl-2 font-normal">核心接口人</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(org.matrix ?? []).slice(0, 7).map((row) => (
-                    <tr key={row.dept} className="border-b" style={{ borderColor: ALMANAC.ruleSoft }}>
-                      <td className="py-1.5 font-medium">{row.dept}</td>
-                      <td className="text-right tabular-nums" style={{ fontFamily: MONO }}>
-                        {row.people}
-                      </td>
-                      <td className="text-right tabular-nums" style={{ color: ALMANAC.red, fontFamily: MONO }}>
-                        {Math.round(row.share * 100)}%
-                      </td>
-                      <td className="text-right text-[11.5px]" style={{ color: ALMANAC.muted }}>
-                        {(row.topPeople ?? []).slice(0, 3).join("、")}
-                      </td>
-                    </tr>
-                  ))}
+                  {(org.matrix ?? []).slice(0, 7).map((row) => {
+                    const topPeopleText = (row.topPeople ?? []).slice(0, 3).join("、");
+                    return (
+                      <tr key={row.dept} className="border-b" style={{ borderColor: ALMANAC.ruleSoft }}>
+                        <td className="py-1.5 pr-2 font-medium truncate whitespace-nowrap" title={row.dept}>
+                          {row.dept}
+                        </td>
+                        <td className="px-2 text-right tabular-nums whitespace-nowrap" style={{ fontFamily: MONO }}>
+                          {row.people}
+                        </td>
+                        <td className="px-2 text-right tabular-nums whitespace-nowrap" style={{ color: ALMANAC.red, fontFamily: MONO }}>
+                          {Math.round(row.share * 100)}%
+                        </td>
+                        <td
+                          className="pl-2 text-right text-[11.5px] truncate whitespace-nowrap"
+                          style={{ color: ALMANAC.muted }}
+                          title={topPeopleText}
+                        >
+                          {topPeopleText}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -413,7 +442,7 @@ export function OrgChapter({ archive, onJumpToChat, onUpgrade }: Omit<Props, "on
         </div>
 
         {/* Group Lifecycles & Owner Role */}
-        <div>
+        <div className="min-w-0">
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
             <span className="text-[12.5px] font-semibold" style={{ fontFamily: SERIF }}>
               重点群聊生命周期与我在群里的角色
