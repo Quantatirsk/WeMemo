@@ -25,6 +25,7 @@ import {
 import { NativeService, type PersonCollabResp, type UserProfile } from "../mygo";
 import { hasId } from "../lib/format";
 import { Avatar } from "./Avatar";
+import { DialogueSnippet } from "./DialogueSnippet";
 
 export interface UserProfileModalProps {
   uid: string | null;
@@ -225,7 +226,7 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15, ease: "easeOut" }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/32 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[72] flex items-center justify-center bg-black/32 backdrop-blur-[2px] p-4"
           onClick={onClose}
         >
           <motion.div
@@ -367,7 +368,12 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
                               </span>
                             </div>
                             {ws.sampleSnippet && (
-                              <p className="text-[11px] text-[#5c6470] line-clamp-1 mt-0.5">{ws.sampleSnippet}</p>
+                              <DialogueSnippet
+                                text={ws.sampleSnippet}
+                                maxTurns={2}
+                                compact
+                                className="text-[11px] text-[#5c6470] mt-1 leading-snug"
+                              />
                             )}
                           </button>
                         ))}

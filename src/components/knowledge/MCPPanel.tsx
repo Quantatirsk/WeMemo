@@ -38,7 +38,7 @@ const MCP_TOOL_CATALOG: MCPToolCatalogItem[] = [
     name: "wememo_hybrid_search",
     tag: "混合检索",
     params: "query, modality?, mode?, year?, ego_only?, limit?",
-    desc: "融合语义向量与中文关键词，跨聊天对话、图片/截图、文档切片、扫描 PDF 页及音视频检索历史内容。",
+    desc: "结合语义理解与关键词匹配，跨聊天对话、图片截图、文档、扫描件及音视频查找历史内容。",
   },
   {
     name: "wememo_topic_dossier",
@@ -66,15 +66,15 @@ const MCP_TOOL_CATALOG: MCPToolCatalogItem[] = [
   },
   {
     name: "read_cypher",
-    tag: "图谱查询",
+    tag: "关联查询",
     params: "query, params?",
-    desc: "执行只读 Cypher 图查询，适合多跳人际关系遍历、群组交集分析与自定义聚合统计（所有写操作均被拦截）。",
+    desc: "按条件查询联系人、部门、群聊与文件之间的关联关系及统计结果（只读模式，保障数据安全）。",
   },
   {
     name: "get_schema",
     tag: "数据结构",
     params: "无参数",
-    desc: "返回图谱节点（联系人、部门、会话、对话段、附件、文档单元）、关系边定义与字段查询指南。",
+    desc: "查看可查询的数据分类（联系人、部门、会话、对话段、附件与文档）及字段说明。",
   },
 ];
 
@@ -159,7 +159,14 @@ export function MCPPanel({
     }
   };
 
-  if (!cfgDraft) return null;
+  if (!cfgDraft) {
+    return (
+      <div className="max-w-4xl mx-auto px-6 py-16 flex items-center justify-center gap-2 text-[12.5px] text-[#6b7280]">
+        <Loader2 className="w-4 h-4 animate-spin text-[#2683f5]" />
+        <span>正在加载…</span>
+      </div>
+    );
+  }
 
   const isGraphReady = status?.state === "ready";
 

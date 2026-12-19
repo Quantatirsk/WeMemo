@@ -105,11 +105,12 @@ export function formatConvTime(ts?: number, fallback?: string): string {
   return `${d.getUTCFullYear()}/${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
 }
 
-export function formatDividerTime(ts: number, prevTs: number, latestArchiveTs: number): string {
-  if (!ts || ts <= 900_000_000) return "时间未知";
+function formatMessageTimestamp(ts: number): string {
+  if (!ts || ts <= 900_000_000) return "";
   const sec = ts > 1e12 ? Math.floor(ts / 1000) : ts;
   const nowSec = Math.floor(Date.now() / 1000);
   const d = bjDate(sec);
+  const nowD = bjDate(nowSec);
   const hm = `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
   const msgDay = bjDayNumber(sec);
   const todayDay = bjDayNumber(nowSec);
@@ -120,28 +121,18 @@ export function formatDividerTime(ts: number, prevTs: number, latestArchiveTs: n
   if (msgDay === todayDay - 1) {
     return `昨天 ${hm}`;
   }
-  if (prevTs && prevTs > 900_000_000) {
-    const prevSec = prevTs > 1e12 ? Math.floor(prevTs / 1000) : prevTs;
-    if (bjDayNumber(sec) === bjDayNumber(prevSec)) {
-      return hm;
-    }
-  }
-  const ref = bjDate(Math.max(nowSec, latestArchiveTs || 0));
-  if (d.getUTCFullYear() === ref.getUTCFullYear()) {
+  if (d.getUTCFullYear() === nowD.getUTCFullYear()) {
     return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${hm}`;
   }
   return `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${hm}`;
 }
 
-export function formatHoverTime(ts: number, latestArchiveTs: number): string {
-  if (!ts || ts <= 900_000_000) return "";
-  const d = bjDate(ts);
-  const hm = `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
-  const ref = bjDate(latestArchiveTs || ts);
-  if (d.getUTCFullYear() === ref.getUTCFullYear()) {
-    return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${hm}`;
-  }
-  return `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${hm}`;
+export function formatDividerTime(ts: number): string {
+  return formatMessageTimestamp(ts) || "时间未知";
+}
+
+export function formatHoverTime(ts: number): string {
+  return formatMessageTimestamp(ts);
 }
 
 export function sameBeijingDay(a: number, b: number): boolean {

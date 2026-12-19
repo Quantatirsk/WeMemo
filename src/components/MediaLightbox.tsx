@@ -25,6 +25,7 @@ export function MediaLightbox({ target, onClose }: { target: LightboxTarget | nu
     if (!target) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.stopImmediatePropagation();
         onClose();
         return;
       }
@@ -70,7 +71,7 @@ export function MediaLightbox({ target, onClose }: { target: LightboxTarget | nu
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16, ease: "easeOut" }}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/84 backdrop-blur-md select-none"
+          className="fixed inset-0 z-[75] flex flex-col items-center justify-center bg-black/84 backdrop-blur-md select-none"
           onClick={onClose}
         >
           {/* Top bar */}

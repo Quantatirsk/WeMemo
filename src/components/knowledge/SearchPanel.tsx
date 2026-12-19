@@ -28,6 +28,7 @@ import {
   type VideoModalTarget,
 } from "../../lib/mediaDispatch";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
+import { DialogueSnippet } from "../DialogueSnippet";
 import { VideoPlayer } from "../VideoPlayer";
 import { MODALITY_OPTIONS, modalityLabel, type ModalityFilter, type SearchMode } from "./helpers";
 
@@ -73,6 +74,7 @@ export function SearchPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [videoModal]);
 
+  const isHydrating = status === null;
   const isReady = status?.state === "ready";
   const isSyncing = Boolean(status?.sync?.running);
   const isPaused = !isSyncing && status?.sync?.stage === "paused";
@@ -113,12 +115,13 @@ export function SearchPanel({
   }, [status?.availableYears, fallbackYears, yearFilter]);
 
   const runSearch = async (overrides?: {
+    query?: string;
     modality?: ModalityFilter;
     mode?: SearchMode;
     year?: string;
     egoOnly?: boolean;
   }) => {
-    const q = query.trim();
+    const q = (overrides?.query ?? query).trim();
     if (!q) return;
     const ticket = searchSeq.next();
     setSearching(true);
@@ -166,7 +169,7 @@ export function SearchPanel({
 
   return (
     <div className="max-w-5xl mx-auto px-6 py-5 space-y-4">
-      {!hasIndexed ? (
+      {!isHydrating && !hasIndexed ? (
         isSyncing ? (
           <div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-4 max-w-xl mx-auto mt-6">
             <div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
@@ -369,15 +372,19 @@ export function SearchPanel({
           {!searchRes ? (
             <div className="rounded-xl border border-[#e5e7eb] bg-white p-6 text-center space-y-2.5">
               <div className="text-[13px] font-medium text-[#374151]">
-                {hasVectors ? "试试这样搜：" : "索引已就绪，试试搜索关键词："}
+                {hasVectors || isHydrating ? "试试这样搜：" : "索引已就绪，试试搜索关键词："}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 {["最近讨论的方案评审", "架构图截图", "合同与预算 PDF", "昨天说的语音安排"].map((sample) => (
                   <button
                     key={sample}
                     type="button"
-                    onClick={() => setQuery(sample)}
-                    className="px-3 py-1 rounded-full bg-[#f3f4f6] hover:bg-[#e5e7eb] text-[12px] text-[#4b5563] transition-colors cursor-pointer"
+                    disabled={searching}
+                    onClick={() => {
+                      setQuery(sample);
+                      void runSearch({ query: sample });
+                    }}
+                    className="px-3 py-1 rounded-full bg-[#f3f4f6] hover:bg-[#e5e7eb] disabled:opacity-50 text-[12px] text-[#4b5563] transition-colors cursor-pointer"
                   >
                     {sample}
                   </button>
@@ -472,9 +479,11 @@ export function SearchPanel({
                                   </div>
                                 )}
 
-                                <p className="mt-1 text-[12.5px] text-[#374151] leading-relaxed line-clamp-3">
-                                  {hit.snippet || hit.fileName || "[媒体消息]"}
-                                </p>
+                                <DialogueSnippet
+                                  text={hit.snippet || hit.fileName || "[媒体消息]"}
+                                  maxTurns={4}
+                                  className="mt-1 text-[12.5px] text-[#374151] leading-relaxed"
+                                />
 
                                 {hit.modality === "audio" && hit.mediaUrl && (
                                   <div className="mt-2" onClick={(e) => e.stopPropagation()}>

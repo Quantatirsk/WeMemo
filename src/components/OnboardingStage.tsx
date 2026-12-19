@@ -210,7 +210,7 @@ export function OnboardingStage({
 
         {!needsFullDiskAccess && !status?.needsKey && (
           <p className="text-[13px] text-[#6E7684] max-w-md leading-relaxed mb-4">
-            {status?.lastError || "请先确保三峡行云已登录并完成本地数据库初始化，然后点击下方按钮重新检测连接。"}
+            {status?.lastError || "请先确保三峡行云已登录并加载完聊天记录，然后点击下方按钮重新检测连接。"}
           </p>
         )}
 
@@ -285,7 +285,7 @@ export function OnboardingStage({
                 <span>当前 Mac 已开启 SIP 防护，请按以下 3 步临时关闭调试保护</span>
               </div>
               <p className="text-[12px] text-[#7A4B28] leading-relaxed mb-2.5">
-                三峡行云启用了 macOS Hardened Runtime，开启 SIP（系统完整性保护）时内核会拦截所有进程内存读取（<code className="font-mono text-[11px]">task_for_pid kr=5</code>）。完成一次性密钥缓存后，可随时恢复 SIP。
+                三峡行云受 macOS 系统安全策略保护，开启 SIP（系统完整性保护）时系统会阻止读取密钥。完成一次性授权缓存后，可随时恢复 SIP。
               </p>
               <div className="rounded-lg bg-white/90 border border-[#F1DEC8] p-3 mb-3 text-[11.5px] text-[#6B4223] space-y-2.5">
                 <div className="rounded-lg bg-[#FFF3E0] border border-[#F0BC7A] p-2.5 space-y-2 shadow-[0_1px_2px_rgba(180,83,9,0.06)]">

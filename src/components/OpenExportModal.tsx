@@ -266,9 +266,9 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
             {/* Header */}
             <div className="px-5 py-3.5 border-b border-[#EEF1F5] flex items-center justify-between gap-3 shrink-0">
               <div>
-                <h2 className="text-[15px] font-semibold text-[#1F2329]">开放数据导出</h2>
+                <h2 className="text-[15px] font-semibold text-[#1F2329]">离线归档与数据导出</h2>
                 <p className="text-[11.5px] text-[#7A8494] mt-0.5">
-                  将聊天记录解码为通用开放结构，便于 Python / DuckDB / BI 分析或单文件网页离线查看
+                  将聊天记录导出为离线网页或通用表格文件，方便备份存档与离线查阅
                 </p>
               </div>
               <button
@@ -426,11 +426,11 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
                     <FileJson className="w-4 h-4 text-[#2683F5] mt-0.5 shrink-0" />
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium text-[#1F2329] flex items-center gap-1.5">
-                        <span>messages.jsonl</span>
+                        <span>基础归档数据</span>
                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#2683F5]/12 text-[#2683F5]">必选</span>
                       </div>
                       <div className="text-[11px] text-[#646A73] mt-0.5">
-                        含 users / conversations / manifest，适合 Python / DuckDB
+                        完整保留联系人、会话与消息记录，适合长期存档备份
                       </div>
                     </div>
                   </div>
@@ -446,9 +446,9 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium text-[#1F2329] flex items-center gap-1.5">
                         <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>messages.csv</span>
+                        <span>电子表格（.csv）</span>
                       </div>
-                      <div className="text-[11px] text-[#646A73] mt-0.5">UTF-8 BOM 宽表，Excel / BI 直接打开</div>
+                      <div className="text-[11px] text-[#646A73] mt-0.5">可直接用 Excel 或 WPS 表格打开筛选查看</div>
                     </div>
                   </label>
 
@@ -463,9 +463,9 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium text-[#1F2329] flex items-center gap-1.5">
                         <Database className="w-3.5 h-3.5 text-indigo-600" />
-                        <span>archive.sqlite</span>
+                        <span>便携数据文件</span>
                       </div>
-                      <div className="text-[11px] text-[#646A73] mt-0.5">4 张扁平索引表，SQL / Metabase 即开即查</div>
+                      <div className="text-[11px] text-[#646A73] mt-0.5">单文件完整打包会话与消息，方便迁移与查阅</div>
                     </div>
                   </label>
 
@@ -480,9 +480,9 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium text-[#1F2329] flex items-center gap-1.5">
                         <Globe className="w-3.5 h-3.5 text-amber-600" />
-                        <span>viewer.html</span>
+                        <span>离线网页查看器</span>
                       </div>
-                      <div className="text-[11px] text-[#646A73] mt-0.5">单文件离线网页，双击浏览器还原聊天视图</div>
+                      <div className="text-[11px] text-[#646A73] mt-0.5">双击即可在浏览器中离线还原聊天界面</div>
                     </div>
                   </label>
                 </div>
@@ -494,9 +494,9 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { key: "light", title: "轻量附件（推荐）", desc: "图片 / 文档 / WAV 语音，跳过视频" },
-                      { key: "full", title: "完整附件", desc: "全部本地媒体含视频，SHA-256 去重" },
-                      { key: "none", title: "仅文本与元信息", desc: "不复制附件，导出最快体积最小" },
+                      { key: "light", title: "常用附件（推荐）", desc: "图片、文档与语音，跳过大体积视频" },
+                      { key: "full", title: "完整附件", desc: "全部本地图片、文档、语音与视频（自动去重）" },
+                      { key: "none", title: "仅文字消息", desc: "不复制附件，导出最快体积最小" },
                     ] as const
                   ).map((opt) => {
                     const active = mediaMode === opt.key;

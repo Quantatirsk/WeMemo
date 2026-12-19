@@ -17,6 +17,7 @@ import {
 
 import { NativeService, type PersonCollabResp, type PersonLife } from "../../mygo";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
+import { DialogueSnippet } from "../DialogueSnippet";
 
 export type FallbackPersonSummary = Partial<PersonLife> & {
   uid: string;
@@ -26,6 +27,7 @@ export type FallbackPersonSummary = Partial<PersonLife> & {
 export interface PersonCollabDrawerProps {
   uid: string | null;
   year?: string;
+  parentActive?: boolean;
   kgAvailable?: boolean;
   fallbackPerson?: FallbackPersonSummary | null;
   onClose: () => void;
@@ -45,6 +47,7 @@ function formatSecShort(sec?: number): string {
 export function PersonCollabDrawer({
 	uid,
 	year = "",
+	parentActive = true,
 	kgAvailable = true,
 	fallbackPerson = null,
 	onClose,
@@ -89,13 +92,16 @@ export function PersonCollabDrawer({
 	}, [uid, year, isOpen, kgAvailable]);
 
 	useEffect(() => {
-		if (!isOpen) return;
+		if (!isOpen || !parentActive) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") onClose();
+			if (e.key === "Escape") {
+				e.stopImmediatePropagation();
+				onClose();
+			}
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [isOpen, onClose]);
+	}, [isOpen, parentActive, onClose]);
 
 	const maxMonth = Math.max(1, ...(data?.monthly ?? []).map((m) => m.count));
 
@@ -235,7 +241,6 @@ export function PersonCollabDrawer({
 										<button
 											type="button"
 											onClick={() => {
-												onClose();
 												onJumpToMessage(fallbackPerson.chatId!, "");
 											}}
 											className="w-full h-9 rounded-lg bg-[#2683f5] hover:bg-[#1d72de] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
@@ -338,7 +343,7 @@ export function PersonCollabDrawer({
 											<div className="flex items-center justify-between text-[12px] font-semibold text-[#111827]">
 												<span className="inline-flex items-center gap-1.5">
 													<Layers className="w-3.5 h-3.5 text-[#2683f5]" />
-													共同推进的语义工作流（Spherical K-Means）
+													共同推进的重点事项
 												</span>
 												<span className="text-[11px] font-normal text-[#6b7280]">
 													{data.workstreams.length} 条主线
@@ -355,7 +360,7 @@ export function PersonCollabDrawer({
 																{ws.label}
 															</span>
 															<span className="text-[10.5px] font-mono text-[#2563eb] shrink-0 tabular-nums">
-																{ws.count} 段 · 内聚 {(ws.cohesion * 100).toFixed(0)}%
+																{ws.count} 段对话 · 相关度 {(ws.cohesion * 100).toFixed(0)}%
 															</span>
 														</div>
 														<div className="mt-1 flex items-center gap-2 text-[10.5px] text-[#6b7280]">
@@ -363,16 +368,17 @@ export function PersonCollabDrawer({
 															{ws.topConvTitle && <span className="truncate">· {ws.topConvTitle}</span>}
 														</div>
 														{ws.sampleSnippet && (
-															<p className="mt-1.5 text-[11.5px] text-[#374151] line-clamp-2 leading-relaxed">
-																{ws.sampleSnippet}
-															</p>
+															<DialogueSnippet
+																text={ws.sampleSnippet}
+																maxTurns={3}
+																className="mt-1.5 text-[11.5px] leading-relaxed"
+															/>
 														)}
 														{ws.sampleConvLid && ws.sampleMsgLid && (
 															<button
 																type="button"
 																onClick={() => {
 																	onJumpToMessage(ws.sampleConvLid!, ws.sampleMsgLid!);
-																	onClose();
 																}}
 																className="mt-1.5 text-[11px] text-[#2683f5] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
 															>
@@ -443,7 +449,6 @@ export function PersonCollabDrawer({
 																type="button"
 																onClick={() => {
 																	onJumpToMessage(f.convLid, f.msgLid);
-																	onClose();
 																}}
 																className="text-[11px] text-[#2683f5] hover:underline cursor-pointer"
 															>

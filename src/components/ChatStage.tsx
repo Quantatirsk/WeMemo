@@ -2,11 +2,13 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {
   AppWindow,
   ArrowDown,
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
   Cloud,
+  Crosshair,
   FileSpreadsheet,
   FileText,
   Film,
@@ -87,9 +89,18 @@ import {
 import { VideoPlayer } from "./VideoPlayer";
 import { VoiceMessagePlayer } from "./VoiceMessagePlayer";
 
+export interface KnowledgeReturnBanner {
+  origin: "graph" | "glimmer";
+  anchorConvLid?: string;
+  anchorMsgLid?: string;
+  onReturn: () => void;
+  onDismiss: () => void;
+}
+
 export interface ChatStageProps {
   conv: ConvSummary | null;
   jumpTarget?: { convLid: string; msgLid: string; nonce: number } | null;
+  returnBanner?: KnowledgeReturnBanner | null;
   refreshNonce?: number;
   inspectorOpen: boolean;
   showMembersRail?: boolean;
@@ -127,6 +138,7 @@ type PendingScrollAction =
 export const ChatStage = memo(function ChatStage({
   conv,
   jumpTarget,
+  returnBanner = null,
   refreshNonce = 0,
   inspectorOpen,
   showMembersRail = false,
@@ -742,11 +754,6 @@ export const ChatStage = memo(function ChatStage({
     setDateFilter(EMPTY_DATE_YMD);
   };
 
-  const latestTs = useMemo(() => {
-    const lastMsgTs = messages.length > 0 ? messages[messages.length - 1].sendTime : 0;
-    return Math.max(conv?.sortTime || 0, lastMsgTs || 0);
-  }, [conv?.sortTime, messages]);
-
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) {
@@ -798,6 +805,25 @@ export const ChatStage = memo(function ChatStage({
 
   const showAnnBanner =
     Boolean(bannerAnnouncement && bannerAnnouncement.text) && !dismissedAnnConvs.has(convLid);
+
+  const returnAnchorTime = useMemo(() => {
+    if (!returnBanner?.anchorMsgLid || returnBanner.anchorConvLid !== convLid) return "";
+    const matched = messages.find((m) => m.lid === returnBanner.anchorMsgLid);
+    if (!matched?.timeText) return "";
+    return matched.timeText.replace(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}):\d{2}$/, "$1");
+  }, [returnBanner?.anchorConvLid, returnBanner?.anchorMsgLid, convLid, messages]);
+
+  const handleRecenterReturnAnchor = useCallback(() => {
+    if (!returnBanner?.anchorConvLid || !returnBanner?.anchorMsgLid) return;
+    if (returnBanner.anchorConvLid === convLid && scrollToMessageDom(returnBanner.anchorMsgLid, "smooth")) {
+      setHighlightLid(null);
+      window.requestAnimationFrame(() => {
+        setHighlightLid(returnBanner.anchorMsgLid!);
+      });
+      return;
+    }
+    onJumpToMessage(returnBanner.anchorConvLid, returnBanner.anchorMsgLid);
+  }, [returnBanner, convLid, scrollToMessageDom, onJumpToMessage]);
 
   if (!conv) {
     return (
@@ -1711,6 +1737,86 @@ export const ChatStage = memo(function ChatStage({
         </div>
       </header>
 
+      {/* Scheme A: Top Full-Width Context Return Banner when jumped from 拾光图谱 / 拾光印记 */}
+      {returnBanner && (
+        <div
+          className={`shrink-0 px-5 py-2 border-b flex items-center justify-between gap-3 select-none no-drag ${
+            returnBanner.origin === "glimmer"
+              ? "border-[#e9dcc6] bg-gradient-to-r from-[#faf5eb] via-[#fcf8f0] to-[#fefcf7]"
+              : "border-[#d4e6fd] bg-gradient-to-r from-[#edf5ff] via-[#f5f9ff] to-[#f8fbff]"
+          }`}
+        >
+          <div className="min-w-0 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={returnBanner.onReturn}
+              className={`h-[30px] pl-2.5 pr-3.5 rounded-[8px] text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all cursor-pointer active:translate-y-[0.5px] ${
+                returnBanner.origin === "glimmer"
+                  ? "bg-gradient-to-br from-[#26211b] to-[#3a3126] text-[#f4d9ad] shadow-[0_3px_10px_rgba(29,26,22,0.22)] hover:brightness-110"
+                  : "bg-gradient-to-br from-[#2683f5] to-[#1968d8] text-white shadow-[0_3px_10px_rgba(38,131,245,0.28)] hover:brightness-105"
+              }`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} />
+              <span>{returnBanner.origin === "glimmer" ? "返回拾光印记" : "返回拾光图谱"}</span>
+            </button>
+            <div
+              className={`min-w-0 flex items-center gap-1.5 text-[12px] truncate ${
+                returnBanner.origin === "glimmer" ? "text-[#6e5b43]" : "text-[#4b5c74]"
+              }`}
+            >
+              {returnBanner.anchorMsgLid ? (
+                returnBanner.anchorConvLid === conv.lid ? (
+                  <>
+                    <span className="truncate">已定位到目标原文</span>
+                    {returnAnchorTime && (
+                      <>
+                        <span className="opacity-60">·</span>
+                        <span className="font-semibold text-[#1f2329] tabular-nums shrink-0">
+                          {returnAnchorTime}
+                        </span>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <span className="truncate">已切换会话，可随时返回原浏览位置</span>
+                )
+              ) : (
+                <span className="truncate">
+                  {returnBanner.origin === "glimmer" ? "来自拾光印记 · 当前会话" : "来自拾光图谱 · 当前会话"}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {returnBanner.anchorConvLid && returnBanner.anchorMsgLid && (
+              <button
+                type="button"
+                onClick={handleRecenterReturnAnchor}
+                title="将定位的目标消息滚动到视野中央"
+                className={`h-[27px] px-2.5 rounded-[7px] border bg-white/85 hover:bg-white text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                  returnBanner.origin === "glimmer"
+                    ? "border-[#e2cfa9] text-[#8b6024] hover:border-[#cfa969]"
+                    : "border-[#c9dffa] text-[#1d6fe0] hover:border-[#9bc3f7]"
+                }`}
+              >
+                <Crosshair className="w-3 h-3 shrink-0" strokeWidth={2} />
+                <span>居中定位</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={returnBanner.onDismiss}
+              title="收起返回条"
+              aria-label="收起返回条"
+              className="w-[26px] h-[26px] rounded-[6px] inline-flex items-center justify-center text-[#8f959e] hover:text-[#1f2329] hover:bg-black/[0.06] transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
       {/* Lightweight Active Filter Chips (only rendered while filters are active) */}
@@ -1879,7 +1985,7 @@ export const ChatStage = memo(function ChatStage({
                 Math.abs(msg.sendTime - prev.sendTime) > 300 ||
                 !sameBeijingDay(msg.sendTime, prev.sendTime);
               const isHighlighted = highlightLid === msg.lid;
-              const hoverTime = formatHoverTime(msg.sendTime, latestTs);
+              const hoverTime = formatHoverTime(msg.sendTime);
 
               const isCallRecord = msg.contentType === 1018 || msg.kind === "通话记录";
               const isSystemRow =
@@ -1903,7 +2009,7 @@ export const ChatStage = memo(function ChatStage({
                   {needDivider && (
                     <div className="text-center mt-4 mb-1.5 select-none">
                       <span className="text-[11.5px] text-[#9aa1ac] tabular-nums">
-                        {formatDividerTime(msg.sendTime, prev?.sendTime || 0, latestTs)}
+                        {formatDividerTime(msg.sendTime)}
                       </span>
                     </div>
                   )}

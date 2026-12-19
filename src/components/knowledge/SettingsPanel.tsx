@@ -29,6 +29,7 @@ export interface SettingsPanelProps {
   onChangeDraft: (next: KGConfig) => void;
   onSaveConfig: (override?: KGConfig) => void;
   onClearStore: () => void;
+  onSyncData?: () => void;
   onFullRebuild: () => void;
   onRefreshStatus?: () => void;
   onNotice?: (n: { tone: "ok" | "err" | "info"; text: string } | null) => void;
@@ -42,6 +43,7 @@ export function SettingsPanel({
   onChangeDraft,
   onSaveConfig,
   onClearStore,
+  onSyncData,
   onFullRebuild,
   onRefreshStatus,
   onNotice,
@@ -52,7 +54,14 @@ export function SettingsPanel({
   const [clearingLocal, setClearingLocal] = useState(false);
   const [confirmStoreAction, setConfirmStoreAction] = useState<null | "clear" | "rebuild">(null);
 
-  if (!cfgDraft) return null;
+  if (!cfgDraft) {
+    return (
+      <div className="max-w-3xl mx-auto px-6 py-16 flex items-center justify-center gap-2 text-[12.5px] text-[#6b7280]">
+        <Loader2 className="w-4 h-4 animate-spin text-[#2683f5]" />
+        <span>正在加载配置…</span>
+      </div>
+    );
+  }
 
   const isLocalMode = (cfgDraft.embedMode || "local") === "local";
   const localAI = status?.localAi ?? null;
@@ -281,7 +290,7 @@ export function SettingsPanel({
 
             {!localInstall?.running && (localAI?.runtimeInstalled || localAI?.modelInstalled) && (
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#dbeafe]/80 text-[11.5px] text-[#6b7280]">
-                <span className="truncate">{localAI?.modelDir || "共享模型缓存"}</span>
+                <span className="truncate">支持断网与内网环境离线使用</span>
                 <div className="flex items-center gap-3 shrink-0">
                   {localAI?.runtimeInstalled && (
                     <button
@@ -380,15 +389,15 @@ export function SettingsPanel({
                 </label>
 
                 <label className="space-y-1 block">
-                  <span className="text-[#4b5563] font-medium">向量维度</span>
+                  <span className="text-[#4b5563] font-medium">索引精度</span>
                   <select
                     value={cfgDraft.dimensions}
                     onChange={(e) => onChangeDraft({ ...cfgDraft, dimensions: Number(e.target.value) })}
                     className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] bg-white text-[12.5px] focus:outline-none focus:border-[#2683f5]"
                   >
-                    <option value={512}>512 维（推荐）</option>
-                    <option value={1024}>1024 维</option>
-                    {!isLocalMode && <option value={2048}>2048 维</option>}
+                    <option value={512}>标准（推荐）</option>
+                    <option value={1024}>精细</option>
+                    {!isLocalMode && <option value={2048}>高精细</option>}
                   </select>
                 </label>
 
@@ -461,7 +470,13 @@ export function SettingsPanel({
         <div className="pt-3 flex items-center justify-between gap-2 border-t border-[#f3f4f6]">
           <div className="text-[12px] text-[#6b7280]">
             {status?.endpointHealthy ? (
-              <span className="text-[#059669]">模型连接正常（{status.endpointLatencyMs ?? 0} ms）</span>
+              <span className="text-[#059669]">
+                {(status.endpointLatencyMs ?? 0) > 0
+                  ? `模型连接正常（${status.endpointLatencyMs} ms）`
+                  : isLocalMode
+                    ? "本地模型已就绪"
+                    : "模型连接正常"}
+              </span>
             ) : status?.endpointError ? (
               <span className="text-[#b45309]">{status.endpointError}</span>
             ) : (
@@ -560,6 +575,17 @@ export function SettingsPanel({
                 <RefreshCw className="w-3.5 h-3.5" />
                 重建索引
               </button>
+              {onSyncData && (
+                <button
+                  type="button"
+                  disabled={clearingStore || Boolean(status?.sync?.running)}
+                  onClick={onSyncData}
+                  className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {(status?.counts.episodes ?? 0) > 0 ? "同步数据" : "开始构建"}
+                </button>
+              )}
             </>
           )}
         </div>

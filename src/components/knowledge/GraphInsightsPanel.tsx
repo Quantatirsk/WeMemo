@@ -31,11 +31,13 @@ import {
 } from "../../mygo";
 import { useLatestSeq } from "../../lib/latestSeq";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
+import { DialogueSnippet } from "../DialogueSnippet";
 import { PersonCollabDrawer } from "./PersonCollabDrawer";
 
-type InsightSubTab = "dossiers" | "assets" | "sna";
+type InsightSubTab = "sna" | "assets" | "dossiers";
 
 export interface GraphInsightsPanelProps {
+	active?: boolean;
 	status: KGStatus | null;
 	intel: IntelligenceResp | null;
 	year: string;
@@ -70,6 +72,7 @@ const TREND_BADGE: Record<string, { cls: string; icon: "up" | "down" | "flat" }>
 const TOPIC_ACCENTS = ["#2683f5", "#059669", "#d97706", "#7c3aed", "#0284c7", "#db2777", "#ea580c", "#0f766e", "#4f46e5"];
 
 export function GraphInsightsPanel({
+	active = true,
 	status,
 	intel,
 	year,
@@ -87,7 +90,7 @@ export function GraphInsightsPanel({
 	onSelectUser,
 	onNotice,
 }: GraphInsightsPanelProps) {
-	const [subTab, setSubTab] = useState<InsightSubTab>("dossiers");
+	const [subTab, setSubTab] = useState<InsightSubTab>("sna");
 	const [dossierQuery, setDossierQuery] = useState("");
 	const [loadingDossier, setLoadingDossier] = useState(false);
 	const [liveDossier, setLiveDossier] = useState<TopicDossierResp | null>(null);
@@ -194,6 +197,15 @@ export function GraphInsightsPanel({
 	const isSyncing = Boolean(status?.sync?.running);
 	const isPaused = !isSyncing && status?.sync?.stage === "paused";
 
+	if (status === null) {
+		return (
+			<div className="max-w-5xl mx-auto px-6 py-16 flex items-center justify-center gap-2 text-[12.5px] text-[#6b7280]">
+				<Loader2 className="w-4 h-4 animate-spin text-[#2683f5]" />
+				<span>正在加载洞察…</span>
+			</div>
+		);
+	}
+
 	if (!hasIndexed) {
 		return (
 			<div className="max-w-5xl mx-auto px-6 py-5">
@@ -289,9 +301,9 @@ export function GraphInsightsPanel({
 					<div className="inline-flex items-center bg-[#f3f4f6] p-0.5 rounded-lg text-[12px]">
 						{(
 							[
-								{ id: "dossiers", label: "主题与专家", icon: Layers },
-								{ id: "assets", label: "图片与文件", icon: ImageIcon },
 								{ id: "sna", label: "协作关系", icon: Network },
+								{ id: "assets", label: "图片与文件", icon: ImageIcon },
+								{ id: "dossiers", label: "主题与专家", icon: Layers },
 							] as const
 						).map((tab) => {
 							const Icon = tab.icon;
@@ -352,9 +364,7 @@ export function GraphInsightsPanel({
 				<div className="flex items-center gap-2 text-[11px] text-[#6b7280]">
 					{intel?.ready && (
 						<span className="px-2 py-0.5 rounded-full bg-[#f3f4f6] font-mono tabular-nums">
-							{intel.analyzedEpisodes} 段净对话
-							{intel.noiseFilteredCount > 0 ? ` · 过滤 ${intel.noiseFilteredCount} 噪音` : ""}
-							{intel.cacheHit ? " · 缓存秒开" : ` · ${intel.elapsedMs}ms`}
+							已整理 {intel.analyzedEpisodes} 段对话
 						</span>
 					)}
 					<button
@@ -497,7 +507,7 @@ export function GraphInsightsPanel({
 															<div className="text-[11px] text-[#6b7280] flex items-center gap-2 flex-wrap tabular-nums">
 																<span>{ex.episodeHits} 段讨论</span>
 																<span>·</span>
-																<span>{ex.docHits} 份文档 ({ex.docUnitHits} 切片)</span>
+																<span>{ex.docHits} 份文档</span>
 																{ex.topConvTitle && <span className="truncate">· {ex.topConvTitle}</span>}
 															</div>
 															{ex.evidence && ex.evidence.length > 0 && (
@@ -614,7 +624,12 @@ export function GraphInsightsPanel({
 																<span className="font-medium text-[#1f2937] truncate">{it.convTitle}</span>
 																<span className="font-mono shrink-0">{it.timeText}</span>
 															</div>
-															<p className="text-[11.5px] text-[#374151] line-clamp-2">{it.snippet}</p>
+															<DialogueSnippet
+																text={it.snippet}
+																maxTurns={3}
+																compact
+																className="text-[11.5px] leading-relaxed"
+															/>
 														</button>
 													))}
 												</div>
@@ -739,9 +754,9 @@ export function GraphInsightsPanel({
 														</div>
 
 														{t.sampleSnippet && (
-															<p className="text-[12px] text-[#374151] bg-white rounded-lg border border-[#edf0f5] px-3 py-2 leading-relaxed">
-																{t.sampleSnippet}
-															</p>
+															<div className="text-[12px] bg-white rounded-lg border border-[#edf0f5] px-3 py-2 leading-relaxed">
+																<DialogueSnippet text={t.sampleSnippet} maxTurns={4} />
+															</div>
 														)}
 
 														{/* Cross-modal Docs & Images & Media */}
@@ -873,9 +888,9 @@ export function GraphInsightsPanel({
 								</div>
 
 								{!intel.assets.visualAvailable ? (
-									<div className="text-[12px] text-[#6b7280] py-4">{intel.assets.visualNote || "向量服务离线"}</div>
+									<div className="text-[12px] text-[#6b7280] py-4">{intel.assets.visualNote || "智能模型未运行"}</div>
 								) : intel.assets.visualTaxonomy.length === 0 ? (
-									<div className="text-[12px] text-[#9ca3af] py-4">当前范围暂无已向量化图片</div>
+									<div className="text-[12px] text-[#9ca3af] py-4">当前范围暂无已归类图片</div>
 								) : (
 									<>
 										<div className="flex flex-wrap gap-1.5">
@@ -968,20 +983,20 @@ export function GraphInsightsPanel({
 									{intel.assets.resonanceSummary.totalDocs > 0 && (
 										<div className="flex items-center gap-2 text-[11px] tabular-nums">
 											<span className="px-2 py-0.5 rounded-full bg-[#fff7ed] text-[#c2410c] font-medium">
-												高共振 {intel.assets.resonanceSummary.highCount}
+												热门讨论 {intel.assets.resonanceSummary.highCount}
 											</span>
 											<span className="px-2 py-0.5 rounded-full bg-[#eff6ff] text-[#2563eb]">
-												局部讨论 {intel.assets.resonanceSummary.localCount}
+												小组讨论 {intel.assets.resonanceSummary.localCount}
 											</span>
 											<span className="px-2 py-0.5 rounded-full bg-[#f3f4f6] text-[#6b7280]">
-												静默参考 {intel.assets.resonanceSummary.silentCount}
+												资料备案 {intel.assets.resonanceSummary.silentCount}
 											</span>
 										</div>
 									)}
 								</div>
 
 								{intel.assets.docResonances.length === 0 ? (
-									<div className="text-[12px] text-[#9ca3af] py-4 text-center">暂无达到高置信共振阈值的已索引文档</div>
+									<div className="text-[12px] text-[#9ca3af] py-4 text-center">当前范围暂无热门讨论文档</div>
 								) : (
 									<div className="space-y-2">
 										{intel.assets.docResonances.slice(0, 10).map((doc) => {
@@ -1002,7 +1017,7 @@ export function GraphInsightsPanel({
 																			: "bg-[#dbeafe] text-[#1d4ed8]"
 																	}`}
 																>
-																	{doc.tier === "high" ? "高共振核心" : "局部讨论"}
+																	{doc.tier === "high" ? "热门文档" : "小组讨论"}
 																</span>
 																<span className="text-[12.5px] font-medium text-[#111827] truncate">{doc.fileName}</span>
 																{doc.versionCount > 1 && (
@@ -1025,7 +1040,7 @@ export function GraphInsightsPanel({
 													{expanded && (
 														<div className="px-3.5 pb-3 pt-2 border-t border-[#edf0f5] bg-white space-y-2">
 															<div className="flex items-center justify-between text-[11px]">
-																<span className="font-medium text-[#4b5563]">引发的语义对齐讨论：</span>
+																<span className="font-medium text-[#4b5563]">相关讨论记录：</span>
 																<div className="flex items-center gap-2.5">
 																	{doc.localPath && onPreviewFile && (
 																		<button
@@ -1063,7 +1078,12 @@ export function GraphInsightsPanel({
 																		<span className="font-medium text-[#1f2937]">{ep.convTitle}</span>
 																		<span className="font-mono">{ep.timeText} · 相关度 {(ep.score * 100).toFixed(0)}%</span>
 																	</div>
-																	<p className="text-[#374151] line-clamp-2">{ep.snippet}</p>
+																	<DialogueSnippet
+																		text={ep.snippet}
+																		maxTurns={3}
+																		compact
+																		className="text-[11.5px] leading-relaxed"
+																	/>
 																</button>
 															))}
 														</div>
@@ -1082,7 +1102,7 @@ export function GraphInsightsPanel({
 									<div className="flex items-center justify-between">
 										<div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
 											<GitBranch className="w-4 h-4 text-[#7c3aed]" />
-											文档语义版本谱系（DocUnit ≥ 0.95）
+											文档版本演进
 										</div>
 										<span className="text-[11px] text-[#6b7280]">{intel.assets.semanticLineages.length} 条</span>
 									</div>
@@ -1217,7 +1237,7 @@ export function GraphInsightsPanel({
 									<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
 										<div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
 											<Network className="w-4 h-4 text-[#2683f5]" />
-											以我为中心的协作星图（点击任意同事查看语义工作流与互传文档）
+											以我为中心的协作星图（点击任意同事查看共同事项与互传文档）
 										</div>
 										<div className="flex items-center gap-3 text-[10.5px] text-[#6b7280]">
 											<span className="inline-flex items-center gap-1">
@@ -1301,9 +1321,9 @@ export function GraphInsightsPanel({
 									<div className="flex items-center justify-between">
 										<div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
 											<Users className="w-4 h-4 text-[#2683f5]" />
-											我的核心协作者（90 天时效加权）
+											我的核心协作同事（近期活跃优先）
 										</div>
-										<span className="text-[11px] text-[#6b7280]">点击钻取</span>
+										<span className="text-[11px] text-[#6b7280]">点击查看详情</span>
 									</div>
 									{intel.sna.collaborators.length === 0 ? (
 										<div className="text-[12px] text-[#9ca3af] py-4 text-center">暂无足够个人协作记录</div>
@@ -1392,9 +1412,9 @@ export function GraphInsightsPanel({
 								<div className="flex items-center justify-between">
 									<div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
 										<Building2 className="w-4 h-4 text-[#7c3aed]" />
-										跨单位协作矩阵（{intel.sna.selfDept || intel.sna.selfL2Dept || "我"} ↔ 外部二级单位 / 兄弟处室）
+										跨部门协作概览（{intel.sna.selfDept || intel.sna.selfL2Dept || "我"} ↔ 其他部门）
 									</div>
-									<span className="text-[11px] text-[#6b7280]">基于 Session.db 8 层组织架构树自动归并</span>
+									<span className="text-[11px] text-[#6b7280]">按组织架构自动汇总</span>
 								</div>
 								{intel.sna.deptMatrix.length === 0 ? (
 									<div className="text-[12px] text-[#9ca3af] py-4 text-center">暂无跨单位协作数据</div>
@@ -1436,6 +1456,7 @@ export function GraphInsightsPanel({
 			<PersonCollabDrawer
 				uid={drawerUid}
 				year={year}
+				parentActive={active}
 				onClose={() => setDrawerUid(null)}
 				onJumpToMessage={onJumpToMessage}
 				onOpenUserProfile={onSelectUser}

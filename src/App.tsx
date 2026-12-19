@@ -35,6 +35,7 @@ import {
 import type { LightboxTarget, PreviewTarget } from "./lib/previewTypes";
 import { hasId } from "./lib/format";
 import { useLatestSeq } from "./lib/latestSeq";
+import { preloadKGStatus, setActiveKGProfile } from "./lib/kgStatusCache";
 import {
   bumpMessageWindowCacheGen,
   clearMessageWindowCache,
@@ -42,7 +43,7 @@ import {
 } from "./lib/windowCache";
 import { replaceWecomEmojisPlain } from "./lib/wecomEmoji";
 import { Avatar } from "./components/Avatar";
-import { ChatStage } from "./components/ChatStage";
+import { ChatStage, type KnowledgeReturnBanner } from "./components/ChatStage";
 import { ContactsView } from "./components/ContactsView";
 import { FavoritesView } from "./components/FavoritesView";
 import { GroupInspector } from "./components/GroupInspector";
@@ -165,7 +166,13 @@ export function App() {
   const [openExportModalOpen, setOpenExportModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [showGlimmer, setShowGlimmer] = useState(false);
+  const [knowledgeViewMode, setKnowledgeViewMode] = useState<"graph" | "glimmer">("graph");
+  const [onboardingGlimmerOpen, setOnboardingGlimmerOpen] = useState(false);
+  const [knowledgeReturn, setKnowledgeReturn] = useState<{
+    origin: "graph" | "glimmer";
+    convLid?: string;
+    msgLid?: string;
+  } | null>(null);
   const [knowledgeMounted, setKnowledgeMounted] = useState(false);
   const [glimmerMounted, setGlimmerMounted] = useState(false);
   const [openExportProgress, setOpenExportProgress] = useState<OpenExportProgress | null>(null);
@@ -261,17 +268,37 @@ export function App() {
   const openExportPercent = Math.max(0, Math.min(100, Math.round(openExportProgress?.percent ?? 0)));
   const isSearchActive = searchQuery !== "" || hasDateYmd(globalDate) || globalSender !== "";
 
+  const isGlimmerActive = needsOnboarding
+    ? onboardingGlimmerOpen
+    : workspace === "knowledge" && knowledgeViewMode === "glimmer";
+
+  useEffect(() => {
+    if (status?.profileHash) {
+      setActiveKGProfile(status.profileHash);
+    }
+  }, [status?.profileHash]);
+
+  useEffect(() => {
+    if (!isReady) return;
+    const timer = window.setTimeout(() => {
+      void import("./components/KnowledgeView");
+      void preloadKGStatus(status?.profileHash);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [isReady, status?.profileHash]);
+
   useEffect(() => {
     if (workspace === "knowledge") {
       setKnowledgeMounted(true);
+      setKnowledgeReturn(null);
     }
   }, [workspace]);
 
   useEffect(() => {
-    if (showGlimmer) {
+    if (isGlimmerActive) {
       setGlimmerMounted(true);
     }
-  }, [showGlimmer]);
+  }, [isGlimmerActive]);
 
   // Debounce sidebar search input
   useEffect(() => {
@@ -475,6 +502,28 @@ export function App() {
     [handleJumpToChat],
   );
 
+  const handleReturnToKnowledge = useCallback(() => {
+    if (!knowledgeReturn) return;
+    setKnowledgeViewMode(knowledgeReturn.origin);
+    setKnowledgeReturn(null);
+    setWorkspace("knowledge");
+  }, [knowledgeReturn]);
+
+  const handleDismissKnowledgeReturn = useCallback(() => {
+    setKnowledgeReturn(null);
+  }, []);
+
+  const chatReturnBanner = useMemo<KnowledgeReturnBanner | null>(() => {
+    if (!knowledgeReturn) return null;
+    return {
+      origin: knowledgeReturn.origin,
+      anchorConvLid: knowledgeReturn.convLid,
+      anchorMsgLid: knowledgeReturn.msgLid,
+      onReturn: handleReturnToKnowledge,
+      onDismiss: handleDismissKnowledgeReturn,
+    };
+  }, [knowledgeReturn, handleReturnToKnowledge, handleDismissKnowledgeReturn]);
+
   const handleToggleInspector = useCallback(() => {
     setInspectorOpen((v) => !v);
   }, []);
@@ -537,8 +586,13 @@ export function App() {
 
   const handleOpenGlimmer = useCallback(() => {
     setMoreMenuOpen(false);
-    setShowGlimmer(true);
-  }, []);
+    if (needsOnboarding) {
+      setOnboardingGlimmerOpen(true);
+    } else {
+      setKnowledgeViewMode("glimmer");
+      setWorkspace("knowledge");
+    }
+  }, [needsOnboarding]);
 
   const handleOpenContainerDir = useCallback(async () => {
     try {
@@ -743,7 +797,7 @@ export function App() {
       const mod = e.metaKey || e.ctrlKey;
 
       if (e.key === "Escape") {
-        if (showGlimmer || openExportModalOpen || aboutModalOpen) {
+        if (isGlimmerActive || openExportModalOpen || aboutModalOpen) {
           return;
         }
         if (lightboxTarget) {
@@ -764,11 +818,18 @@ export function App() {
 
       if (lower === "y") {
         e.preventDefault();
-        setShowGlimmer((v) => !v);
+        if (needsOnboarding) {
+          setOnboardingGlimmerOpen((v) => !v);
+        } else if (workspace === "knowledge" && knowledgeViewMode === "glimmer") {
+          setKnowledgeViewMode("graph");
+        } else {
+          setKnowledgeViewMode("glimmer");
+          setWorkspace("knowledge");
+        }
         return;
       }
 
-      if (showGlimmer) return;
+      if (isGlimmerActive) return;
 
       if (lower === "r") {
         e.preventDefault();
@@ -801,7 +862,8 @@ export function App() {
     isReady,
     needsOnboarding,
     workspace,
-    showGlimmer,
+    knowledgeViewMode,
+    isGlimmerActive,
     openExportModalOpen,
     aboutModalOpen,
     lightboxTarget,
@@ -841,6 +903,7 @@ export function App() {
     jumpSeq.invalidate();
     setActiveConv(conv);
     setJumpTarget(null);
+    setKnowledgeReturn(null);
   }, [jumpSeq]);
 
   const handleSelectSecondaryTab = useCallback((tab: ConvTabKey) => {
@@ -907,7 +970,7 @@ export function App() {
             <img src="/icon.png" alt="企微拾光" className="w-[64px] h-[64px] select-none pointer-events-none" />
             <div className="inline-flex items-center gap-2 text-[12.5px] text-[#7F8794]">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2683F5]" />
-              <span>正在连接本地三峡行云数据库…</span>
+              <span>正在连接本地三峡行云…</span>
             </div>
           </div>
         </div>
@@ -983,7 +1046,7 @@ export function App() {
             {/* Subtle Divider + Unified Glimmer (拾光) Entry */}
             <div className="w-7 h-px bg-[#D5DEE9] my-2.5 shrink-0 no-drag" />
 
-            <div className="w-full px-1.5 flex flex-col items-center gap-1.5 no-drag">
+            <div className="relative w-full px-1.5 flex flex-col items-center gap-1.5 no-drag">
               <RailButton
                 active={workspace === "knowledge"}
                 label="拾光"
@@ -1092,7 +1155,7 @@ export function App() {
                         setMoreMenuOpen(false);
                         setOpenExportModalOpen(true);
                       }}
-                      title="导出为离线 HTML 查看器（viewer.html）及 JSONL / CSV / SQLite 开放数据"
+                      title="导出离线网页查看器与备份数据文件"
                       className="w-full px-2.5 py-2 rounded-[7px] flex items-center justify-between gap-2 text-[12.5px] text-[#1F2329] hover:bg-[#F3F6FA] transition cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-2.5 min-w-0">
@@ -1482,6 +1545,7 @@ export function App() {
                     <ChatStage
                       conv={activeConv}
                       jumpTarget={jumpTarget}
+                      returnBanner={chatReturnBanner}
                       refreshNonce={refreshNonce}
                       inspectorOpen={inspectorOpen}
                       showMembersRail={Boolean(activeConv && activeConv.category === "group" && !inspectorOpen)}
@@ -1548,9 +1612,12 @@ export function App() {
               >
                 <Suspense fallback={<PreviewPanelFallback />}>
                   <KnowledgeView
-                    active={workspace === "knowledge"}
+                    active={workspace === "knowledge" && knowledgeViewMode === "graph"}
                     fallbackYears={globalFilterMeta.years}
-                    onJumpToMessage={handleJumpToMessage}
+                    onJumpToMessage={(convLid, msgLid) => {
+                      setKnowledgeReturn({ origin: "graph", convLid, msgLid });
+                      void handleJumpToChat(convLid, msgLid);
+                    }}
                     onPreviewFile={handlePreviewFile}
                     onOpenLightbox={(target: LightboxTarget) => setLightboxTarget(target)}
                     onSelectUser={(uid: string) => setProfileUid(uid)}
@@ -1578,15 +1645,20 @@ export function App() {
       <UserProfileModal
         uid={profileUid}
         onClose={() => setProfileUid(null)}
-        onJumpToChat={(convLid: string, msgLid?: string) => void handleJumpToChat(convLid, msgLid)}
+        onJumpToChat={(convLid: string, msgLid?: string) => {
+          if (workspace === "knowledge") {
+            setKnowledgeReturn({ origin: knowledgeViewMode, convLid, msgLid });
+          }
+          void handleJumpToChat(convLid, msgLid);
+        }}
       />
 
       {/* Global Fullscreen Media Lightbox */}
       <MediaLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />
 
-      {/* In-Window Glimmer (拾光) View (kept mounted once opened so jumping to chat and returning preserves chapter/drilldown state) */}
+      {/* In-Window Glimmer (拾光印记) View (kept mounted & remembered inside the 拾光 workspace across chat jumps) */}
       {glimmerMounted && (
-        <div className={showGlimmer ? "fixed inset-0 z-[55] bg-[#faf6ef]" : "hidden"}>
+        <div className={isGlimmerActive ? "fixed inset-0 z-[55] bg-[#faf6ef]" : "hidden"}>
           <Suspense
             fallback={
               <div className="h-full w-full bg-[#faf6ef] flex items-center justify-center gap-2 text-[12.5px] text-[#7a6f63]">
@@ -1596,16 +1668,26 @@ export function App() {
             }
           >
             <GlimmerView
-              active={showGlimmer}
-              onBack={() => setShowGlimmer(false)}
+              active={isGlimmerActive}
+              backLabel={needsOnboarding ? "返回引导页" : "返回拾光图谱"}
+              onBack={() => {
+                setOnboardingGlimmerOpen(false);
+                setKnowledgeViewMode("graph");
+              }}
               onJumpToChat={(convLid, msgLid) => {
-                setShowGlimmer(false);
+                setOnboardingGlimmerOpen(false);
+                if (!needsOnboarding) {
+                  setKnowledgeReturn({ origin: "glimmer", convLid, msgLid });
+                }
                 void handleJumpToChat(convLid, msgLid);
               }}
               onOpenKnowledge={() => {
-                setShowGlimmer(false);
+                setOnboardingGlimmerOpen(false);
+                setKnowledgeViewMode("graph");
                 setWorkspace("knowledge");
               }}
+              onOpenLightbox={handleOpenLightbox}
+              onSelectUser={handleSelectUser}
             />
           </Suspense>
         </div>
