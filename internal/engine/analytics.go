@@ -49,7 +49,15 @@ func (e *Engine) GetGlimmerBase(force bool) (*glimmer.BaseStore, error) {
 	}
 	fingerprint := glimmer.ComputeDBFingerprint(fpPaths...)
 
-	store, err := glimmer.LoadOrBuildBaseStore(cachePath, fingerprint, infoDB, sessDB, st.selfUID, force)
+	var (
+		store *glimmer.BaseStore
+		err   error
+	)
+	if len(st.convList) > 0 || len(st.userNames) > 0 {
+		store, err = glimmer.LoadOrBuildBaseStoreWithDirectory(cachePath, fingerprint, infoDB, e.buildGlimmerDirectory(st), force)
+	} else {
+		store, err = glimmer.LoadOrBuildBaseStore(cachePath, fingerprint, infoDB, sessDB, st.selfUID, force)
+	}
 	if err != nil {
 		return nil, err
 	}

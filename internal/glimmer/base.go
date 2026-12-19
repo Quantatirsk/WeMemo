@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"wememo/internal/storage"
+	"wememo/internal/wecom"
 )
 
 // BaseStore is the cached, scope-independent full-history summary extracted from Info.db + Session.db
@@ -143,10 +144,6 @@ var (
 		"系统消息":     true,
 		"服务消息":     true,
 		"空白或未识别消息": true,
-	}
-	botTitleKeywords = []string{
-		"文件传输助手", "服务通知", "小助手", "服务台", "机器人", "系统通知", "邮件提醒", "待办提醒",
-		"提醒", "移动oa", "新版oa", "健康上报", "企业邮箱", "智能客服", "微盘", "微信团队",
 	}
 	quickReplies = map[string]bool{
 		"收到": true, "好嘞": true, "好的": true, "可以": true, "谢谢": true,
@@ -299,57 +296,18 @@ func loadOrgDirectory(sessionDB *sql.DB) orgDirectory {
 			rows.Close()
 		}
 	}
-	type dRec struct {
-		name   string
-		parent int64
-	}
-	deptByID := make(map[int64]dRec, 2048)
+	deptByID := make(map[int64]wecom.DeptNode, 2048)
 	if storage.TableExists(sessionDB, "DEPARTMENT") {
 		if rows, err := sessionDB.Query(`SELECT RID, COALESCE(name, ''), COALESCE(parent_RID, 0) FROM DEPARTMENT`); err == nil {
 			for rows.Next() {
 				var rid, parent int64
 				var name string
 				if rows.Scan(&rid, &name, &parent) == nil && rid > 0 {
-					deptByID[rid] = dRec{name: strings.TrimSpace(name), parent: parent}
+					deptByID[rid] = wecom.DeptNode{RID: rid, ParentRID: parent, Name: strings.TrimSpace(name)}
 				}
 			}
 			rows.Close()
 		}
-	}
-	resolveL2 := func(deptID int64) (leaf, l2 string) {
-		var chain []string
-		visited := make(map[int64]struct{}, 10)
-		cur := deptID
-		for cur > 0 {
-			if _, ok := visited[cur]; ok {
-				break
-			}
-			visited[cur] = struct{}{}
-			rec, ok := deptByID[cur]
-			if !ok {
-				break
-			}
-			if rec.name != "" {
-				chain = append(chain, rec.name)
-			}
-			if rec.parent <= 0 || rec.parent == cur {
-				break
-			}
-			cur = rec.parent
-		}
-		if len(chain) == 0 {
-			return "", ""
-		}
-		leaf = chain[0]
-		for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
-			chain[i], chain[j] = chain[j], chain[i]
-		}
-		if len(chain) >= 2 {
-			l2 = chain[1]
-		} else {
-			l2 = chain[0]
-		}
-		return leaf, l2
 	}
 	if storage.TableExists(sessionDB, "MYHEAD") && len(deptByID) > 0 {
 		if rows, err := sessionDB.Query(`SELECT UID, departmentid FROM MYHEAD`); err == nil {
@@ -359,7 +317,7 @@ func loadOrgDirectory(sessionDB *sql.DB) orgDirectory {
 					if _, exists := dir.depts[uid]; exists {
 						continue
 					}
-					leaf, l2 := resolveL2(did)
+					_, leaf, l2, _ := wecom.ResolveDeptHierarchy(deptByID, did)
 					if leaf != "" {
 						dir.depts[uid] = leaf
 					}
@@ -431,17 +389,48 @@ func loadConversations(infoDB *sql.DB) (map[convKey]*convMeta, map[int64]*convMe
 	return byKey, byRID
 }
 
-func isBotTitle(title string) bool {
-	low := strings.ToLower(strings.TrimSpace(title))
-	if low == "" {
-		return false
-	}
-	for _, kw := range botTitleKeywords {
-		if strings.Contains(low, kw) {
-			return true
+// CorpusConversation is one pre-decoded conversation record passed across the Engine -> Glimmer seam.
+type CorpusConversation struct {
+	LID        int64
+	RID        int64
+	ConvType   int
+	Title      string
+	MemberUIDs []int64
+}
+
+// CorpusDirectory carries pre-decoded WeCom users, L2 department roll-ups, and conversations
+// from Engine's warm in-memory state so Glimmer does not re-query Session.db or CONVERSATION.
+type CorpusDirectory struct {
+	SelfUID       int64
+	UserNames     map[int64]string
+	UserDepts     map[int64]string
+	UserL2Depts   map[int64]string
+	Conversations []CorpusConversation
+}
+
+func indexCorpusConversations(convs []CorpusConversation) (map[convKey]*convMeta, map[int64]*convMeta) {
+	byKey := make(map[convKey]*convMeta, len(convs))
+	byRID := make(map[int64]*convMeta, len(convs))
+	ridAmbiguous := make(map[int64]bool)
+	for _, c := range convs {
+		meta := &convMeta{
+			lid:        c.LID,
+			rid:        c.RID,
+			name:       strings.TrimSpace(c.Title),
+			convType:   c.ConvType,
+			memberUIDs: c.MemberUIDs,
+		}
+		byKey[convKey{rid: c.RID, convType: c.ConvType}] = meta
+		if _, exists := byRID[c.RID]; exists {
+			ridAmbiguous[c.RID] = true
+		} else {
+			byRID[c.RID] = meta
 		}
 	}
-	return false
+	for rid := range ridAmbiguous {
+		delete(byRID, rid)
+	}
+	return byKey, byRID
 }
 
 func truncateRunes(s string, maxRunes int) string {
@@ -552,7 +541,44 @@ func BuildBaseStore(infoDB, sessionDB *sql.DB, selfUID int64) (*BaseStore, error
 	if selfUID == 0 && sessionDB != nil {
 		selfUID = DetectSelfUID(nil, sessionDB)
 	}
+	return buildBaseStoreWithMaps(infoDB, selfUID, dir, convByKey, convByRID)
+}
 
+// BuildBaseStoreFromDirectory builds a full-history BaseStore using pre-decoded Engine directory metadata
+// without re-querying Session.db or CONVERSATION.
+func BuildBaseStoreFromDirectory(infoDB *sql.DB, corpus CorpusDirectory) (*BaseStore, error) {
+	if infoDB == nil {
+		return nil, errors.New("glimmer: infoDB is nil")
+	}
+	dir := orgDirectory{
+		names:   corpus.UserNames,
+		depts:   corpus.UserDepts,
+		l2Depts: corpus.UserL2Depts,
+	}
+	if dir.names == nil {
+		dir.names = map[int64]string{}
+	}
+	if dir.depts == nil {
+		dir.depts = map[int64]string{}
+	}
+	if dir.l2Depts == nil {
+		dir.l2Depts = map[int64]string{}
+	}
+	selfUID := corpus.SelfUID
+	if selfUID == 0 {
+		selfUID = DetectSelfUID(infoDB, nil)
+	}
+	convByKey, convByRID := indexCorpusConversations(corpus.Conversations)
+	return buildBaseStoreWithMaps(infoDB, selfUID, dir, convByKey, convByRID)
+}
+
+func buildBaseStoreWithMaps(
+	infoDB *sql.DB,
+	selfUID int64,
+	dir orgDirectory,
+	convByKey map[convKey]*convMeta,
+	convByRID map[int64]*convMeta,
+) (*BaseStore, error) {
 	st, err := scanArchiveMessages(infoDB, selfUID, dir, convByKey, convByRID)
 	if err != nil {
 		return nil, err

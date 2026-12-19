@@ -95,3 +95,20 @@ func LoadOrBuildBaseStore(cachePath, fingerprint string, infoDB, sessionDB *sql.
 	_ = SaveBaseCache(cachePath, st)
 	return st, nil
 }
+
+// LoadOrBuildBaseStoreWithDirectory loads the cached BaseStore when the DB fingerprint matches,
+// or rebuilds it using Engine's pre-decoded CorpusDirectory without re-reading Session.db or CONVERSATION.
+func LoadOrBuildBaseStoreWithDirectory(cachePath, fingerprint string, infoDB *sql.DB, corpus CorpusDirectory, force bool) (*BaseStore, error) {
+	if !force {
+		if cached, ok := LoadBaseCache(cachePath, fingerprint); ok {
+			return cached, nil
+		}
+	}
+	st, err := BuildBaseStoreFromDirectory(infoDB, corpus)
+	if err != nil {
+		return nil, err
+	}
+	st.Fingerprint = fingerprint
+	_ = SaveBaseCache(cachePath, st)
+	return st, nil
+}

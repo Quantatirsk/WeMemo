@@ -15,6 +15,7 @@ import (
 	"wememo/internal/protobuf"
 	"wememo/internal/redact"
 	"wememo/internal/storage"
+	"wememo/internal/wecom"
 )
 
 type yearAcc struct {
@@ -601,7 +602,7 @@ func scanArchiveMessages(
 			ya.texts = append(ya.texts, sig.text)
 
 			if nChars >= 6 {
-				sc := scoreTextLexiconArchetypes(sig.text)
+				sc := wecom.ScoreLexiconArchetypes(sig.text)
 				hit := false
 				for ax := 0; ax < 6; ax++ {
 					if sc[ax] > 0 {
@@ -714,7 +715,7 @@ func (st *baseScanState) buildTimelineAndCoparticipation() {
 	for _, ct := range st.convList {
 		title := resolveConvTitle(ct.key, ct.meta, st.dir.names, st.selfUID, ct.senders)
 		st.convTitleByID[ct.chatID] = title
-		st.convIsBot[ct.chatID] = ct.cat == "other" || isBotTitle(title)
+		st.convIsBot[ct.chatID] = ct.cat == "other" || wecom.IsBotTitle(title)
 	}
 
 	st.peerPairWeights = make(map[pairKey]int, 2048)
@@ -1013,7 +1014,7 @@ func (st *baseScanState) buildPeopleGroupsAndOrg(yearSlices map[string]*YearSlic
 		if name == "" && pt.chatID != 0 {
 			name = st.convTitleByID[pt.chatID]
 		}
-		if name == "" || isBotTitle(name) {
+		if name == "" || wecom.IsBotTitle(name) {
 			continue
 		}
 		if pt.dmSent == 0 && pt.groupInt == 0 && pt.mentions == 0 && pt.dmRecv > 0 && st.dir.depts[uid] == "" {
@@ -1483,7 +1484,7 @@ func (st *baseScanState) buildFilesTopicsAndArchetypes() filesTopicsArchResult {
 
 	archByYear := make([]ArchYear, len(st.yearInts))
 	for i, y := range st.yearInts {
-		vals, dom := normalizeArchScores(st.archYearScores[y])
+		vals, dom := wecom.NormalizeArchetypeScores(st.archYearScores[y])
 		archByYear[i] = ArchYear{
 			Year:     st.yearsAsc[i],
 			Values:   vals,
@@ -1497,7 +1498,7 @@ func (st *baseScanState) buildFilesTopicsAndArchetypes() filesTopicsArchResult {
 		if arr == nil {
 			continue
 		}
-		shares, dom := shareArchScores(arr)
+		shares, dom := wecom.ShareArchetypeScores(arr)
 		archMonthly = append(archMonthly, ArchMonth{YM: ym, Dominant: dom, Shares: shares})
 	}
 	archExamples := make([]ArchExample, 0, 6)

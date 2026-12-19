@@ -11,107 +11,21 @@ import (
 	"unicode"
 
 	"wememo/internal/graphalgo"
+	"wememo/internal/wecom"
 )
 
-// --- 1. Shared 6-Axis Enterprise Work Archetype Specs & L1 Lexicon Fallback ---
+// --- 1. Shared 6-Axis Enterprise Work Archetype Specs (sourced from internal/wecom) ---
 
-var defaultArchetypeAxes = []AxisDef{
-	{Key: "investigation", Label: "专项攻坚", Subtitle: "调研核查 · 数据比对 · 疑点分析"},
-	{Key: "decision", Label: "方案评审", Subtitle: "架构设计 · 拍板定稿 · 审批立项"},
-	{Key: "delivery", Label: "进度推进", Subtitle: "节点督办 · 里程碑验收 · 上线交付"},
-	{Key: "liaison", Label: "跨部沟通", Subtitle: "外部对接 · 会议请示 · 汇报协调"},
-	{Key: "knowledge", Label: "材料撰写", Subtitle: "报告方案 · 演讲稿 · 制度沉淀"},
-	{Key: "urgent", Label: "紧急响应", Subtitle: "报错排查 · 权限故障 · 应急处置"},
-}
-
-var archetypeLexicon = [6][]string{
-	// 0: investigation 专项攻坚
-	{"调研", "核查", "核实", "比对", "数据", "底稿", "疑点", "线索", "抽查", "取证", "分析", "排查", "盘点", "穿透", "明细", "口径", "模型", "治理", "台账", "统计", "问题清单", "复核", "审计", "检查", "整改", "测算", "验证", "测试"},
-	// 1: decision 方案评审
-	{"方案", "评审", "架构", "设计", "立项", "审批", "定稿", "拍板", "建议", "决策", "选型", "评估", "讨论", "可行性", "规划", "需求", "招标", "采购", "预算", "合同", "意见", "原则", "思路", "框架", "路线", "试点"},
-	// 2: delivery 进度推进
-	{"进度", "推进", "节点", "里程碑", "上线", "交付", "部署", "完成", "验收", "排期", "计划", "截止", "跟进", "催一下", "双周", "周报", "清单", "督办", "落实", "闭环", "任务", "迭代", "发布", "迁移", "同步", "安排"},
-	// 3: liaison 跨部沟通
-	{"对接", "沟通", "协调", "会议", "开会", "请示", "汇报", "联系", "确认", "通知", "邀请", "参会", "会议室", "领导", "部门", "处室", "外部", "协同", "拉群", "转达", "反馈", "宣贯", "论坛", "交流", "拜访", "接待"},
-	// 4: knowledge 材料撰写
-	{"报告", "材料", "PPT", "ppt", "演讲", "口述稿", "初稿", "终稿", "修订", "撰写", "总结", "制度", "手册", "指南", "规范", "文档", "案例", "论文", "申报", "提纲", "纪要", "模板", "汇编", "培训", "课件", "分享", "稿子", "修改"},
-	// 5: urgent 紧急响应
-	{"报错", "异常", "故障", "权限", "登录", "验证码", "挂了", "紧急", "加急", "立刻", "马上", "尽快", "超时", "失败", "打不开", "bug", "BUG", "修复", "恢复", "应急", "卡住", "连不上", "无法", "急", "救火", "崩溃", "重启"},
-}
-
-func archetypeLabelForKey(key string) string {
-	for _, ax := range defaultArchetypeAxes {
-		if ax.Key == key {
-			return ax.Label
-		}
-	}
-	return ""
-}
-
-func scoreTextLexiconArchetypes(text string) [6]float64 {
-	var out [6]float64
-	if text == "" {
-		return out
-	}
-	for ax := 0; ax < 6; ax++ {
-		var s float64
-		for _, kw := range archetypeLexicon[ax] {
-			if strings.Contains(text, kw) {
-				s += 1.0
-				if s >= 3.0 {
-					break
-				}
-			}
-		}
-		out[ax] = s
+var defaultArchetypeAxes = func() []AxisDef {
+	out := make([]AxisDef, len(wecom.EnterpriseArchetypes))
+	for i, spec := range wecom.EnterpriseArchetypes {
+		out[i] = AxisDef{Key: spec.Key, Label: spec.Label, Subtitle: spec.Subtitle}
 	}
 	return out
-}
+}()
 
-func normalizeArchScores(arr *[6]float64) ([]float64, string) {
-	vals := make([]float64, 6)
-	if arr == nil {
-		return vals, ""
-	}
-	maxV := 0.0
-	domIdx := -1
-	for i := 0; i < 6; i++ {
-		if arr[i] > maxV {
-			maxV = arr[i]
-			domIdx = i
-		}
-	}
-	if maxV <= 0 {
-		return vals, ""
-	}
-	for i := 0; i < 6; i++ {
-		vals[i] = round1(math.Min(100, (arr[i]/maxV)*92.0))
-	}
-	return vals, defaultArchetypeAxes[domIdx].Key
-}
-
-func shareArchScores(arr *[6]float64) ([]float64, string) {
-	shares := make([]float64, 6)
-	if arr == nil {
-		return shares, ""
-	}
-	sum := 0.0
-	bestIdx := 0
-	bestV := -1.0
-	for i := 0; i < 6; i++ {
-		sum += arr[i]
-		if arr[i] > bestV {
-			bestV = arr[i]
-			bestIdx = i
-		}
-	}
-	if sum <= 0 {
-		return shares, ""
-	}
-	for i := 0; i < 6; i++ {
-		shares[i] = round3(arr[i] / sum)
-	}
-	return shares, defaultArchetypeAxes[bestIdx].Key
+func archetypeLabelForKey(key string) string {
+	return wecom.ArchetypeLabel(key)
 }
 
 func describeArchetypeShift(years []ArchYear) string {

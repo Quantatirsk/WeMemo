@@ -156,86 +156,39 @@ func (e *Engine) StreamOpenExport(
 		onMeta(users, convs, totalEst)
 	}
 
-	vmJoin := ""
-	vmCol := "''"
-	if st.hasVMContent {
-		vmJoin = "LEFT JOIN VMCONTENT_content v ON v.docid = m.LID"
-		vmCol = "COALESCE(v.c0content, '')"
-	}
-
-	query := `SELECT m.LID, m.conv_id, m.message_type, m.sender_id, m.content_type, m.send_time,
-	                 m.flag, m.content, m.extras, m.extracontent, ` + vmCol + `
-	          FROM MESSAGE m ` + vmJoin + whereSQL + `
-	          ORDER BY m.send_time ASC, m.LID ASC`
-
-	rows, err := infoDB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		var (
-			lid         int64
-			convRID     int64
-			msgType     int
-			senderUID   int64
-			contentType int
-			sendTime    int64
-			flag        int64
-			content     []byte
-			extras      []byte
-			extraCont   []byte
-			vmContent   string
-		)
-		if err := rows.Scan(&lid, &convRID, &msgType, &senderUID, &contentType, &sendTime, &flag, &content, &extras, &extraCont, &vmContent); err != nil {
-			continue
-		}
-
-		idx := st.convByKey[convKey{rid: convRID, convType: msgType}]
-		if idx == nil {
-			continue
-		}
+	return e.streamDecodedMessages(ctx, infoDB, st, messageStreamOpts{
+		WhereSQL:          whereSQL,
+		Args:              args,
+		IncludeVMFallback: true,
+	}, func(row decodedMessageRow) error {
+		idx := row.Conv
 		if convAllowed != nil && !convAllowed[idx.lid] {
-			continue
+			return nil
 		}
-
-		me := protobuf.DecodeMessageExtras(extras)
-		senderName := st.resolveUserName(senderUID, me.SenderName)
 		convType := normalizeOpenExportConvType(idx.summary.Category)
-
 		msg := openexport.Message{
-			ID:         strconv.FormatInt(lid, 10),
+			ID:         strconv.FormatInt(row.LID, 10),
 			ConvID:     strconv.FormatInt(idx.lid, 10),
 			ConvTitle:  idx.summary.Title,
 			ConvType:   convType,
-			TS:         sendTime,
-			Time:       protobuf.FormatTimestamp(sendTime),
-			SenderID:   strconv.FormatInt(senderUID, 10),
-			SenderName: senderName,
-			SenderDept: e.userDeptName(st, senderUID),
-			IsSelf:     st.selfUID > 0 && senderUID == st.selfUID,
+			TS:         row.SendTime,
+			Time:       protobuf.FormatTimestamp(row.SendTime),
+			SenderID:   strconv.FormatInt(row.SenderUID, 10),
+			SenderName: row.SenderName,
+			SenderDept: e.userDeptName(st, row.SenderUID),
+			IsSelf:     st.selfUID > 0 && row.SenderUID == st.selfUID,
 		}
-
-		if protobuf.IsRevoked(flag) {
+		if row.Revoked {
 			msg.Type = "recall"
 			msg.Text = "[已撤回消息]"
-			if err := onMsg(msg); err != nil {
-				return err
-			}
-			continue
+			return onMsg(msg)
 		}
 
-		dec := protobuf.DecodeMessage(contentType, content, st.userNames)
-		ec := protobuf.DecodeMessageExtraContentWithUsers(extraCont, st.userNames)
-
-		txt := strings.TrimSpace(dec.Text)
-		if txt == "" && dec.Kind == "文本" && vmContent != "" {
-			txt = strings.TrimSpace(protobuf.StripInvisibles(vmContent))
-		}
+		dec := row.Decoded
+		ec := row.ExtraContent
+		txt := row.BaseText
+		lid := row.LID
+		contentType := row.ContentType
 		if txt == "" && dec.Location != nil {
 			if dec.Location.POIName != "" {
 				txt = "[位置] " + dec.Location.POIName
@@ -369,12 +322,8 @@ func (e *Engine) StreamOpenExport(
 		msg.Type = mapOpenExportMsgType(contentType, dec.Kind)
 		msg.Text = txt
 
-		if err := onMsg(msg); err != nil {
-			return err
-		}
-	}
-
-	return rows.Err()
+		return onMsg(msg)
+	})
 }
 
 func buildOpenExportAttachment(msgLID int64, kind string, meta *protobuf.MediaMeta, res *media.Resolver) openexport.Attachment {

@@ -12,74 +12,10 @@ import (
 	"wememo/internal/media"
 	"wememo/internal/mirror"
 	"wememo/internal/protobuf"
+	"wememo/internal/wecom"
 )
 
 const kgMediaContentTypesSQL = "7, 8, 14, 15, 16, 17, 48, 101, 102, 123, 221"
-
-var kgBotTitleKeywords = []string{
-	"提醒", "小助手", "通知", "移动oa", "新版oa", "健康上报", "企业邮箱", "待办", "智能客服", "微盘", "文件传输助手", "微信团队",
-}
-
-func isBotConvTitle(title string) bool {
-	lower := strings.ToLower(strings.TrimSpace(title))
-	if lower == "" {
-		return false
-	}
-	for _, kw := range kgBotTitleKeywords {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-// resolveDeptHierarchy returns (level, l2Name, fullPath) for deptRID inside st.deptByRID.
-// Level 1 is the enterprise root; Level 2 is the primary business unit / HQ division.
-func (e *Engine) resolveDeptHierarchy(st *engineState, deptRID int64) (level int, l2Name, path string) {
-	if st == nil || deptRID <= 0 {
-		return 0, "", ""
-	}
-	var chain []deptRecord
-	visited := make(map[int64]struct{}, 12)
-	cur := deptRID
-	for cur > 0 {
-		if _, loop := visited[cur]; loop {
-			break
-		}
-		visited[cur] = struct{}{}
-		rec, ok := st.deptByRID[cur]
-		if !ok {
-			break
-		}
-		chain = append(chain, rec)
-		if rec.ParentRID <= 0 || rec.ParentRID == cur {
-			break
-		}
-		cur = rec.ParentRID
-	}
-	if len(chain) == 0 {
-		return 0, "", ""
-	}
-	// Reverse to root -> leaf order.
-	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
-		chain[i], chain[j] = chain[j], chain[i]
-	}
-	names := make([]string, 0, len(chain))
-	for _, rec := range chain {
-		if rec.Name != "" {
-			names = append(names, rec.Name)
-		}
-	}
-	level = len(chain)
-	path = strings.Join(names, " / ")
-	switch {
-	case len(names) >= 2:
-		l2Name = names[1]
-	case len(names) == 1:
-		l2Name = names[0]
-	}
-	return level, l2Name, path
-}
 
 func (e *Engine) userOrgProfile(st *engineState, uid int64) (deptID int64, deptName, l2Dept, job string) {
 	if st == nil || uid <= 0 {
@@ -172,25 +108,15 @@ func (e *Engine) ExportKGMetadata(ctx context.Context) (kg.SourceMetadata, error
 		}
 		cat := conv.summary.Category
 		title := strings.TrimSpace(conv.summary.Title)
-		isBot := cat == "app" || cat == "system" || cat == "filehelper" || cat == "wedoc" || isBotConvTitle(title)
-		if cat == "dm" && !isBot && cs.self == 0 && cs.other >= 10 {
-			// Detect one-way automated notification DMs (e.g. 三峡行云提醒 misclassified as dm with no dept).
-			peerDept := ""
-			if conv.peerUID > 0 {
-				if did := st.userPrimaryDept[conv.peerUID]; did > 0 {
-					peerDept = st.deptByRID[did].Name
-				}
-			}
-			if peerDept == "" {
-				isBot = true
+		peerDept := ""
+		if conv.peerUID > 0 {
+			if did := st.userPrimaryDept[conv.peerUID]; did > 0 {
+				peerDept = st.deptByRID[did].Name
 			}
 		}
-		isBroadcast := false
-		if cat == "group" && !isBot {
-			if (cs.total >= 20 && cs.self == 0) || (conv.summary.MemberCount >= 40 && selfRatio < 0.02) {
-				isBroadcast = true
-			}
-		}
+		isBot, isBroadcast := wecom.ClassifyConversationHygiene(
+			cat, title, peerDept, conv.summary.MemberCount, cs.total, cs.self, cs.other,
+		)
 		meta.Conversations = append(meta.Conversations, kg.SourceConversation{
 			ConvLID:      conv.lid,
 			Title:        title,
@@ -459,13 +385,6 @@ func (e *Engine) ExportKGDelta(ctx context.Context, afterLID int64) ([]kg.Source
 		}
 	}
 
-	vmJoin := ""
-	vmCol := "''"
-	if st.hasVMContent {
-		vmJoin = "LEFT JOIN VMCONTENT_content v ON v.docid = m.LID"
-		vmCol = "COALESCE(v.c0content, '')"
-	}
-
 	whereParts := []string{"m.content_type < 1000"}
 	var args []any
 	if afterLID > 0 {
@@ -473,52 +392,17 @@ func (e *Engine) ExportKGDelta(ctx context.Context, afterLID int64) ([]kg.Source
 		args = append(args, afterLID)
 	}
 
-	query := `SELECT m.LID, m.conv_id, m.message_type, m.sender_id, m.content_type, m.send_time,
-	                 m.flag, m.content, m.extras, m.extracontent, ` + vmCol + `
-	          FROM MESSAGE m ` + vmJoin + `
-	          WHERE ` + strings.Join(whereParts, " AND ") + `
-	          ORDER BY m.send_time ASC, m.LID ASC`
-
-	rows, err := infoDB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-
 	out := make([]kg.SourceMessage, 0, 1024)
-	for rows.Next() {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		var (
-			lid         int64
-			convRID     int64
-			msgType     int
-			senderUID   int64
-			contentType int
-			sendTime    int64
-			flag        int64
-			content     []byte
-			extras      []byte
-			extraCont   []byte
-			vmContent   string
-		)
-		if err := rows.Scan(&lid, &convRID, &msgType, &senderUID, &contentType, &sendTime, &flag, &content, &extras, &extraCont, &vmContent); err != nil {
-			continue
-		}
-		if protobuf.IsRevoked(flag) {
-			continue
-		}
-
-		idx := st.convByKey[convKey{rid: convRID, convType: msgType}]
-		if idx == nil {
-			continue
-		}
-
-		sm := e.buildKGSourceMessage(st, res, idx, lid, senderUID, contentType, sendTime, content, extras, extraCont, vmContent)
-		out = append(out, sm)
-	}
-	if err := rows.Err(); err != nil {
+	err := e.streamDecodedMessages(ctx, infoDB, st, messageStreamOpts{
+		WhereSQL:          strings.Join(whereParts, " AND "),
+		Args:              args,
+		IncludeVMFallback: true,
+		SkipRevoked:       true,
+	}, func(row decodedMessageRow) error {
+		out = append(out, e.buildKGSourceMessage(st, res, row))
+		return nil
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -528,21 +412,11 @@ func (e *Engine) ExportKGDelta(ctx context.Context, afterLID int64) ([]kg.Source
 func (e *Engine) buildKGSourceMessage(
 	st *engineState,
 	res *media.Resolver,
-	idx *convIndex,
-	lid, senderUID int64,
-	contentType int,
-	sendTime int64,
-	content, extras, extraCont []byte,
-	vmContent string,
+	row decodedMessageRow,
 ) kg.SourceMessage {
-	dec := protobuf.DecodeMessage(contentType, content, st.userNames)
-	me := protobuf.DecodeMessageExtras(extras)
-	ec := protobuf.DecodeMessageExtraContentWithUsers(extraCont, st.userNames)
-
-	txt := strings.TrimSpace(dec.Text)
-	if txt == "" && dec.Kind == "文本" && vmContent != "" {
-		txt = strings.TrimSpace(protobuf.StripInvisibles(vmContent))
-	}
+	dec := row.Decoded
+	ec := row.ExtraContent
+	txt := row.BaseText
 	if txt == "" && dec.Card != nil && dec.Card.Title != "" {
 		txt = strings.TrimSpace(dec.Card.Title + " " + dec.Card.Desc)
 	}
@@ -576,21 +450,21 @@ func (e *Engine) buildKGSourceMessage(
 		replyUID = ec.Quote.SenderUID
 	}
 
-	deptID, deptName, l2Dept, job := e.userOrgProfile(st, senderUID)
+	deptID, deptName, l2Dept, job := e.userOrgProfile(st, row.SenderUID)
 
 	sm := kg.SourceMessage{
-		LID:          lid,
-		ConvLID:      idx.lid,
-		ConvTitle:    idx.summary.Title,
-		ConvCategory: idx.summary.Category,
-		SenderUID:    senderUID,
-		SenderName:   st.resolveUserName(senderUID, me.SenderName),
+		LID:          row.LID,
+		ConvLID:      row.Conv.lid,
+		ConvTitle:    row.Conv.summary.Title,
+		ConvCategory: row.Conv.summary.Category,
+		SenderUID:    row.SenderUID,
+		SenderName:   row.SenderName,
 		SenderDeptID: deptID,
 		SenderDept:   deptName,
 		SenderL2Dept: l2Dept,
 		SenderJob:    job,
 		Kind:         dec.Kind,
-		SendTime:     sendTime,
+		SendTime:     row.SendTime,
 		Text:         txt,
 		MentionUIDs:  mentionUIDs,
 		ReplyToUID:   replyUID,
@@ -629,7 +503,7 @@ func (e *Engine) buildKGSourceMessage(
 		sm.MediaName = mediaMeta.FileName
 		sm.MediaSize = mediaMeta.Size
 		if res != nil {
-			rm := res.ResolveMessageMedia(lid, mediaMeta)
+			rm := res.ResolveMessageMedia(row.LID, mediaMeta)
 			if rm.Exists {
 				sm.MediaPath = rm.LocalPath
 				sm.AudioWavPath = rm.AudioWavPath
@@ -689,55 +563,24 @@ func (e *Engine) ExportCachedMediaAssets(ctx context.Context, upToLID int64, kno
 		st = newEmptyState()
 	}
 
-	query := `SELECT m.LID, m.conv_id, m.message_type, m.sender_id, m.content_type, m.send_time,
-	                 m.flag, m.content, m.extras, m.extracontent
-	          FROM MESSAGE m
-	          WHERE m.LID <= ? AND m.content_type IN (` + kgMediaContentTypesSQL + `)
-	          ORDER BY m.send_time DESC, m.LID DESC`
-	rows, err := infoDB.QueryContext(ctx, query, upToLID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	var out []kg.SourceMessage
-	for rows.Next() {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	err := e.streamDecodedMessages(ctx, infoDB, st, messageStreamOpts{
+		WhereSQL:    "m.LID <= ? AND m.content_type IN (" + kgMediaContentTypesSQL + ")",
+		Args:        []any{upToLID},
+		OrderDesc:   true,
+		SkipRevoked: true,
+	}, func(row decodedMessageRow) error {
+		if _, already := knownCachedLIDs[row.LID]; already {
+			return nil
 		}
-		var (
-			lid         int64
-			convRID     int64
-			msgType     int
-			senderUID   int64
-			contentType int
-			sendTime    int64
-			flag        int64
-			content     []byte
-			extras      []byte
-			extraCont   []byte
-		)
-		if err := rows.Scan(&lid, &convRID, &msgType, &senderUID, &contentType, &sendTime, &flag, &content, &extras, &extraCont); err != nil {
-			continue
-		}
-		if _, already := knownCachedLIDs[lid]; already {
-			continue
-		}
-		if protobuf.IsRevoked(flag) {
-			continue
-		}
-		idx := st.convByKey[convKey{rid: convRID, convType: msgType}]
-		if idx == nil {
-			continue
-		}
-		sm := e.buildKGSourceMessage(st, res, idx, lid, senderUID, contentType, sendTime, content, extras, extraCont, "")
+		sm := e.buildKGSourceMessage(st, res, row)
 		hasLocal := (sm.MediaPath != "" && !sm.IsPosterOnly) || sm.AudioWavPath != ""
-		if !hasLocal {
-			continue
+		if hasLocal {
+			out = append(out, sm)
 		}
-		out = append(out, sm)
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return out, nil

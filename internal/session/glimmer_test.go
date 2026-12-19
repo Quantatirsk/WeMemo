@@ -66,7 +66,7 @@ func TestAdaptKGIntelligenceLevels(t *testing.T) {
 		},
 	}
 
-	l2 := adaptKGIntelligence(intel, "ready", false)
+	l2 := glimmer.EnrichmentFromKG(intel, "ready", false)
 	if l2.Capability.Level != glimmer.SourceGraph || l2.Capability.EmbeddingOnline {
 		t.Fatalf("expected L2 graph capability when offline, got %+v", l2.Capability)
 	}
@@ -74,7 +74,7 @@ func TestAdaptKGIntelligenceLevels(t *testing.T) {
 		t.Fatalf("expected offline persisted anchors to keep archetypes & visuals ready")
 	}
 
-	l3 := adaptKGIntelligence(intel, "ready", true)
+	l3 := glimmer.EnrichmentFromKG(intel, "ready", true)
 	if l3.Capability.Level != glimmer.SourceSemantic || !l3.Capability.EmbeddingOnline {
 		t.Fatalf("expected L3 semantic capability when online, got %+v", l3.Capability)
 	}
