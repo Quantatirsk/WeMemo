@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Loader2, RefreshCw, Search, X } from "lucide-react";
 
-import { events, NativeService, type Archive, type SearchHit } from "../mygo";
+import { SessionService, DesktopShell, ArchiveService, events, type Archive, type SearchHit } from "../mygo";
 import type { LightboxTarget } from "../lib/previewTypes";
 import { TrafficLights } from "../components/TrafficLights";
 import { PersonCollabDrawer } from "../components/knowledge/PersonCollabDrawer";
@@ -31,7 +31,7 @@ interface WordDrilldown {
 
 export function GlimmerView({
   active = true,
-  backLabel = "返回拾光图谱",
+  backLabel = "返回拾光印记",
   onBack,
   onJumpToChat,
   onOpenKnowledge,
@@ -58,7 +58,7 @@ export function GlimmerView({
     if (force) setRefreshing(true);
     else setLoading(true);
     try {
-      const res = await NativeService.getGlimmerArchive(targetScope, force);
+      const res = await SessionService.getGlimmerArchive(targetScope, force);
       if (scopeRef.current === targetScope) {
         setArchive(res);
       }
@@ -154,7 +154,7 @@ export function GlimmerView({
       if (onJumpToChat) {
         onJumpToChat(convLid, msgLid);
       } else {
-        void NativeService.jumpToChatWindow(convLid, msgLid ?? "");
+        void DesktopShell.jumpToChatWindow(convLid, msgLid ?? "");
       }
     },
     [onJumpToChat],
@@ -162,14 +162,14 @@ export function GlimmerView({
 
   const handleOpenFile = useCallback((localPath: string) => {
     if (!localPath) return;
-    void NativeService.openLocalFile(localPath);
+    void SessionService.openLocalFile(localPath);
   }, []);
 
   const handleSearchWord = useCallback(
     async (word: string, count: number) => {
       setDrilldown({ word, count, loading: true, hits: [] });
       try {
-        const hits = await NativeService.searchMessages({
+        const hits = await ArchiveService.searchMessages({
           query: word,
           year: scope === "all" ? undefined : Number(scope) || undefined,
           limit: 30,

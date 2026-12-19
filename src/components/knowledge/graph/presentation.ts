@@ -5,6 +5,7 @@ const SEMANTIC_TYPE_COLORS: Record<string, string> = {
   协作者: "#0ea5e9",
   组织部门: "#f59e0b",
   高频群聊: "#10b981",
+  私聊会话: "#14b8a6",
   核心文档: "#8b5cf6",
   核心实体: "#2563eb",
   组织架构: "#f59e0b",

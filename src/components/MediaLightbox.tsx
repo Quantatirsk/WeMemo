@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ExternalLink, FolderOpen, RotateCw, Scan, X, ZoomIn, ZoomOut } from "lucide-react";
 
-import { NativeService } from "../mygo";
+import { SessionService } from "../mygo";
 import { baseName } from "../lib/format";
 import type { LightboxTarget } from "../lib/previewTypes";
 
@@ -172,7 +172,7 @@ export function MediaLightbox({ target, onClose }: { target: LightboxTarget | nu
                 <div className="w-px h-4 bg-white/20 mx-1" />
                 <button
                   type="button"
-                  onClick={() => void NativeService.openLocalFile(target.localPath!)}
+                  onClick={() => void SessionService.openLocalFile(target.localPath!)}
                   className="px-2.5 py-1 rounded-full hover:bg-white/15 flex items-center gap-1 transition cursor-pointer"
                   title="用系统默认应用打开"
                 >
@@ -181,7 +181,7 @@ export function MediaLightbox({ target, onClose }: { target: LightboxTarget | nu
                 </button>
                 <button
                   type="button"
-                  onClick={() => void NativeService.revealLocalFile(target.localPath!)}
+                  onClick={() => void SessionService.revealLocalFile(target.localPath!)}
                   className="px-2.5 py-1 rounded-full hover:bg-white/15 flex items-center gap-1 transition cursor-pointer"
                   title="在访达中显示"
                 >

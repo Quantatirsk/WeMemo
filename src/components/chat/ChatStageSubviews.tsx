@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 
-import { NativeService, type MentionItem, type MessageItem, type ReadReceiptDetail } from "../../mygo";
+import { ArchiveService, type MentionItem, type MessageItem, type ReadReceiptDetail } from "../../mygo";
 import { hasId } from "../../lib/format";
 import { sanitizeHtml } from "../../lib/sanitize";
 import { Avatar } from "../Avatar";
@@ -137,7 +137,7 @@ export function ReadReceiptPill({
     setTab(unreadCount > 0 ? "unread" : "read");
     if (!detail) {
       setLoading(true);
-      void NativeService.getReadReceipts(msgLid)
+      void ArchiveService.getReadReceipts(msgLid)
         .then((res) => {
           if (!mountedRef.current) return;
           setDetail(res);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ExternalLink, Film, Loader2, Play } from "lucide-react";
 
-import { NativeService } from "../mygo";
+import { SessionService } from "../mygo";
 import { extOf } from "../lib/format";
 import type { LightboxTarget } from "../lib/previewTypes";
 
@@ -213,7 +213,7 @@ export function VideoPlayer({
           {localPath && (
             <button
               type="button"
-              onClick={() => void NativeService.openLocalFile(localPath)}
+              onClick={() => void SessionService.openLocalFile(localPath)}
               className="px-4 py-1.5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -238,7 +238,7 @@ export function VideoPlayer({
         {localPath && (
           <button
             type="button"
-            onClick={() => void NativeService.openLocalFile(localPath)}
+            onClick={() => void SessionService.openLocalFile(localPath)}
             className="px-2.5 py-1 rounded-md bg-[#eef5ff] hover:bg-[#2683f5] text-[#2683f5] hover:text-white text-[11.5px] font-medium transition cursor-pointer shrink-0"
           >
             外部打开

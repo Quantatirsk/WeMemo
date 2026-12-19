@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 
-import { events, NativeService, type FavoriteItem } from "../mygo";
+import { SessionService, DesktopShell, ArchiveService, events, type FavoriteItem } from "../mygo";
 import { extOf, formatBytes, hasId, hashColor, initials } from "../lib/format";
 import { useLatestSeq } from "../lib/latestSeq";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
@@ -118,7 +118,7 @@ export function FavoritesView({
     const ticket = loadSeq.next();
     if (!silent) setLoading(true);
     try {
-      const list = await NativeService.listFavorites("all", "");
+      const list = await ArchiveService.listFavorites("all", "");
       if (!ticket.isCurrent()) return;
       setItems(list || []);
     } catch {
@@ -217,13 +217,13 @@ export function FavoritesView({
 
   const handleOpenForwardFavorite = (item: FavoriteItem) => {
     if (hasId(item.localId)) {
-      void NativeService.openFavoriteForwardWindow(item.localId).catch(() => {
+      void DesktopShell.openFavoriteForwardWindow(item.localId).catch(() => {
         if (hasId(item.targetMsgLid)) {
-          void NativeService.openForwardWindow(item.targetMsgLid!).catch(() => {});
+          void DesktopShell.openForwardWindow(item.targetMsgLid!).catch(() => {});
         }
       });
     } else if (hasId(item.targetMsgLid)) {
-      void NativeService.openForwardWindow(item.targetMsgLid!).catch(() => {});
+      void DesktopShell.openForwardWindow(item.targetMsgLid!).catch(() => {});
     }
   };
 
@@ -490,7 +490,7 @@ export function FavoritesView({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void NativeService.revealLocalFile(item.media!.localPath!).catch(
+                                    void SessionService.revealLocalFile(item.media!.localPath!).catch(
                                       () => {}
                                     )
                                   }

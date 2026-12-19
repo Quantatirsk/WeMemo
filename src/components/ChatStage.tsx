@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AppWindow,
   ArrowDown,
@@ -28,14 +28,17 @@ import {
 } from "lucide-react";
 
 import {
-  NativeService,
-  type AnnouncementInfo,
+  DesktopShell,
   type ConvSummary,
-  type FilterMeta,
   type MessageItem,
-  type MessageWindowResp,
 } from "../mygo";
 import { cardToneClass, parseCardMarkup } from "../lib/cardMarkup";
+import {
+  createChatWindowController,
+  hasActiveChatFilters,
+  KIND_FILTERS,
+  type KindFilterId,
+} from "../lib/chatWindowController";
 import {
   baseName,
   extOf,
@@ -47,26 +50,10 @@ import {
   IMG_EXT,
   sameBeijingDay,
 } from "../lib/format";
-import {
-  appendNewerWindow,
-  applyInitialWindow,
-  DEFAULT_MAX_DOM_MESSAGES,
-  hasWindowChanged,
-  mergeLiveTailWindow,
-  prependOlderWindow,
-} from "../lib/messageWindow";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { safeExternalUrl } from "../lib/sanitize";
-import {
-  CHAT_LOAD_PAGE_SIZE,
-  CHAT_WINDOW_SIZE,
-  getCachedConvSidecar,
-  getCachedMessageWindow,
-  prefetchConvSidecar,
-  prefetchMessageWindow,
-  setCachedMessageWindow,
-} from "../lib/windowCache";
 import { Avatar } from "./Avatar";
+import { ColorfulSparklesIcon } from "./WorkspaceSidebarItems";
 import {
   AiMarkdownBlock,
   formatCallDuration,
@@ -90,7 +77,7 @@ import { VideoPlayer } from "./VideoPlayer";
 import { VoiceMessagePlayer } from "./VoiceMessagePlayer";
 
 export interface KnowledgeReturnBanner {
-  origin: "graph" | "glimmer";
+  origin: "graph" | "glimmer" | "assistant";
   anchorConvLid?: string;
   anchorMsgLid?: string;
   onReturn: () => void;
@@ -103,37 +90,15 @@ export interface ChatStageProps {
   returnBanner?: KnowledgeReturnBanner | null;
   refreshNonce?: number;
   inspectorOpen: boolean;
+  copilotOpen?: boolean;
   showMembersRail?: boolean;
   onToggleInspector: () => void;
+  onToggleCopilot?: () => void;
   onSelectUser: (uid: string) => void;
   onJumpToMessage: (convLid: string, msgLid: string) => void;
   onPreviewFile: (target: PreviewTarget) => void;
   onOpenLightbox: (target: LightboxTarget) => void;
 }
-
-const KIND_FILTERS = [
-  { id: "", label: "全部" },
-  { id: "图片", label: "图片" },
-  { id: "文件", label: "文件" },
-  { id: "语音", label: "语音" },
-  { id: "视频", label: "视频" },
-  { id: "链接", label: "链接" },
-  { id: "合并转发", label: "转发" },
-  { id: "群公告", label: "公告" },
-  { id: "@我", label: "@我" },
-] as const;
-
-type KindFilterId = (typeof KIND_FILTERS)[number]["id"];
-
-const WINDOW_SIZE = CHAT_WINDOW_SIZE;
-const PAGE_LOAD_SIZE = CHAT_LOAD_PAGE_SIZE;
-const MAX_DOM_MESSAGES = DEFAULT_MAX_DOM_MESSAGES;
-
-type PendingScrollAction =
-  | { kind: "bottom" }
-  | { kind: "anchor"; msgLid: string }
-  | { kind: "prepend"; prevScrollHeight: number; prevScrollTop: number }
-  | null;
 
 export const ChatStage = memo(function ChatStage({
   conv,
@@ -141,8 +106,10 @@ export const ChatStage = memo(function ChatStage({
   returnBanner = null,
   refreshNonce = 0,
   inspectorOpen,
+  copilotOpen = false,
   showMembersRail = false,
   onToggleInspector,
+  onToggleCopilot,
   onSelectUser,
   onJumpToMessage,
   onPreviewFile,
@@ -152,486 +119,248 @@ export const ChatStage = memo(function ChatStage({
   const isGroup = conv ? conv.category === "group" || conv.convType === 1 : false;
   const isDM = conv ? conv.category === "dm" || conv.convType === 0 : false;
 
-  const [kindFilter, setKindFilter] = useState<KindFilterId>("");
-  const [queryInput, setQueryInput] = useState("");
-  const [query, setQuery] = useState("");
-  const [senderFilter, setSenderFilter] = useState("");
-  const [dateFilter, setDateFilter] = useState<DateYmdValue>(EMPTY_DATE_YMD);
-  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
-  const [filterMeta, setFilterMeta] = useState<FilterMeta>({ years: [], senders: [] });
+  const [controller] = useState(() => createChatWindowController());
+  const snap = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  );
 
-  // Banner state (group announcement)
-  const [bannerAnnouncement, setBannerAnnouncement] = useState<AnnouncementInfo | null>(null);
+  const [queryInput, setQueryInput] = useState("");
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [dismissedAnnConvs, setDismissedAnnConvs] = useState<Set<string>>(() => new Set());
   const [annBannerExpanded, setAnnBannerExpanded] = useState(false);
-
-  // Native bottom-anchored bidirectional message window state
-  const [messages, setMessages] = useState<MessageItem[]>([]);
-  const [totalFiltered, setTotalFiltered] = useState(0);
-  const [loadedConvLid, setLoadedConvLid] = useState("");
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [loadingNewer, setLoadingNewer] = useState(false);
-  const [hasBefore, setHasBefore] = useState(false);
-  const [hasAfter, setHasAfter] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
-  const [highlightLid, setHighlightLid] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
   const [copiedContact, setCopiedContact] = useState(false);
+  const [displayHighlightLid, setDisplayHighlightLid] = useState<string | null>(null);
 
   const scrollerElRef = useRef<HTMLDivElement | null>(null);
+  const contentElRef = useRef<HTMLDivElement | null>(null);
   const chatFilterPopoverRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const loadedConvLidRef = useRef("");
-  const convLidRef = useRef(convLid);
-  convLidRef.current = convLid;
-  const convJustSwitchedRef = useRef(false);
-  const pendingAnchorRef = useRef<string | null>(null);
-  const pendingScrollActionRef = useRef<PendingScrollAction>(null);
-  const queryRef = useRef("");
-  const hasAnyFilterRef = useRef(false);
-  hasAnyFilterRef.current = kindFilter !== "" || query !== "" || senderFilter !== "" || hasDateYmd(dateFilter);
-  const loadTokenRef = useRef(0);
-  const windowStartRef = useRef(0);
-  const windowEndRef = useRef(0);
-  const hasBeforeRef = useRef(false);
-  const hasAfterRef = useRef(false);
+  const anchorLockRef = useRef<{ msgLid: string; until: number } | null>(null);
+  const anchorTimersRef = useRef<{ rafs: number[]; timers: Array<ReturnType<typeof setTimeout>> }>({
+    rafs: [],
+    timers: [],
+  });
   const atBottomRef = useRef(true);
-  const loadingOlderRef = useRef(false);
-  const loadingNewerRef = useRef(false);
-  const messagesRef = useRef<MessageItem[]>([]);
-  messagesRef.current = messages;
-  const filterMetaLoadedConvRef = useRef("");
+  const prevConvLidRef = useRef<string | null>(null);
+  const lastJumpNonceRef = useRef<number>(-1);
+  const lastAppliedScrollSeqRef = useRef(0);
+  const lastHighlightSeqRef = useRef(0);
 
-  const scrollToMessageDom = useCallback((msgLid: string, behavior: ScrollBehavior) => {
-    const el = scrollerElRef.current;
-    if (!el) return false;
-    const targetEl = el.querySelector<HTMLElement>(`[data-msg-lid="${msgLid}"]`);
-    if (!targetEl) return false;
-    const elRect = el.getBoundingClientRect();
-    const targetRect = targetEl.getBoundingClientRect();
-    const nextTop = el.scrollTop + (targetRect.top - elRect.top) - (el.clientHeight - targetRect.height) / 2;
-    if (behavior === "auto") {
-      el.scrollTop = Math.max(0, nextTop);
-    } else {
-      el.scrollTo({ top: Math.max(0, nextTop), behavior });
+  const {
+    items: activeMessages,
+    total: totalFiltered,
+    hasBefore: activeHasBefore,
+    hasAfter: activeHasAfter,
+    loadingOlder,
+    loadingNewer,
+    filters,
+    filterMeta,
+    announcement: bannerAnnouncement,
+  } = snap;
+  const { kind: kindFilter, query, sender: senderFilter, date: dateFilter } = filters;
+  const highlightLid = displayHighlightLid;
+  const activeAtBottom = atBottom;
+
+  const setKindFilter = useCallback(
+    (kind: KindFilterId) => {
+      void controller.setFilters({ kind });
+    },
+    [controller],
+  );
+  const setSenderFilter = useCallback(
+    (sender: string) => {
+      void controller.setFilters({ sender });
+    },
+    [controller],
+  );
+  const setDateFilter = useCallback(
+    (date: DateYmdValue) => {
+      void controller.setFilters({ date });
+    },
+    [controller],
+  );
+
+  const clearAnchorLock = useCallback(() => {
+    anchorLockRef.current = null;
+    for (const raf of anchorTimersRef.current.rafs) {
+      window.cancelAnimationFrame(raf);
+    }
+    for (const timer of anchorTimersRef.current.timers) {
+      clearTimeout(timer);
+    }
+    anchorTimersRef.current.rafs = [];
+    anchorTimersRef.current.timers = [];
+  }, []);
+
+  const isAnchorLocked = useCallback(() => {
+    const lock = anchorLockRef.current;
+    if (!lock) return false;
+    if (Date.now() >= lock.until) {
+      anchorLockRef.current = null;
+      return false;
     }
     return true;
   }, []);
 
-  const applyWindowResponse = useCallback(
-    (targetConvLid: string, res: MessageWindowResp, anchorLid: string | null) => {
-      const next = applyInitialWindow(res);
-      windowStartRef.current = next.windowStart;
-      windowEndRef.current = next.windowEnd;
-      hasBeforeRef.current = next.hasBefore;
-      hasAfterRef.current = next.hasAfter;
-      atBottomRef.current = !next.hasAfter;
+  const scrollToMessageDom = useCallback((msgLid: string, behavior: ScrollBehavior) => {
+    const el = scrollerElRef.current;
+    if (!el || el.clientHeight <= 0) return false;
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(msgLid) : msgLid;
+    const targetEl = el.querySelector<HTMLElement>(`[data-msg-lid="${escaped}"]`);
+    if (!targetEl) return false;
+    const elRect = el.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const centerOffset =
+      targetRect.height >= el.clientHeight * 0.85 ? 24 : (el.clientHeight - targetRect.height) / 2;
+    const nextTop = el.scrollTop + (targetRect.top - elRect.top) - centerOffset;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const clampedTop = Math.min(maxTop, Math.max(0, nextTop));
+    if (behavior === "auto") {
+      el.scrollTop = clampedTop;
+    } else {
+      el.scrollTo({ top: clampedTop, behavior });
+    }
+    return true;
+  }, []);
 
-      pendingScrollActionRef.current =
-        hasId(anchorLid) && res.anchorIndex >= 0
-          ? { kind: "anchor", msgLid: anchorLid }
-          : { kind: "bottom" };
+  const lockAnchorCenter = useCallback(
+    (msgLid: string, opts?: { initialBehavior?: ScrollBehavior; durationMs?: number }) => {
+      clearAnchorLock();
+      const durationMs = opts?.durationMs ?? 1800;
+      const initialBehavior = opts?.initialBehavior ?? "auto";
+      anchorLockRef.current = { msgLid, until: Date.now() + durationMs };
+      atBottomRef.current = false;
+      setAtBottom(false);
 
-      loadedConvLidRef.current = targetConvLid;
-      setLoadedConvLid(targetConvLid);
-      setTotalFiltered(next.total);
-      setMessages(next.items);
-      setHasBefore(next.hasBefore);
-      setHasAfter(next.hasAfter);
-      setAtBottom(!next.hasAfter);
+      const recenterIfLocked = () => {
+        const lock = anchorLockRef.current;
+        if (!lock || lock.msgLid !== msgLid) return;
+        if (Date.now() >= lock.until) {
+          anchorLockRef.current = null;
+          return;
+        }
+        scrollToMessageDom(msgLid, "auto");
+        atBottomRef.current = false;
+      };
 
-      if (hasId(anchorLid) && res.anchorIndex >= 0) {
-        setHighlightLid(anchorLid);
+      if (initialBehavior === "smooth") {
+        scrollToMessageDom(msgLid, "smooth");
+        for (const delay of [420, 820]) {
+          const t = setTimeout(recenterIfLocked, delay);
+          anchorTimersRef.current.timers.push(t);
+        }
+      } else {
+        const raf1 = window.requestAnimationFrame(() => {
+          recenterIfLocked();
+          const raf2 = window.requestAnimationFrame(() => {
+            recenterIfLocked();
+          });
+          anchorTimersRef.current.rafs.push(raf2);
+        });
+        anchorTimersRef.current.rafs.push(raf1);
+
+        for (const delay of [80, 240, 560]) {
+          const t = setTimeout(recenterIfLocked, delay);
+          anchorTimersRef.current.timers.push(t);
+        }
       }
+
+      const releaseTimer = setTimeout(() => {
+        if (anchorLockRef.current?.msgLid !== msgLid) return;
+        anchorLockRef.current = null;
+        const el = scrollerElRef.current;
+        if (!el) return;
+        const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 96;
+        atBottomRef.current = nearBottom;
+        setAtBottom(nearBottom);
+      }, durationMs + 30);
+      anchorTimersRef.current.timers.push(releaseTimer);
     },
-    [],
+    [clearAnchorLock, scrollToMessageDom],
   );
 
-  // Reset filters when switching conversation (zero skeleton, instant cache hydration if warm)
+  // Open conversation or execute external jumpTarget through ChatWindowController.
   useLayoutEffect(() => {
-    convJustSwitchedRef.current = true;
-    setKindFilter("");
-    setQueryInput("");
-    setQuery("");
-    queryRef.current = "";
-    setSenderFilter("");
-    setDateFilter(EMPTY_DATE_YMD);
-    setAdvancedFiltersOpen(false);
-    setFilterMeta({ years: [], senders: [] });
-    filterMetaLoadedConvRef.current = "";
-    setHighlightLid(null);
-    setAnnBannerExpanded(false);
-    setBannerAnnouncement(null);
-    setCopiedContact(false);
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
+    const convChanged = prevConvLidRef.current !== convLid;
+    prevConvLidRef.current = convLid;
+
+    const jumpForConv =
+      jumpTarget && jumpTarget.convLid === convLid && hasId(jumpTarget.msgLid) ? jumpTarget : null;
+    const isNewJump = Boolean(jumpForConv && jumpForConv.nonce !== lastJumpNonceRef.current);
+    if (jumpForConv) {
+      lastJumpNonceRef.current = jumpForConv.nonce;
     }
 
-    const hasJumpAnchor = Boolean(jumpTarget && jumpTarget.convLid === convLid && hasId(jumpTarget.msgLid));
-    if (!hasJumpAnchor) {
-      pendingAnchorRef.current = null;
-    }
-
-    if (!hasId(convLid)) {
-      loadedConvLidRef.current = "";
-      setLoadedConvLid("");
-      setMessages([]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convLid]);
-
-  // Handle external jumpTarget updates
-  useLayoutEffect(() => {
-    const convSwitched = convJustSwitchedRef.current;
-    convJustSwitchedRef.current = false;
-
-    if (!jumpTarget || jumpTarget.convLid !== convLid || !hasId(jumpTarget.msgLid)) return;
-
-    const hasFilter = kindFilter !== "" || query !== "" || senderFilter !== "" || hasDateYmd(dateFilter);
-
-    if (!convSwitched) {
-      const existingIdx = messagesRef.current.findIndex((m) => m.lid === jumpTarget.msgLid);
-      if (existingIdx >= 0 && !hasFilter) {
-        scrollToMessageDom(jumpTarget.msgLid, "smooth");
-        setHighlightLid(jumpTarget.msgLid);
-        return;
+    if (convChanged) {
+      clearAnchorLock();
+      setQueryInput("");
+      setAdvancedFiltersOpen(false);
+      setAnnBannerExpanded(false);
+      setCopiedContact(false);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
-    }
-
-    setKindFilter("");
-    setQueryInput("");
-    setQuery("");
-    queryRef.current = "";
-    setSenderFilter("");
-    setDateFilter(EMPTY_DATE_YMD);
-    pendingAnchorRef.current = jumpTarget.msgLid;
-    if (!convSwitched) {
-      setReloadNonce((n) => n + 1);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jumpTarget?.convLid, jumpTarget?.msgLid, jumpTarget?.nonce, convLid]);
-
-  // Auto-clear amber highlight after 2.4s
-  useEffect(() => {
-    if (highlightLid === null) return;
-    const timer = setTimeout(() => setHighlightLid(null), 2400);
-    return () => clearTimeout(timer);
-  }, [highlightLid]);
-
-  // Lazy-load per-conversation filter metadata (years + senders) only when the filter popover is opened
-  useEffect(() => {
-    if (!hasId(convLid) || !advancedFiltersOpen) return;
-    if (filterMetaLoadedConvRef.current === `${convLid}:${refreshNonce}`) return;
-    let active = true;
-    void NativeService.getConvFilterMeta(convLid)
-      .then((meta) => {
-        if (!active) return;
-        filterMetaLoadedConvRef.current = `${convLid}:${refreshNonce}`;
-        setFilterMeta({ years: meta.years || [], senders: meta.senders || [] });
-      })
-      .catch(() => {
-        if (active) setFilterMeta({ years: [], senders: [] });
+      void controller.openConversation(convLid, {
+        anchorMsgLid: isNewJump ? jumpForConv!.msgLid : null,
+        hasAnnouncement: Boolean(conv?.hasAnnouncement),
       });
-    return () => {
-      active = false;
-    };
-  }, [convLid, advancedFiltersOpen, refreshNonce]);
-
-  // Fetch lightweight group announcement banner details via shared in-memory sidecar (zero SQLite/disk I/O)
-  useEffect(() => {
-    if (!conv || !conv.hasAnnouncement) {
-      setBannerAnnouncement(null);
-      return;
+    } else if (isNewJump && jumpForConv) {
+      setQueryInput("");
+      void controller.jumpToAnchor(jumpForConv.msgLid);
     }
-    const hit = getCachedConvSidecar(conv.lid);
-    if (hit) {
-      setBannerAnnouncement(hit.sidecar.announcement || null);
-      if (hit.fresh) return;
-    }
-    let active = true;
-    const raf = window.requestAnimationFrame(() => {
-      if (!active) return;
-      void prefetchConvSidecar(conv.lid)
-        .then((res) => {
-          if (!active) return;
-          setBannerAnnouncement(res.announcement || null);
-        })
-        .catch(() => {
-          if (!active) return;
-          if (!hit) setBannerAnnouncement(null);
-        });
-    });
-    return () => {
-      active = false;
-      window.cancelAnimationFrame(raf);
-    };
-  }, [conv?.lid, conv?.hasAnnouncement, refreshNonce]);
-
-  // Debounce in-chat text search
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = queryInput.trim();
-      if (next !== queryRef.current) {
-        queryRef.current = next;
-        setQuery(next);
-      }
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [queryInput]);
-
-  // Fetch initial / filter-changed / anchored message window (instant LRU cache hit when unfiltered)
-  useLayoutEffect(() => {
-    if (!hasId(convLid)) {
-      setMessages([]);
-      setTotalFiltered(0);
-      setHasBefore(false);
-      setHasAfter(false);
-      return;
-    }
-
-    const isConvSwitch = loadedConvLidRef.current !== convLid;
-    const hasActiveFilters = kindFilter !== "" || query !== "" || senderFilter !== "" || hasDateYmd(dateFilter);
-    if (isConvSwitch && hasActiveFilters) {
-      return;
-    }
-
-    const token = ++loadTokenRef.current;
-    loadingOlderRef.current = false;
-    loadingNewerRef.current = false;
-    setLoadingOlder(false);
-    setLoadingNewer(false);
-
-    const anchorLid = pendingAnchorRef.current;
-    pendingAnchorRef.current = null;
-
-    const isUnfilteredLatest = !hasActiveFilters && !hasId(anchorLid);
-    if (isUnfilteredLatest) {
-      const cached = getCachedMessageWindow(convLid);
-      if (cached) {
-        applyWindowResponse(convLid, cached.resp, null);
-        if (cached.fresh) {
-          return;
-        }
-        // Cached window is from before a live sync: show instantly, revalidate quietly in background
-        void prefetchMessageWindow(convLid)
-          .then((res) => {
-            if (token !== loadTokenRef.current || convLidRef.current !== convLid) return;
-            if (hasWindowChanged(cached.resp, res)) {
-              applyWindowResponse(convLid, res, null);
-            }
-          })
-          .catch(() => {});
-        return;
-      }
-    }
-
-    const reqPromise = isUnfilteredLatest
-      ? prefetchMessageWindow(convLid)
-      : NativeService.getMessageWindow({
-          convLid,
-          kind: kindFilter,
-          query,
-          sender: senderFilter,
-          year: dateFilter.year,
-          month: dateFilter.month,
-          day: dateFilter.day,
-          anchorLid: anchorLid ?? "",
-          offset: -1,
-          limit: WINDOW_SIZE,
-        });
-
-    void reqPromise
-      .then((res) => {
-        if (token !== loadTokenRef.current) return;
-        if (isUnfilteredLatest) {
-          setCachedMessageWindow(convLid, res);
-        }
-        applyWindowResponse(convLid, res, anchorLid);
-      })
-      .catch(() => {
-        if (token !== loadTokenRef.current) return;
-        loadedConvLidRef.current = convLid;
-        setLoadedConvLid(convLid);
-      });
   }, [
+    controller,
     convLid,
-    kindFilter,
-    query,
-    senderFilter,
-    dateFilter.year,
-    dateFilter.month,
-    dateFilter.day,
-    reloadNonce,
-    applyWindowResponse,
+    conv?.hasAnnouncement,
+    jumpTarget,
+    clearAnchorLock,
   ]);
 
-  // Quietly merge newly arrived messages on live background sync without resetting scroll or remounting Virtuoso
+  // Replay amber highlight animation cleanly whenever controller issues a new highlight seq.
+  useEffect(() => {
+    if (!snap.highlightLid) {
+      setDisplayHighlightLid(null);
+      return;
+    }
+    if (snap.highlightSeq === lastHighlightSeqRef.current) {
+      setDisplayHighlightLid(snap.highlightLid);
+      return;
+    }
+    lastHighlightSeqRef.current = snap.highlightSeq;
+    setDisplayHighlightLid(null);
+    const targetLid = snap.highlightLid;
+    const raf = window.requestAnimationFrame(() => {
+      setDisplayHighlightLid(targetLid);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [snap.highlightLid, snap.highlightSeq]);
+
+  // Lazy-load per-conversation filter metadata only when the filter popover opens.
+  useEffect(() => {
+    if (!hasId(convLid) || !advancedFiltersOpen) return;
+    void controller.loadFilterMeta(refreshNonce);
+  }, [controller, convLid, advancedFiltersOpen, refreshNonce]);
+
+  // Debounce in-chat text search into controller filters.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void controller.setFilters({ query: queryInput.trim() });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [controller, queryInput]);
+
+  // Quietly merge newly arrived messages & refresh announcement on live background sync.
   useEffect(() => {
     if (refreshNonce === 0) return;
-    const targetConv = convLidRef.current;
-    if (!hasId(targetConv) || loadedConvLidRef.current !== targetConv) return;
-    if (hasAnyFilterRef.current) return;
-
-    const token = loadTokenRef.current;
-    let alive = true;
-    void NativeService.getMessageWindow({
-      convLid: targetConv,
-      kind: "",
-      query: "",
-      sender: "",
-      year: 0,
-      month: 0,
-      day: 0,
-      anchorLid: "",
-      offset: -1,
-      limit: 30,
-    })
-      .then((res) => {
-        if (!alive || token !== loadTokenRef.current || convLidRef.current !== targetConv || hasAnyFilterRef.current) {
-          return;
-        }
-        const { next, appendedCount, shouldScrollBottom } = mergeLiveTailWindow(
-          {
-            items: messagesRef.current,
-            windowStart: windowStartRef.current,
-            windowEnd: windowEndRef.current,
-            total: res.total,
-            hasBefore: hasBeforeRef.current,
-            hasAfter: hasAfterRef.current,
-          },
-          res,
-          atBottomRef.current,
-        );
-        setTotalFiltered(next.total);
-        windowStartRef.current = next.windowStart;
-        windowEndRef.current = next.windowEnd;
-        hasBeforeRef.current = next.hasBefore;
-        hasAfterRef.current = next.hasAfter;
-        setHasBefore(next.hasBefore);
-        setHasAfter(next.hasAfter);
-        if (shouldScrollBottom) {
-          pendingScrollActionRef.current = { kind: "bottom" };
-        }
-        if (appendedCount > 0) {
-          setMessages(next.items);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      alive = false;
-    };
-  }, [refreshNonce]);
-
-  const loadOlder = useCallback(async () => {
-    if (!hasId(convLid) || loadingOlderRef.current || !hasBeforeRef.current || windowStartRef.current <= 0) return;
-    const token = loadTokenRef.current;
-    loadingOlderRef.current = true;
-    setLoadingOlder(true);
-
-    const nextStart = Math.max(0, windowStartRef.current - PAGE_LOAD_SIZE);
-    const count = windowStartRef.current - nextStart;
-    try {
-      const res = await NativeService.getMessageWindow({
-        convLid,
-        kind: kindFilter,
-        query,
-        sender: senderFilter,
-        year: dateFilter.year,
-        month: dateFilter.month,
-        day: dateFilter.day,
-        anchorLid: "",
-        offset: nextStart,
-        limit: count,
-      });
-      if (token !== loadTokenRef.current) return;
-      const { next, prependedCount } = prependOlderWindow(
-        {
-          items: messagesRef.current,
-          windowStart: windowStartRef.current,
-          windowEnd: windowEndRef.current,
-          total: totalFiltered,
-          hasBefore: hasBeforeRef.current,
-          hasAfter: hasAfterRef.current,
-        },
-        res,
-        MAX_DOM_MESSAGES,
-      );
-      windowStartRef.current = next.windowStart;
-      windowEndRef.current = next.windowEnd;
-      hasBeforeRef.current = next.hasBefore;
-      hasAfterRef.current = next.hasAfter;
-      setHasBefore(next.hasBefore);
-      setHasAfter(next.hasAfter);
-      if (prependedCount > 0) {
-        const el = scrollerElRef.current;
-        if (el) {
-          pendingScrollActionRef.current = {
-            kind: "prepend",
-            prevScrollHeight: el.scrollHeight,
-            prevScrollTop: el.scrollTop,
-          };
-        }
-        setMessages(next.items);
-      }
-    } catch {
-      // ignore transient errors
-    } finally {
-      if (token === loadTokenRef.current) {
-        loadingOlderRef.current = false;
-        setLoadingOlder(false);
-      }
+    void controller.mergeLiveTail(atBottomRef.current && !isAnchorLocked());
+    if (conv?.hasAnnouncement) {
+      void controller.syncAnnouncement(convLid, true);
     }
-  }, [convLid, kindFilter, query, senderFilter, dateFilter.year, dateFilter.month, dateFilter.day]);
-
-  const loadNewer = useCallback(async () => {
-    if (!hasId(convLid) || loadingNewerRef.current || !hasAfterRef.current) return;
-    const token = loadTokenRef.current;
-    loadingNewerRef.current = true;
-    setLoadingNewer(true);
-
-    const nextOffset = windowEndRef.current;
-    try {
-      const res = await NativeService.getMessageWindow({
-        convLid,
-        kind: kindFilter,
-        query,
-        sender: senderFilter,
-        year: dateFilter.year,
-        month: dateFilter.month,
-        day: dateFilter.day,
-        anchorLid: "",
-        offset: nextOffset,
-        limit: PAGE_LOAD_SIZE,
-      });
-      if (token !== loadTokenRef.current) return;
-      const { next, appendedCount } = appendNewerWindow(
-        {
-          items: messagesRef.current,
-          windowStart: windowStartRef.current,
-          windowEnd: windowEndRef.current,
-          total: totalFiltered,
-          hasBefore: hasBeforeRef.current,
-          hasAfter: hasAfterRef.current,
-        },
-        res,
-      );
-      windowEndRef.current = next.windowEnd;
-      hasAfterRef.current = next.hasAfter;
-      setHasAfter(next.hasAfter);
-      if (appendedCount > 0) {
-        setMessages(next.items);
-      }
-    } catch {
-      // ignore transient errors
-    } finally {
-      if (token === loadTokenRef.current) {
-        loadingNewerRef.current = false;
-        setLoadingNewer(false);
-      }
-    }
-  }, [convLid, kindFilter, query, senderFilter, dateFilter.year, dateFilter.month, dateFilter.day]);
+  }, [controller, convLid, conv?.hasAnnouncement, refreshNonce, isAnchorLocked]);
 
   const jumpInsideOrAcross = useCallback(
     (targetConvLid: string, targetMsgLid: string) => {
@@ -640,91 +369,115 @@ export const ChatStage = memo(function ChatStage({
         onJumpToMessage(targetConvLid, targetMsgLid);
         return;
       }
-      const existingIdx = messagesRef.current.findIndex((m) => m.lid === targetMsgLid);
-      if (existingIdx >= 0) {
-        scrollToMessageDom(targetMsgLid, "smooth");
-        setHighlightLid(targetMsgLid);
-        return;
-      }
-      setKindFilter("");
       setQueryInput("");
-      setQuery("");
-      queryRef.current = "";
-      setSenderFilter("");
-      setDateFilter(EMPTY_DATE_YMD);
-      pendingAnchorRef.current = targetMsgLid;
-      setReloadNonce((n) => n + 1);
+      void controller.jumpToAnchor(targetMsgLid);
     },
-    [convLid, onJumpToMessage],
+    [controller, convLid, onJumpToMessage],
   );
 
   const scrollToLatest = useCallback(() => {
-    if (hasAfterRef.current) {
-      pendingAnchorRef.current = null;
-      setReloadNonce((n) => n + 1);
-      return;
-    }
-    const el = scrollerElRef.current;
-    if (el && messages.length > 0) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
-  }, [messages.length]);
+    clearAnchorLock();
+    void controller.scrollToLatest();
+  }, [controller, clearAnchorLock]);
 
   const handleStreamScroll = useCallback(() => {
     const el = scrollerElRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
-    const nearBottom = distFromBottom <= 96;
-    if (nearBottom !== atBottomRef.current) {
-      atBottomRef.current = nearBottom;
-      setAtBottom(nearBottom);
+    if (isAnchorLocked()) {
+      if (atBottomRef.current) {
+        atBottomRef.current = false;
+        setAtBottom(false);
+      }
+    } else {
+      const nearBottom = distFromBottom <= 96;
+      if (nearBottom !== atBottomRef.current) {
+        atBottomRef.current = nearBottom;
+        setAtBottom(nearBottom);
+      }
     }
-    if (el.scrollTop <= 260 && hasBeforeRef.current && !loadingOlderRef.current) {
-      void loadOlder();
-    } else if (distFromBottom <= 260 && hasAfterRef.current && !loadingNewerRef.current) {
-      void loadNewer();
+    const cur = controller.getSnapshot();
+    if (el.scrollTop <= 260 && cur.hasBefore && !cur.loadingOlder) {
+      void controller.loadOlder(() => {
+        const s = scrollerElRef.current;
+        return s ? { scrollHeight: s.scrollHeight, scrollTop: s.scrollTop } : null;
+      });
+    } else if (distFromBottom <= 260 && cur.hasAfter && !cur.loadingNewer) {
+      void controller.loadNewer();
     }
-  }, [loadOlder, loadNewer]);
+  }, [controller, isAnchorLocked]);
 
-  // Synchronous scroll anchoring before first paint: zero visibility:hidden blackout, zero Virtuoso rAF lag
-  const isSwitchPending = loadedConvLid !== convLid;
-  const hasJumpForConv = Boolean(jumpTarget && jumpTarget.convLid === convLid && hasId(jumpTarget.msgLid));
-  const syncCacheHit = isSwitchPending && !hasJumpForConv ? getCachedMessageWindow(convLid) : null;
-  const activeMessages = isSwitchPending ? (syncCacheHit ? syncCacheHit.resp.items || [] : null) : messages;
-  const activeHasAfter = isSwitchPending ? Boolean(syncCacheHit?.resp.hasAfter) : hasAfter;
-  const activeHasBefore = isSwitchPending ? Boolean(syncCacheHit?.resp.hasBefore) : hasBefore;
-  const activeAtBottom = isSwitchPending ? !activeHasAfter : atBottom;
-
-  if (isSwitchPending && syncCacheHit && pendingScrollActionRef.current === null) {
-    pendingScrollActionRef.current = { kind: "bottom" };
-  }
-
+  // Execute explicit scroll directives emitted by ChatWindowController before paint.
   useLayoutEffect(() => {
-    const action = pendingScrollActionRef.current;
+    const directive = snap.scrollDirective;
     const el = scrollerElRef.current;
-    if (!action || !el || !activeMessages || activeMessages.length === 0) return;
-    pendingScrollActionRef.current = null;
+    if (
+      directive.kind === "none" ||
+      directive.seq === lastAppliedScrollSeqRef.current ||
+      !el ||
+      !activeMessages ||
+      activeMessages.length === 0
+    ) {
+      return;
+    }
+    lastAppliedScrollSeqRef.current = directive.seq;
 
-    if (action.kind === "bottom") {
-      el.scrollTop = el.scrollHeight;
-      atBottomRef.current = true;
-      setAtBottom(true);
-    } else if (action.kind === "anchor") {
-      if (!scrollToMessageDom(action.msgLid, "auto")) {
+    if (directive.kind === "bottom") {
+      clearAnchorLock();
+      if (directive.behavior === "smooth") {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      } else {
         el.scrollTop = el.scrollHeight;
       }
-      const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 96;
-      atBottomRef.current = nearBottom;
-      setAtBottom(nearBottom);
-    } else if (action.kind === "prepend") {
-      const delta = el.scrollHeight - action.prevScrollHeight;
-      el.scrollTop = action.prevScrollTop + delta;
+      atBottomRef.current = true;
+      setAtBottom(true);
+    } else if (directive.kind === "anchor") {
+      const centered = scrollToMessageDom(directive.msgLid, directive.behavior);
+      const targetExists = centered || activeMessages.some((m) => m.lid === directive.msgLid);
+      if (targetExists) {
+        lockAnchorCenter(directive.msgLid, { initialBehavior: directive.behavior });
+        atBottomRef.current = false;
+        setAtBottom(false);
+      } else {
+        clearAnchorLock();
+        el.scrollTop = el.scrollHeight;
+        atBottomRef.current = true;
+        setAtBottom(true);
+      }
+    } else if (directive.kind === "preserveHeight") {
+      if (isAnchorLocked() && anchorLockRef.current) {
+        scrollToMessageDom(anchorLockRef.current.msgLid, "auto");
+      } else {
+        const delta = el.scrollHeight - directive.prevScrollHeight;
+        el.scrollTop = directive.prevScrollTop + delta;
+      }
     }
-  }, [convLid, activeMessages, scrollToMessageDom]);
+  }, [
+    snap.scrollDirective,
+    activeMessages,
+    scrollToMessageDom,
+    clearAnchorLock,
+    isAnchorLocked,
+    lockAnchorCenter,
+  ]);
+
+  // Keep jumped anchor centered through any layout shift (images/stickers/banners/rails/drawers) until user scrolls.
+  useEffect(() => {
+    const scroller = scrollerElRef.current;
+    const content = contentElRef.current;
+    if (!scroller || !content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (!isAnchorLocked() || !anchorLockRef.current) return;
+      scrollToMessageDom(anchorLockRef.current.msgLid, "auto");
+    });
+    ro.observe(scroller);
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [convLid, activeMessages === null, activeMessages?.length === 0, isAnchorLocked, scrollToMessageDom]);
 
   const hasAdvancedFilter = senderFilter !== "" || hasDateYmd(dateFilter);
   const hasChatPopoverFilter = kindFilter !== "" || hasAdvancedFilter;
-  const hasAnyFilter = hasChatPopoverFilter || query !== "";
+  const hasAnyFilter = hasActiveChatFilters(filters);
   const activeKindLabel = KIND_FILTERS.find((f) => f.id === kindFilter)?.label || "";
 
   useEffect(() => {
@@ -745,22 +498,20 @@ export const ChatStage = memo(function ChatStage({
     };
   }, [advancedFiltersOpen]);
 
-  const resetFilters = () => {
-    setKindFilter("");
+  const resetFilters = useCallback(() => {
     setQueryInput("");
-    setQuery("");
-    queryRef.current = "";
-    setSenderFilter("");
-    setDateFilter(EMPTY_DATE_YMD);
-  };
+    void controller.resetFilters();
+  }, [controller]);
 
   useEffect(() => {
     return () => {
+      controller.dispose();
+      clearAnchorLock();
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
       }
     };
-  }, []);
+  }, [controller, clearAnchorLock]);
 
   const peerPrimaryContact = !isGroup ? conv?.peerMobile || conv?.peerPhone || "" : "";
   const peerContactTooltip = useMemo(() => {
@@ -806,24 +557,22 @@ export const ChatStage = memo(function ChatStage({
   const showAnnBanner =
     Boolean(bannerAnnouncement && bannerAnnouncement.text) && !dismissedAnnConvs.has(convLid);
 
+  useLayoutEffect(() => {
+    if (!isAnchorLocked() || !anchorLockRef.current) return;
+    scrollToMessageDom(anchorLockRef.current.msgLid, "auto");
+  }, [showAnnBanner, annBannerExpanded, returnBanner?.anchorMsgLid, isAnchorLocked, scrollToMessageDom]);
+
   const returnAnchorTime = useMemo(() => {
-    if (!returnBanner?.anchorMsgLid || returnBanner.anchorConvLid !== convLid) return "";
-    const matched = messages.find((m) => m.lid === returnBanner.anchorMsgLid);
+    if (!returnBanner?.anchorMsgLid || returnBanner.anchorConvLid !== convLid || !activeMessages) return "";
+    const matched = activeMessages.find((m) => m.lid === returnBanner.anchorMsgLid);
     if (!matched?.timeText) return "";
     return matched.timeText.replace(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}):\d{2}$/, "$1");
-  }, [returnBanner?.anchorConvLid, returnBanner?.anchorMsgLid, convLid, messages]);
+  }, [returnBanner?.anchorConvLid, returnBanner?.anchorMsgLid, convLid, activeMessages]);
 
   const handleRecenterReturnAnchor = useCallback(() => {
     if (!returnBanner?.anchorConvLid || !returnBanner?.anchorMsgLid) return;
-    if (returnBanner.anchorConvLid === convLid && scrollToMessageDom(returnBanner.anchorMsgLid, "smooth")) {
-      setHighlightLid(null);
-      window.requestAnimationFrame(() => {
-        setHighlightLid(returnBanner.anchorMsgLid!);
-      });
-      return;
-    }
-    onJumpToMessage(returnBanner.anchorConvLid, returnBanner.anchorMsgLid);
-  }, [returnBanner, convLid, scrollToMessageDom, onJumpToMessage]);
+    jumpInsideOrAcross(returnBanner.anchorConvLid, returnBanner.anchorMsgLid);
+  }, [returnBanner, jumpInsideOrAcross]);
 
   if (!conv) {
     return (
@@ -951,7 +700,7 @@ export const ChatStage = memo(function ChatStage({
       return (
         <button
           type="button"
-          onClick={() => void NativeService.openForwardWindow(msg.lid)}
+          onClick={() => void DesktopShell.openForwardWindow(msg.lid)}
           className="w-[296px] max-w-full text-left bg-white border border-[#e5e7eb] hover:border-[#2683f5]/60 rounded-[9px] px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition cursor-pointer group"
         >
           <div className="flex items-center gap-1.5 mb-1.5">
@@ -1721,6 +1470,26 @@ export const ChatStage = memo(function ChatStage({
             )}
           </div>
 
+          {onToggleCopilot && (
+            <button
+              type="button"
+              onClick={onToggleCopilot}
+              title={copilotOpen ? "收起随行助手" : "结合当前会话内容问助手"}
+              aria-label="随行助手"
+              className={`h-[30px] w-[30px] rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+                copilotOpen
+                  ? "bg-[#eef5ff]"
+                  : "text-[#646a73] hover:bg-[#f2f4f7] hover:text-[#1f2329]"
+              }`}
+            >
+              {copilotOpen ? (
+                <ColorfulSparklesIcon className="w-4 h-4" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleInspector}
@@ -1737,13 +1506,15 @@ export const ChatStage = memo(function ChatStage({
         </div>
       </header>
 
-      {/* Scheme A: Top Full-Width Context Return Banner when jumped from 拾光图谱 / 拾光印记 */}
+      {/* Scheme A: Top Full-Width Context Return Banner when jumped from 拾光印记 / 拾光年鉴 / 拾光助手 */}
       {returnBanner && (
         <div
           className={`shrink-0 px-5 py-2 border-b flex items-center justify-between gap-3 select-none no-drag ${
             returnBanner.origin === "glimmer"
               ? "border-[#e9dcc6] bg-gradient-to-r from-[#faf5eb] via-[#fcf8f0] to-[#fefcf7]"
-              : "border-[#d4e6fd] bg-gradient-to-r from-[#edf5ff] via-[#f5f9ff] to-[#f8fbff]"
+              : returnBanner.origin === "assistant"
+                ? "border-[#c7d2fe] bg-gradient-to-r from-[#eef2ff] via-[#f5f7ff] to-[#fafbff]"
+                : "border-[#d4e6fd] bg-gradient-to-r from-[#edf5ff] via-[#f5f9ff] to-[#f8fbff]"
           }`}
         >
           <div className="min-w-0 flex items-center gap-3">
@@ -1753,11 +1524,19 @@ export const ChatStage = memo(function ChatStage({
               className={`h-[30px] pl-2.5 pr-3.5 rounded-[8px] text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all cursor-pointer active:translate-y-[0.5px] ${
                 returnBanner.origin === "glimmer"
                   ? "bg-gradient-to-br from-[#26211b] to-[#3a3126] text-[#f4d9ad] shadow-[0_3px_10px_rgba(29,26,22,0.22)] hover:brightness-110"
-                  : "bg-gradient-to-br from-[#2683f5] to-[#1968d8] text-white shadow-[0_3px_10px_rgba(38,131,245,0.28)] hover:brightness-105"
+                  : returnBanner.origin === "assistant"
+                    ? "bg-gradient-to-br from-[#4f46e5] to-[#2563eb] text-white shadow-[0_3px_10px_rgba(79,70,229,0.28)] hover:brightness-105"
+                    : "bg-gradient-to-br from-[#2683f5] to-[#1968d8] text-white shadow-[0_3px_10px_rgba(38,131,245,0.28)] hover:brightness-105"
               }`}
             >
               <ArrowLeft className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} />
-              <span>{returnBanner.origin === "glimmer" ? "返回拾光印记" : "返回拾光图谱"}</span>
+              <span>
+                {returnBanner.origin === "glimmer"
+                  ? "返回拾光年鉴"
+                  : returnBanner.origin === "assistant"
+                    ? "返回拾光助手"
+                    : "返回拾光印记"}
+              </span>
             </button>
             <div
               className={`min-w-0 flex items-center gap-1.5 text-[12px] truncate ${
@@ -1782,7 +1561,11 @@ export const ChatStage = memo(function ChatStage({
                 )
               ) : (
                 <span className="truncate">
-                  {returnBanner.origin === "glimmer" ? "来自拾光印记 · 当前会话" : "来自拾光图谱 · 当前会话"}
+                  {returnBanner.origin === "glimmer"
+                    ? "来自拾光年鉴 · 当前会话"
+                    : returnBanner.origin === "assistant"
+                      ? "来自拾光助手 · 当前会话"
+                      : "来自拾光印记 · 当前会话"}
                 </span>
               )}
             </div>
@@ -1956,15 +1739,24 @@ export const ChatStage = memo(function ChatStage({
           <div
             ref={scrollerElRef}
             onScroll={handleStreamScroll}
+            onWheel={clearAnchorLock}
+            onTouchStart={clearAnchorLock}
+            onPointerDown={clearAnchorLock}
             onLoadCapture={() => {
               const el = scrollerElRef.current;
-              if (el && atBottomRef.current && !hasAfterRef.current) {
+              if (!el) return;
+              if (isAnchorLocked() && anchorLockRef.current) {
+                scrollToMessageDom(anchorLockRef.current.msgLid, "auto");
+                return;
+              }
+              if (atBottomRef.current && !controller.getSnapshot().hasAfter) {
                 el.scrollTop = el.scrollHeight;
               }
             }}
             style={{ overflowAnchor: "none" }}
             className="h-full overflow-y-auto thin-scroll"
           >
+            <div ref={contentElRef}>
             <div className="w-full px-5 pt-3 pb-1 text-center text-[11.5px] text-[#9aa1ac] select-none">
               {loadingOlder ? (
                 <span className="inline-flex items-center gap-1.5">
@@ -2121,11 +1913,12 @@ export const ChatStage = memo(function ChatStage({
                 </span>
               )}
             </div>
+            </div>
           </div>
         )}
 
         {/* Floating Jump-to-Latest Pill */}
-        {!isSwitchPending &&
+        {snap.loadedConvLid === convLid &&
           activeMessages &&
           activeMessages.length > 0 &&
           (!activeAtBottom || activeHasAfter) && (

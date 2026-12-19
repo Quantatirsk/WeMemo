@@ -4,7 +4,7 @@ import { BellOff, Loader2 } from "lucide-react";
 import type { ConvSummary } from "../mygo";
 import { formatConvTime } from "../lib/format";
 import { replaceWecomEmojisPlain } from "../lib/wecomEmoji";
-import { prefetchMessageWindow } from "../lib/windowCache";
+import { prefetchMessageWindow } from "../lib/chatWindowController";
 import { Avatar } from "./Avatar";
 
 export function formatConvPreview(conv: ConvSummary): string {
@@ -61,6 +61,42 @@ export function WeComInsightsIcon() {
       <rect x="2.6" y="9.4" width="3.8" height="7.8" rx="1.1" />
       <rect x="8.1" y="3.2" width="3.8" height="14.0" rx="1.1" />
       <rect x="13.6" y="6.6" width="3.8" height="10.6" rx="1.1" />
+    </svg>
+  );
+}
+
+export function WeComAssistantIcon() {
+  return (
+    <svg viewBox="0 0 20 20" fill="currentColor" className="w-[20px] h-[20px]" aria-hidden="true">
+      <path d="M10.2 2.2c.35 0 .66.22.77.55l1.3 3.92 3.92 1.3a.81.81 0 0 1 0 1.54l-3.92 1.3-1.3 3.92a.81.81 0 0 1-1.54 0l-1.3-3.92-3.92-1.3a.81.81 0 0 1 0-1.54l3.92-1.3 1.3-3.92a.81.81 0 0 1 .77-.55Z" />
+      <path d="M15.8 12.6c.22 0 .41.14.48.35l.52 1.55 1.55.52a.5.5 0 0 1 0 .96l-1.55.52-.52 1.55a.5.5 0 0 1-.96 0l-.52-1.55-1.55-.52a.5.5 0 0 1 0-.96l1.55-.52.52-1.55a.5.5 0 0 1 .48-.35Z" />
+    </svg>
+  );
+}
+
+/** Colorful gradient sparkle icon used when a header Copilot trigger is active. */
+export function ColorfulSparklesIcon({ className = "w-4 h-4" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="wememo-active-sparkle-1" x1="3.5" y1="2" x2="16" y2="15.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="50%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#7C3AED" />
+        </linearGradient>
+        <linearGradient id="wememo-active-sparkle-2" x1="13" y1="12.5" x2="18.2" y2="17.8" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A855F7" />
+          <stop offset="100%" stopColor="#EC4899" />
+        </linearGradient>
+      </defs>
+      <path
+        fill="url(#wememo-active-sparkle-1)"
+        d="M9.6 2.2c.35 0 .66.22.77.55l1.3 3.92 3.92 1.3a.81.81 0 0 1 0 1.54l-3.92 1.3-1.3 3.92a.81.81 0 0 1-1.54 0l-1.3-3.92-3.92-1.3a.81.81 0 0 1 0-1.54l3.92-1.3 1.3-3.92a.81.81 0 0 1 .77-.55Z"
+      />
+      <path
+        fill="url(#wememo-active-sparkle-2)"
+        d="M15.6 12.6c.22 0 .41.14.48.35l.52 1.55 1.55.52a.5.5 0 0 1 0 .96l-1.55.52-.52 1.55a.5.5 0 0 1-.96 0l-.52-1.55-1.55-.52a.5.5 0 0 1 0-.96l1.55-.52.52-1.55a.5.5 0 0 1 .48-.35Z"
+      />
     </svg>
   );
 }

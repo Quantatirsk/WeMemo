@@ -4,7 +4,7 @@ import { Virtuoso } from "react-virtuoso";
 
 import { type MemberItem } from "../mygo";
 import { hasId } from "../lib/format";
-import { getCachedConvSidecar, prefetchConvSidecar } from "../lib/windowCache";
+import { getCachedConvSidecar, prefetchConvSidecar } from "../lib/chatWindowController";
 import { Avatar } from "./Avatar";
 
 export interface GroupMembersRailProps {

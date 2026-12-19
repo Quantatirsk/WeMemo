@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { toPng } from "html-to-image";
-import { NativeService, type Archive } from "../../mygo";
+import { DesktopShell, type Archive } from "../../mygo";
 import { ChapterFrame } from "../ChapterFrame";
 import { ALMANAC, MONO, SERIF } from "../theme";
 
@@ -34,7 +34,7 @@ export function SignatureChapter({ archive, onUpgrade }: Props) {
         backgroundColor: ALMANAC.card,
         cacheBust: true,
       });
-      await NativeService.copyImageToClipboard(dataUrl);
+      await DesktopShell.copyImageToClipboard(dataUrl);
       setCopied(true);
       if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
       resetTimerRef.current = setTimeout(() => setCopied(false), 2400);

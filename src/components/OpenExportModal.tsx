@@ -16,7 +16,9 @@ import {
 } from "lucide-react";
 
 import {
-  NativeService,
+  SessionService,
+  DesktopShell,
+  ArchiveService,
   type ConvSummary,
   type OpenExportProgress,
 } from "../mygo";
@@ -86,7 +88,7 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
     if (!justOpened || isRunning) return;
     if (dirEditedByUser && targetDir.trim() !== "") return;
     let active = true;
-    void NativeService.getOpenExportDefaultDir()
+    void SessionService.defaultOpenExportDir()
       .then((dir) => {
         if (active && dir) setTargetDir(dir);
       })
@@ -107,7 +109,7 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
     if (!open || scopeMode !== "selected") return;
     let active = true;
     setLoadingConvs(true);
-    void NativeService.listConversations({
+    void ArchiveService.listConversations({
       tab: "all",
       query: debouncedConvSearch,
       includeHidden: true,
@@ -152,7 +154,7 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
     if (pickingDir || isRunning) return;
     setPickingDir(true);
     try {
-      const picked = await NativeService.pickOpenExportDirectory();
+      const picked = await DesktopShell.pickOpenExportDirectory();
       if (picked && picked.trim()) {
         setTargetDir(picked.trim());
         setDirEditedByUser(true);
@@ -180,13 +182,13 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
       // If using an auto-generated directory that was already written by a prior export,
       // mint a fresh timestamped folder so re-exporting never overwrites the previous export.
       if (!dirEditedByUser && (!outDir || (progress?.outputDir && outDir === progress.outputDir))) {
-        const freshDir = await NativeService.getOpenExportDefaultDir().catch(() => "");
+        const freshDir = await SessionService.defaultOpenExportDir().catch(() => "");
         if (freshDir) {
           outDir = freshDir;
           setTargetDir(freshDir);
         }
       }
-      await NativeService.startOpenExport({
+      await SessionService.startOpenExport({
         targetDir: outDir,
         convLids: scopeMode === "selected" ? selectedConvIds : [],
         startDate: startDate.trim(),
@@ -221,7 +223,7 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
     if (canceling) return;
     setCanceling(true);
     try {
-      await NativeService.cancelOpenExport();
+      await SessionService.cancelOpenExport();
     } catch (e) {
       onNotify("err", errMsg(e, "取消导出失败"));
     } finally {
@@ -234,7 +236,7 @@ export function OpenExportModal({ open, progress, onClose, onNotify }: OpenExpor
       const dir = progress?.outputDir || targetDir.trim();
       if (!dir) return;
       try {
-        await NativeService.openExportedPath(dir, openViewer);
+        await SessionService.openExportedPath(dir, openViewer);
       } catch (e) {
         onNotify("err", errMsg(e, openViewer ? "打开 viewer.html 失败" : "打开导出目录失败"));
       }

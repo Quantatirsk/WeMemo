@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 
-import { NativeService, type PersonCollabResp, type UserProfile } from "../mygo";
+import { KnowledgeService, ArchiveService, type PersonCollabResp, type UserProfile } from "../mygo";
 import { hasId } from "../lib/format";
 import { Avatar } from "./Avatar";
 import { DialogueSnippet } from "./DialogueSnippet";
@@ -137,7 +137,7 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
     let active = true;
     setLoading(true);
     setError("");
-    void NativeService.getUserProfile(uid)
+    void ArchiveService.getUserProfile(uid)
       .then((res) => {
         if (!active) return;
         setProfile(res);
@@ -150,7 +150,7 @@ export function UserProfileModal({ uid, onClose, onJumpToChat }: UserProfileModa
         if (active) setLoading(false);
       });
     // Non-blocking enrichment: fetch live KG semantic workstreams & reply speed if KG is active.
-    void NativeService.getKGPersonCollab(uid, "")
+    void KnowledgeService.personCollab(uid, "")
       .then((res) => {
         if (active && res?.ready) setCollab(res);
       })

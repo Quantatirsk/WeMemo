@@ -13,7 +13,7 @@ import {
   Phone,
 } from "lucide-react";
 
-import { NativeService, type ForwardDetail, type ForwardEntryItem } from "../mygo";
+import { SessionService, ArchiveService, type ForwardDetail, type ForwardEntryItem } from "../mygo";
 import { baseName, extOf, fileBadgeMeta, formatBytes, hasId, IMG_EXT } from "../lib/format";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { safeExternalUrl } from "../lib/sanitize";
@@ -194,7 +194,7 @@ function ForwardEntryRow({
           {media?.localPath && (
             <button
               type="button"
-              onClick={() => void NativeService.openLocalFile(media.localPath!)}
+              onClick={() => void SessionService.openLocalFile(media.localPath!)}
               className="p-2 rounded-lg border border-[#e5e7eb] text-[#646a73] hover:text-[#2683f5] hover:border-[#2683f5]/50 transition cursor-pointer"
               title="用系统默认应用打开"
             >
@@ -314,7 +314,7 @@ export function ForwardRecordView({ msgLid, favLocalId }: ForwardRecordViewProps
 
   const handlePreviewFile = (target: PreviewTarget) => {
     if (target.localPath) {
-      void NativeService.openLocalFile(target.localPath).catch(() => {});
+      void SessionService.openLocalFile(target.localPath).catch(() => {});
     }
   };
 
@@ -328,8 +328,8 @@ export function ForwardRecordView({ msgLid, favLocalId }: ForwardRecordViewProps
     setRecord(null);
     setError("");
     const req = useFav
-      ? NativeService.getFavoriteForwardDetail(resolvedFavId)
-      : NativeService.getForwardDetail(resolvedLid);
+      ? ArchiveService.getFavoriteForwardDetail(resolvedFavId)
+      : ArchiveService.getForwardDetail(resolvedLid);
     void req
       .then((res) => {
         if (!active) return;

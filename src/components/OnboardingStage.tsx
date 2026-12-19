@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   Check,
@@ -19,7 +19,14 @@ import {
   Terminal,
 } from "lucide-react";
 
-import type { AppStatus, KeyExtractActionResult, MacPermissionsStatus } from "../mygo";
+import {
+  DesktopShell,
+  SessionService,
+  type AppStatus,
+  type KeyExtractActionResult,
+  type MacPermissionsStatus,
+} from "../mygo";
+import { clearMessageWindowCache } from "../lib/chatWindowController";
 import {
   APP_AUTHOR,
   APP_AUTHOR_EMAIL,
@@ -90,64 +97,199 @@ export interface OnboardingStageProps {
   status: AppStatus | null;
   macPerms: MacPermissionsStatus | null;
   refreshing: boolean;
-  launchingClient: boolean;
-  extractingKeys: boolean;
-  extractResult: KeyExtractActionResult | null;
-  fdaGuideOpened: boolean;
-  copiedCmd: boolean;
-  onRefresh: () => void;
-  onLaunchClient: () => void;
-  onCopyCmd: (cmd: string) => void;
-  onGuideFullDiskAccess: () => void;
-  onRevealCurrentApp: () => void;
-  onRelaunchApp: () => void;
-  onExtractKeysInApp: () => void;
-  onOpenContainerDir: () => void;
+  onRefreshLive: () => void;
+  onStatusRefresh: () => Promise<AppStatus | null>;
+  onKeysExtracted: () => Promise<AppStatus | null>;
   onOpenGlimmer: () => void;
   onOpenAbout: () => void;
+  onNotify: (tone: "ok" | "info" | "warn" | "err", text: string) => void;
 }
 
 export function OnboardingStage({
   status,
   macPerms,
   refreshing,
-  launchingClient,
-  extractingKeys,
-  extractResult,
-  fdaGuideOpened,
-  copiedCmd,
-  onRefresh,
-  onLaunchClient,
-  onCopyCmd,
-  onGuideFullDiskAccess,
-  onRevealCurrentApp,
-  onRelaunchApp,
-  onExtractKeysInApp,
-  onOpenContainerDir,
+  onRefreshLive,
+  onStatusRefresh,
+  onKeysExtracted,
   onOpenGlimmer,
   onOpenAbout,
+  onNotify,
 }: OnboardingStageProps) {
   const [showManualCmd, setShowManualCmd] = useState(false);
+  const [launchingClient, setLaunchingClient] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [extractingKeys, setExtractingKeys] = useState(false);
+  const [extractResult, setExtractResult] = useState<KeyExtractActionResult | null>(null);
+  const [fdaGuideOpened, setFdaGuideOpened] = useState(false);
+  const [localMacPerms, setLocalMacPerms] = useState<MacPermissionsStatus | null>(macPerms);
+
+  const prevFdaStateRef = useRef<string | undefined>(macPerms?.fullDiskAccess);
+  const effectiveMacPerms = localMacPerms ?? macPerms;
+
+  useEffect(() => {
+    if (macPerms) {
+      setLocalMacPerms(macPerms);
+      prevFdaStateRef.current = macPerms.fullDiskAccess;
+    }
+  }, [macPerms]);
+
+  // Gently poll client status while on onboarding screen.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void onStatusRefresh();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [onStatusRefresh]);
+
+  // Re-probe macOS permissions whenever onboarding regains focus from System Settings.
+  useEffect(() => {
+    const onFocus = () => {
+      void DesktopShell.getMacPermissions()
+        .then((next) => {
+          const prev = prevFdaStateRef.current;
+          prevFdaStateRef.current = next.fullDiskAccess;
+          setLocalMacPerms(next);
+          if (next.fullDiskAccess === "granted" && prev !== "granted") {
+            onRefreshLive();
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [onRefreshLive]);
+
+  const handleLaunchClient = useCallback(async () => {
+    setLaunchingClient(true);
+    try {
+      await SessionService.launchXingyun();
+      onNotify("info", "正在唤醒三峡行云客户端…");
+      setTimeout(() => void onStatusRefresh(), 1200);
+    } catch (e) {
+      onNotify("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      setLaunchingClient(false);
+    }
+  }, [onNotify, onStatusRefresh]);
+
+  const handleCopyCmd = useCallback(
+    async (cmd: string) => {
+      try {
+        await navigator.clipboard.writeText(cmd);
+        setCopiedCmd(true);
+        setTimeout(() => setCopiedCmd(false), 1800);
+      } catch {
+        onNotify("warn", "剪贴板不可用，请手动选中命令复制");
+      }
+    },
+    [onNotify],
+  );
+
+  const handleGuideFullDiskAccess = useCallback(async () => {
+    try {
+      setFdaGuideOpened(true);
+      await DesktopShell.guideFullDiskAccess();
+      onNotify(
+        "info",
+        "已打开系统设置与中文浮窗：进入「完全磁盘访问权限」→ 点左下角「+」→ 将浮窗中的「企微拾光」拖进访达选框即可",
+      );
+    } catch (e) {
+      onNotify("err", e instanceof Error ? e.message : "打开系统设置授权引导失败");
+    }
+  }, [onNotify]);
+
+  const handleRevealCurrentApp = useCallback(async () => {
+    try {
+      await DesktopShell.revealCurrentApp();
+      onNotify("info", "已在访达中定位应用，可直接拖入列表或在系统设置中点击「+」选择");
+    } catch (e) {
+      onNotify("err", e instanceof Error ? e.message : "无法在访达中显示当前应用");
+    }
+  }, [onNotify]);
+
+  const handleRelaunchApp = useCallback(async () => {
+    try {
+      await DesktopShell.relaunchApp();
+    } catch (e) {
+      onNotify("err", e instanceof Error ? e.message : "重启应用失败");
+    }
+  }, [onNotify]);
+
+  const handleExtractKeysInApp = useCallback(async () => {
+    if (extractingKeys) return;
+    setExtractingKeys(true);
+    setExtractResult(null);
+    try {
+      const res = await DesktopShell.extractKeysInApp();
+      setExtractResult(res);
+      if (res.ok) {
+        clearMessageWindowCache();
+        const fresh = await onKeysExtracted();
+        if (fresh?.ready && !fresh.needsKey) {
+          onNotify("ok", res.message || "密钥提取成功，已进入主界面");
+        } else {
+          onNotify("info", res.message || "密钥已提取，正在重新检测连接…");
+        }
+      } else if (res.canceled) {
+        onNotify("info", res.message || "已取消管理员身份验证");
+      } else if (res.sipBlocked) {
+        await onStatusRefresh();
+        onNotify("warn", "当前 Mac 已开启 SIP 调试保护，请查看下方恢复模式指引");
+      } else {
+        await onStatusRefresh();
+        onNotify("warn", res.message || "密钥提取未完成，请检查客户端登录状态");
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setExtractResult({
+        ok: false,
+        canceled: false,
+        sipBlocked: false,
+        elevatedAttempted: false,
+        matched: 0,
+        total: 0,
+        message: msg,
+      });
+      onNotify("err", msg || "应用内提取密钥失败");
+    } finally {
+      setExtractingKeys(false);
+    }
+  }, [extractingKeys, onKeysExtracted, onStatusRefresh, onNotify]);
+
+  const handleOpenContainerDir = useCallback(async () => {
+    try {
+      await SessionService.openWeComContainerDir();
+    } catch (e) {
+      onNotify("err", e instanceof Error ? e.message : String(e));
+    }
+  }, [onNotify]);
 
   const client = status?.client;
   const state = client?.state || "not_running";
   const loggedIn = Boolean(client?.loggedIn);
   const keyCmd = status?.keyExtractCmd || "sudo ./wememo --key-extract";
 
-  const platformOs = macPerms?.platformOs || (macPerms?.supported ? "darwin" : "");
-  const isMac = platformOs === "darwin" || Boolean(macPerms?.supported);
+  const platformOs = effectiveMacPerms?.platformOs || (effectiveMacPerms?.supported ? "darwin" : "");
+  const isMac = platformOs === "darwin" || Boolean(effectiveMacPerms?.supported);
   const isWindows = platformOs === "windows";
   const isLinux = platformOs === "linux";
-  const fdaGranted = macPerms?.fullDiskAccess === "granted";
+  const fdaGranted = effectiveMacPerms?.fullDiskAccess === "granted";
   const needsFullDiskAccess =
-    isMac && !fdaGranted && (macPerms?.fullDiskAccess === "denied" || Boolean(macPerms?.containerBlocked));
+    isMac &&
+    !fdaGranted &&
+    (effectiveMacPerms?.fullDiskAccess === "denied" || Boolean(effectiveMacPerms?.containerBlocked));
   const sipBlocking = Boolean(
-    isMac && (status?.sipBlocking || extractResult?.sipBlocked || (status?.needsKey && macPerms?.sipBlocking)),
+    isMac &&
+      (status?.sipBlocking ||
+        extractResult?.sipBlocked ||
+        (status?.needsKey && effectiveMacPerms?.sipBlocking)),
   );
   const activeProtectionKind = sipBlocking
     ? "macos_sip"
-    : extractResult?.protectionKind || (macPerms?.protectionBlocking ? macPerms.protectionKind : "");
-  const canElevateInApp = Boolean(macPerms?.canElevateInApp ?? (isMac || isWindows));
+    : extractResult?.protectionKind ||
+      (effectiveMacPerms?.protectionBlocking ? effectiveMacPerms.protectionKind : "");
+  const canElevateInApp = Boolean(effectiveMacPerms?.canElevateInApp ?? (isMac || isWindows));
 
   const pillMeta =
     state === "logged_in"
@@ -188,7 +330,7 @@ export function OnboardingStage({
           {!loggedIn && state !== "not_installed" && (
             <button
               type="button"
-              onClick={onLaunchClient}
+              onClick={() => void handleLaunchClient()}
               disabled={launchingClient}
               className="h-[28px] px-3 rounded-full border border-[#D4E3FA] bg-white hover:bg-[#F3F8FF] text-[#2683F5] text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
             >
@@ -223,12 +365,12 @@ export function OnboardingStage({
               </div>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
-                  macPerms?.guideActive
+                  effectiveMacPerms?.guideActive
                     ? "bg-[#E2EEFF] text-[#1D6FD8]"
                     : "bg-amber-50 text-amber-700 border border-amber-200/80"
                 }`}
               >
-                {macPerms?.guideActive ? "拖拽引导已开启" : "待授权"}
+                {effectiveMacPerms?.guideActive ? "拖拽引导已开启" : "待授权"}
               </span>
             </div>
             <p className="text-[12px] text-[#4A6182] leading-relaxed mb-2">
@@ -237,29 +379,29 @@ export function OnboardingStage({
             <div className="rounded-lg bg-white/90 border border-[#D8E5F8] px-3 py-2 mb-3 text-[11.5px] text-[#324D73] leading-relaxed space-y-1">
               <div><strong>①</strong> 若系统设置停在「隐私与安全」，先点进 <strong>「完全磁盘访问权限」</strong>；</div>
               <div><strong>②</strong> 点击列表左下角 <code className="font-mono px-1 py-0.5 rounded bg-[#EDF3FC] text-[#1D5BB8] font-semibold">+</code> 按钮展开访达文件选框（macOS 27+ 已不允许直接向列表拖拽）；</div>
-              <div><strong>③</strong> 将浮窗中的 <strong>「{macPerms?.appBundleName || "企微拾光.app"}」</strong> 拖进弹出的访达选框并点「打开」（旧版 macOS 也可直接拖入列表）。</div>
+              <div><strong>③</strong> 将浮窗中的 <strong>「{effectiveMacPerms?.appBundleName || "企微拾光.app"}」</strong> 拖进弹出的访达选框并点「打开」（旧版 macOS 也可直接拖入列表）。</div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={onGuideFullDiskAccess}
+                onClick={() => void handleGuideFullDiskAccess()}
                 className="h-8.5 px-3.5 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>{macPerms?.guideActive || fdaGuideOpened ? "重新打开拖拽引导" : "前往授权（弹出拖拽引导）"}</span>
+                <span>{effectiveMacPerms?.guideActive || fdaGuideOpened ? "重新打开拖拽引导" : "前往授权（弹出拖拽引导）"}</span>
               </button>
               <button
                 type="button"
-                onClick={onRevealCurrentApp}
+                onClick={() => void handleRevealCurrentApp()}
                 className="h-8.5 px-3 rounded-[8px] border border-[#C8D9F4] bg-white hover:bg-[#EEF5FF] text-[#1D5BB8] text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 <span>在访达中显示应用</span>
               </button>
-              {(fdaGuideOpened || macPerms?.guideActive) && (
+              {(fdaGuideOpened || effectiveMacPerms?.guideActive) && (
                 <button
                   type="button"
-                  onClick={onRelaunchApp}
+                  onClick={() => void handleRelaunchApp()}
                   className="h-8.5 px-3 rounded-[8px] border border-[#C8D9F4] bg-white hover:bg-[#EEF5FF] text-[#1D5BB8] text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
@@ -332,7 +474,7 @@ export function OnboardingStage({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={onExtractKeysInApp}
+                  onClick={() => void handleExtractKeysInApp()}
                   disabled={extractingKeys}
                   className="h-8.5 px-3.5 rounded-[8px] bg-[#D97736] hover:bg-[#C36527] text-white text-[12px] font-medium inline-flex items-center gap-1.5 shadow-2xs transition cursor-pointer disabled:opacity-55"
                 >
@@ -357,7 +499,7 @@ export function OnboardingStage({
               </div>
               <button
                 type="button"
-                onClick={onExtractKeysInApp}
+                onClick={() => void handleExtractKeysInApp()}
                 disabled={extractingKeys}
                 className="h-8.5 px-3.5 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-55"
               >
@@ -376,7 +518,7 @@ export function OnboardingStage({
                 </span>
               </div>
               <p className="text-[12px] text-[#7A4B28] leading-relaxed mb-2.5">
-                {extractResult?.message || macPerms?.protectionSummary || "当前 Linux 内核限制了普通用户读取同用户进程内存（/proc/<pid>/mem）。"}
+                {extractResult?.message || effectiveMacPerms?.protectionSummary || "当前 Linux 内核限制了普通用户读取同用户进程内存（/proc/<pid>/mem）。"}
               </p>
               <div className="rounded-lg bg-white/90 border border-[#F1DEC8] p-3 mb-3 text-[11.5px] text-[#6B4223] space-y-2.5">
                 {activeProtectionKind === "linux_uos" && (
@@ -395,7 +537,7 @@ export function OnboardingStage({
               {canElevateInApp && (
                 <button
                   type="button"
-                  onClick={onExtractKeysInApp}
+                  onClick={() => void handleExtractKeysInApp()}
                   disabled={extractingKeys}
                   className="h-8.5 px-3.5 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-55"
                 >
@@ -420,9 +562,9 @@ export function OnboardingStage({
                       : "点击下方按钮将直接以只读方式提取并缓存本地数据库密钥，完成后自动载入全部聊天记录。"}
               </p>
 
-              {isLinux && macPerms?.protectionSummary && (
+              {isLinux && effectiveMacPerms?.protectionSummary && (
                 <div className="rounded-lg border border-[#E2EAF5] bg-white px-3 py-1.5 mb-2.5 text-[11.5px] text-[#5B6777]">
-                  {macPerms.protectionSummary}
+                  {effectiveMacPerms.protectionSummary}
                 </div>
               )}
 
@@ -430,7 +572,7 @@ export function OnboardingStage({
                 <div className="flex flex-wrap items-center gap-2 mb-2.5">
                   <button
                     type="button"
-                    onClick={onExtractKeysInApp}
+                    onClick={() => void handleExtractKeysInApp()}
                     disabled={extractingKeys || refreshing}
                     className="h-9 px-4 rounded-[8px] bg-[#2683F5] hover:bg-[#1A73E8] disabled:bg-[#93C0FA] text-white text-[13px] font-medium inline-flex items-center gap-2 shadow-2xs transition cursor-pointer disabled:cursor-default"
                   >
@@ -444,7 +586,7 @@ export function OnboardingStage({
                         ? "正在等待系统验证并提取密钥…"
                         : isMac
                           ? "管理员密码验证并提取密钥"
-                          : isLinux && !macPerms?.isRoot
+                          : isLinux && !effectiveMacPerms?.isRoot
                             ? "管理员密码验证并提取密钥"
                             : "一键提取本地密钥"}
                     </span>
@@ -473,7 +615,7 @@ export function OnboardingStage({
                     <code className="text-[11.5px] font-mono text-[#1F2329] truncate select-text">{keyCmd}</code>
                     <button
                       type="button"
-                      onClick={() => onCopyCmd(keyCmd)}
+                      onClick={() => void handleCopyCmd(keyCmd)}
                       className="px-2 py-1 rounded-md bg-[#F2F4F7] hover:bg-[#E7ECF4] text-[#4E5969] hover:text-[#1F2329] text-[11.5px] inline-flex items-center gap-1 shrink-0 transition cursor-pointer"
                       title="复制命令"
                     >
@@ -499,7 +641,7 @@ export function OnboardingStage({
         <div className="flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={onRefreshLive}
             disabled={refreshing || extractingKeys}
             className={`h-9.5 px-5 rounded-[8px] text-[13px] font-medium inline-flex items-center gap-2 transition cursor-pointer disabled:cursor-default ${
               needsFullDiskAccess || status?.needsKey
@@ -517,7 +659,7 @@ export function OnboardingStage({
         <div className="flex items-center justify-center gap-3">
           <button
             type="button"
-            onClick={onOpenContainerDir}
+            onClick={() => void handleOpenContainerDir()}
             className="px-3.5 py-1.5 rounded-full border border-[#E6EBF2] hover:border-[#CBD6E6] bg-[#FAFBFD] hover:bg-[#F2F5FA] text-[12px] text-[#646A73] hover:text-[#1F2329] inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5" />

@@ -23,8 +23,8 @@ import {
 } from "lucide-react";
 
 import {
+  ArchiveService,
   events,
-  NativeService,
   type ContactItem,
   type ContactSearchResp,
   type DeptNode,
@@ -348,7 +348,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
       return next;
     });
     try {
-      const resp = await NativeService.getOrgChildren(deptRid);
+      const resp = await ArchiveService.getOrgChildren(deptRid);
       setOrgCache((prev) => {
         const next = { ...prev, [deptRid]: resp };
         orgCacheRef.current = next;
@@ -370,7 +370,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
     async (force = false) => {
       if (!force) setRootLoading(true);
       try {
-        const rootResp = await NativeService.getOrgChildren("");
+        const rootResp = await ArchiveService.getOrgChildren("");
         const roots = rootResp.departments || [];
         setRootDepts(roots);
         if (roots.length === 1) {
@@ -391,7 +391,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
     const ticket = hotSeq.next();
     if (!silent) setHotLoading(true);
     try {
-      const items = await NativeService.getHotContacts(80);
+      const items = await ArchiveService.getHotContacts(80);
       if (!mountedRef.current || !ticket.isCurrent()) return;
       setHotContacts(items || []);
     } catch {
@@ -438,7 +438,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
     const timer = window.setTimeout(() => {
       if (canceled || !ticket.isCurrent()) return;
       setSearchQuery(trimmed);
-      void NativeService.searchContacts(trimmed, 50)
+      void ArchiveService.searchContacts(trimmed, 50)
         .then((res) => {
           if (canceled || !ticket.isCurrent()) return;
           setSearchRes(res);
@@ -470,7 +470,7 @@ export function ContactsView({ onJumpToChat, onSelectUser }: ContactsViewProps) 
     let canceled = false;
     setProfileLoading(true);
     setProfileError("");
-    void NativeService.getUserProfile(selectedUid)
+    void ArchiveService.getUserProfile(selectedUid)
       .then((p) => {
         if (!canceled) setProfile(p);
       })

@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 
-import { NativeService, type ConvInspector, type MemberItem, type SharedMediaItem } from "../mygo";
+import { ArchiveService, type ConvInspector, type MemberItem, type SharedMediaItem } from "../mygo";
 import { extOf, formatBytes, hasId } from "../lib/format";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { safeExternalUrl } from "../lib/sanitize";
@@ -77,7 +77,7 @@ export function GroupInspector({
     setMemberQuery("");
     setAnnExpanded(false);
 
-    void NativeService.getConversationInspector(convLid)
+    void ArchiveService.getConversationInspector(convLid)
       .then((res) => {
         if (!active) return;
         setData(res);
