@@ -11,17 +11,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"wememo/internal/platform"
+	"wememo/internal/wecom"
 )
 
 const (
 	maxPlainTextBytes = 2 << 20  // 2 MiB
-	maxDocFileBytes   = 32 << 20 // 32 MiB indexing safety cap
+	maxDocFileBytes   = 32 << 20 // 32 MiB indexing/reading safety cap
+
+	DefaultReadMaxChars = 5500
+	MaxReadChars        = 30000
 )
 
 // TextChunk is one semantic/fulltext chunk extracted from a document.
@@ -50,6 +55,30 @@ type ExtractedDoc struct {
 	VisualPages    []VisualAsset
 	EmbeddedImages []VisualAsset
 	Warnings       []string
+}
+
+// ExtractedMarkdown holds complete raw Markdown text extracted on demand for reading/Q&A.
+type ExtractedMarkdown struct {
+	Format    string
+	Route     string // "anydoc" | "ooxml_go" | "plain"
+	PageCount int
+	OCRPages  []int
+	Markdown  string
+	Warnings  []string
+}
+
+// MarkdownPage is a bounded, path-redacted rune slice of extracted document Markdown.
+type MarkdownPage struct {
+	Format      string
+	Route       string
+	PageCount   int
+	TotalChars  int
+	OffsetChars int
+	Returned    int
+	HasMore     bool
+	NextOffset  int
+	Content     string
+	Warnings    []string
 }
 
 // Options tunes Smart Hybrid Router thresholds and safety caps.
@@ -87,15 +116,9 @@ func (o Options) normalized() Options {
 	return o
 }
 
-// IsSupportedDocument reports whether a filename extension is eligible for Route 1C document indexing.
+// IsSupportedDocument reports whether a filename extension is eligible for document extraction.
 func IsSupportedDocument(fileName string) bool {
-	switch strings.ToLower(filepath.Ext(strings.TrimSpace(fileName))) {
-	case ".docx", ".doc", ".pdf", ".pptx", ".ppt", ".xlsx", ".xls", ".odt", ".rtf", ".epub",
-		".txt", ".md", ".csv", ".json", ".yml", ".yaml", ".html", ".htm":
-		return true
-	default:
-		return false
-	}
+	return wecom.IsSupportedDocument(fileName)
 }
 
 type anydocJSONOutput struct {
@@ -112,117 +135,225 @@ type anydocJSONOutput struct {
 	Error string `json:"error"`
 }
 
-// Extract executes Route 1C (Smart Hybrid Document Router):
-//   - Plain text formats: direct UTF-8/GBK read + chunking.
-//   - Office & PDF formats: `wememo-anydoc` fast path (pure Rust MIT crate) with pure-Go OOXML fallback
-//     for `.docx`/`.pptx`/`.xlsx`, PLUS selective 120 DPI JPEG visual page rendering for scanned,
-//     mixed-OCR, or low-text-density visual PDFs (zero OCR needed with WeMM-Embedding-Omni-3B).
-func Extract(ctx context.Context, path string, opts Options) (*ExtractedDoc, error) {
-	opts = opts.normalized()
-	st, err := os.Stat(path)
+// Extractor is a stateful deep document-extraction module that lazily probes bundled
+// wememo-anydoc and PDF rasterizers once and shares one extraction core across both
+// multimodal indexing and paginated Markdown reading.
+type Extractor struct {
+	probeOnce     sync.Once
+	anydocBin     string
+	anydocVersion string
+	pdfRenderer   PDFRenderer
+
+	// Optional test seam overriding subprocess execution for deterministic CLI tests.
+	RunAnydoc func(ctx context.Context, binPath, docPath string) ([]byte, error)
+	// Optional override disabling anydoc resolution (used in pure-Go fallback tests).
+	DisableAnydoc bool
+}
+
+// NewExtractor returns a lazy-probing document Extractor.
+func NewExtractor() *Extractor {
+	return &Extractor{}
+}
+
+func resolveAnydocBinary() string {
+	return platform.ResolveBundledBinary("wememo-anydoc", "WEMEMO_ANYDOC_BIN")
+}
+
+func (e *Extractor) ensureProbed(ctx context.Context) {
+	if e == nil {
+		return
+	}
+	e.probeOnce.Do(func() {
+		if !e.DisableAnydoc {
+			e.anydocBin = resolveAnydocBinary()
+			if e.anydocBin != "" {
+				e.anydocVersion = platform.ProbeBinaryVersion(ctx, e.anydocBin, "--version")
+			}
+		}
+		e.pdfRenderer = detectPDFRendererWithAnydoc(e.anydocBin)
+	})
+}
+
+// Status returns the lazily probed wememo-anydoc path, version, and active PDF renderer.
+func (e *Extractor) Status(ctx context.Context) (anydocBin, anydocVersion string, pdfRenderer PDFRenderer) {
+	if e == nil {
+		return "", "", PDFRenderer{}
+	}
+	e.ensureProbed(ctx)
+	return e.anydocBin, e.anydocVersion, e.pdfRenderer
+}
+
+type coreExtraction struct {
+	format         string
+	route          string
+	pageCount      int
+	ocrPages       []int
+	markdown       string
+	embeddedImages []VisualAsset
+	warnings       []string
+}
+
+func (e *Extractor) extractCore(
+	ctx context.Context,
+	path string,
+	fileNameHint string,
+	anydocBin string,
+	maxEmbeddedImages int,
+	sizeLabel string,
+) (*coreExtraction, string, error) {
+	ext, isPlain, err := prepareDocumentFile(path, fileNameHint, sizeLabel)
+	if err != nil {
+		return nil, "", err
+	}
+	if ext == "" || !IsSupportedDocument("f"+ext) {
+		return nil, ext, fmt.Errorf("暂不支持直接解析该文件格式 (%s)", ext)
+	}
+	if isPlain {
+		text, rerr := readBoundedPlainText(path)
+		if rerr != nil {
+			return nil, ext, rerr
+		}
+		return &coreExtraction{
+			format:   strings.TrimPrefix(ext, "."),
+			route:    "plain",
+			markdown: strings.TrimSpace(text),
+		}, ext, nil
+	}
+
+	out := &coreExtraction{
+		format: strings.TrimPrefix(ext, "."),
+	}
+
+	if strings.TrimSpace(anydocBin) != "" {
+		res, aerr := e.execAnydoc(ctx, anydocBin, path)
+		if aerr == nil && res != nil && res.OK {
+			if res.Format != "" {
+				out.format = res.Format
+			}
+			out.pageCount = res.PageCount
+			out.ocrPages = res.OCRPages
+			out.markdown = strings.TrimSpace(res.Markdown)
+			out.route = "anydoc"
+			if maxEmbeddedImages > 0 {
+				for _, a := range res.Assets {
+					if len(out.embeddedImages) >= maxEmbeddedImages {
+						break
+					}
+					rawImg, derr := base64.StdEncoding.DecodeString(a.Data)
+					if derr != nil || len(rawImg) == 0 {
+						continue
+					}
+					out.embeddedImages = append(out.embeddedImages, VisualAsset{
+						ID:        a.ID,
+						Kind:      "embedded_image",
+						MediaType: a.MediaType,
+						Data:      rawImg,
+					})
+				}
+			}
+		} else if aerr != nil {
+			out.warnings = append(out.warnings, "anydoc: "+aerr.Error())
+		}
+	}
+
+	// Unified pure-Go OOXML fallback whenever anydoc is absent, failed, or returned empty Markdown.
+	if out.markdown == "" && (ext == ".docx" || ext == ".pptx" || ext == ".xlsx") {
+		txt, imgs, oerr := extractOOXMLPureGo(path, ext, maxEmbeddedImages)
+		if oerr == nil {
+			trimmed := strings.TrimSpace(txt)
+			if trimmed != "" || len(imgs) > 0 {
+				out.markdown = trimmed
+				if len(out.embeddedImages) == 0 {
+					out.embeddedImages = imgs
+				}
+				out.route = "ooxml_go"
+			}
+		} else {
+			out.warnings = append(out.warnings, "ooxml: "+oerr.Error())
+		}
+	}
+
+	return out, ext, nil
+}
+
+func (e *Extractor) execAnydoc(ctx context.Context, binPath, docPath string) (*anydocJSONOutput, error) {
+	var (
+		raw []byte
+		err error
+	)
+	if e != nil && e.RunAnydoc != nil {
+		raw, err = e.RunAnydoc(ctx, binPath, docPath)
+	} else {
+		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(cctx, binPath, docPath)
+		platform.HideCmdWindow(cmd)
+		raw, err = cmd.Output()
+	}
+	if len(raw) > 0 {
+		var parsed anydocJSONOutput
+		if jerr := json.Unmarshal(raw, &parsed); jerr == nil {
+			if !parsed.OK && parsed.Error != "" {
+				return &parsed, errors.New(parsed.Error)
+			}
+			return &parsed, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if st.IsDir() || st.Size() == 0 {
-		return nil, errors.New("空文件或目录")
-	}
-	if st.Size() > maxDocFileBytes {
-		return nil, fmt.Errorf("文档超过索引上限 (%d MiB)", st.Size()>>20)
-	}
+	return nil, errors.New("wememo-anydoc 输出为空")
+}
 
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == "" || !IsSupportedDocument("f"+ext) {
-		if hintExt := strings.ToLower(filepath.Ext(strings.TrimSpace(opts.FileName))); hintExt != "" && IsSupportedDocument("f"+hintExt) {
-			ext = hintExt
-		}
+// Extract executes Route 1C (Smart Hybrid Document Router) using cached probed binaries.
+func (e *Extractor) Extract(ctx context.Context, path string, opts Options) (*ExtractedDoc, error) {
+	if e == nil {
+		e = NewExtractor()
 	}
-
-	// 1. Plain-text formats (bounded read so large text files never load 32 MiB just to keep 2 MiB)
-	switch ext {
-	case ".txt", ".md", ".csv", ".json", ".yml", ".yaml", ".html", ".htm":
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := io.ReadAll(io.LimitReader(f, maxPlainTextBytes+1))
-		_ = f.Close()
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) > maxPlainTextBytes {
-			raw = trimTrailingIncompleteUTF8(raw[:maxPlainTextBytes])
-		}
-		text := decodeTextBytes(raw)
-		return &ExtractedDoc{
-			Format:     strings.TrimPrefix(ext, "."),
-			Route:      "plain",
-			TextChunks: ChunkMarkdown(text, opts.ChunkRunes, opts.ChunkOverlap, opts.MaxChunks),
-		}, nil
+	e.ensureProbed(ctx)
+	opts = opts.normalized()
+	anydocBin := strings.TrimSpace(opts.AnydocBin)
+	if anydocBin == "" && !e.DisableAnydoc {
+		anydocBin = e.anydocBin
 	}
+	pdfRenderer := opts.PDFRenderer
+	if pdfRenderer.Path == "" {
+		pdfRenderer = e.pdfRenderer
+	}
+	return e.extractWithBinaries(ctx, path, opts, anydocBin, pdfRenderer)
+}
 
+func (e *Extractor) extractWithBinaries(
+	ctx context.Context,
+	path string,
+	opts Options,
+	anydocBin string,
+	pdfRenderer PDFRenderer,
+) (*ExtractedDoc, error) {
+	core, ext, err := e.extractCore(ctx, path, opts.FileName, anydocBin, opts.MaxEmbeddedImages, "索引上限")
+	if err != nil {
+		return nil, err
+	}
 	out := &ExtractedDoc{
-		Format: strings.TrimPrefix(ext, "."),
+		Format:         core.format,
+		Route:          core.route,
+		PageCount:      core.pageCount,
+		OCRPages:       core.ocrPages,
+		EmbeddedImages: core.embeddedImages,
+		Warnings:       core.warnings,
+	}
+	if core.markdown != "" {
+		out.TextChunks = ChunkMarkdown(core.markdown, opts.ChunkRunes, opts.ChunkOverlap, opts.MaxChunks)
+	}
+	if core.route == "plain" {
+		return out, nil
 	}
 
-	var markdown string
-	usedAnydoc := false
-
-	// 2. Try bundled `wememo-anydoc` CLI (covers .docx/.doc/.pdf/.pptx/.ppt/.xlsx/.odt/.rtf/.epub + mixed PDF slicing)
-	if opts.AnydocBin != "" {
-		if res, aerr := runAnydocCLI(ctx, opts.AnydocBin, path); aerr == nil && res.OK {
-			usedAnydoc = true
-			if res.Format != "" {
-				out.Format = res.Format
-			}
-			out.PageCount = res.PageCount
-			out.OCRPages = res.OCRPages
-			markdown = strings.TrimSpace(res.Markdown)
-			for _, a := range res.Assets {
-				if len(out.EmbeddedImages) >= opts.MaxEmbeddedImages {
-					break
-				}
-				rawImg, derr := base64.StdEncoding.DecodeString(a.Data)
-				if derr != nil || len(rawImg) == 0 {
-					continue
-				}
-				out.EmbeddedImages = append(out.EmbeddedImages, VisualAsset{
-					ID:        a.ID,
-					Kind:      "embedded_image",
-					MediaType: a.MediaType,
-					Data:      rawImg,
-				})
-			}
-			out.Route = "anydoc"
-		} else if aerr != nil {
-			out.Warnings = append(out.Warnings, "anydoc: "+aerr.Error())
-		}
-	}
-
-	// 3. Pure-Go OOXML fallback when wememo-anydoc is absent or failed on .docx/.pptx/.xlsx
-	if !usedAnydoc && (ext == ".docx" || ext == ".pptx" || ext == ".xlsx") {
-		txt, imgs, oerr := extractOOXMLPureGo(path, ext, opts.MaxEmbeddedImages)
-		if oerr == nil {
-			markdown = txt
-			out.EmbeddedImages = imgs
-			out.Route = "ooxml_go"
-		} else {
-			out.Warnings = append(out.Warnings, "ooxml: "+oerr.Error())
-		}
-	}
-
-	if markdown != "" {
-		out.TextChunks = ChunkMarkdown(markdown, opts.ChunkRunes, opts.ChunkOverlap, opts.MaxChunks)
-	}
-
-	// 4. Smart Hybrid Visual PDF Routing (Route 1C):
-	//    Render 120 DPI JPEG pages ONLY when:
-	//    (a) mixed/pure scanned PDF has ocrPages,
-	//    (b) PDF has low text density (<400 chars/page — e.g. visual brochure / slide deck), or
-	//    (c) no text was extracted from the PDF.
-	if (ext == ".pdf" || strings.EqualFold(out.Format, "pdf")) && opts.PDFRenderer.Path != "" {
+	// Smart Hybrid Visual PDF Routing (Route 1C).
+	if (ext == ".pdf" || strings.EqualFold(out.Format, "pdf")) && pdfRenderer.Path != "" {
 		needVisual := false
 		var targetPages []int
-		mdRunes := len([]rune(markdown))
+		mdRunes := len([]rune(core.markdown))
 		if len(out.OCRPages) > 0 {
 			needVisual = true
 			targetPages = selectVisualPages(out.OCRPages, out.PageCount, opts.MaxVisualPages)
@@ -233,9 +364,8 @@ func Extract(ctx context.Context, path string, opts Options) (*ExtractedDoc, err
 			needVisual = true
 			targetPages = selectVisualPages(nil, out.PageCount, min(opts.MaxVisualPages, 6))
 		}
-
 		if needVisual && len(targetPages) > 0 {
-			vPages, rerr := RenderPDFPagesJPEG(ctx, opts.PDFRenderer, path, targetPages)
+			vPages, rerr := RenderPDFPagesJPEG(ctx, pdfRenderer, path, targetPages)
 			if rerr == nil && len(vPages) > 0 {
 				out.VisualPages = vPages
 				if len(out.TextChunks) > 0 {
@@ -255,29 +385,157 @@ func Extract(ctx context.Context, path string, opts Options) (*ExtractedDoc, err
 		}
 		return nil, errors.New("未提取到可索引文本或视觉内容")
 	}
-
 	return out, nil
 }
 
-func runAnydocCLI(ctx context.Context, binPath string, docPath string) (*anydocJSONOutput, error) {
-	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, binPath, docPath)
-	platform.HideCmdWindow(cmd)
-	raw, err := cmd.Output()
-	if len(raw) > 0 {
-		var parsed anydocJSONOutput
-		if jerr := json.Unmarshal(raw, &parsed); jerr == nil {
-			if !parsed.OK && parsed.Error != "" {
-				return &parsed, errors.New(parsed.Error)
-			}
-			return &parsed, nil
+// ReadMarkdownPage extracts complete readable Markdown via the shared extraction core,
+// redacts host directory paths from all errors/warnings, and returns a rune-bounded page.
+func (e *Extractor) ReadMarkdownPage(
+	ctx context.Context,
+	path string,
+	fileName string,
+	offsetChars int,
+	maxChars int,
+) (*MarkdownPage, error) {
+	if e == nil {
+		e = NewExtractor()
+	}
+	e.ensureProbed(ctx)
+	displayName := strings.TrimSpace(fileName)
+	if displayName == "" {
+		displayName = filepath.Base(path)
+	}
+	sanitize := func(raw string) string {
+		if path == "" {
+			return raw
+		}
+		s := strings.ReplaceAll(raw, path, displayName)
+		if dir := filepath.Dir(path); dir != "" && dir != "." && dir != string(os.PathSeparator) {
+			s = strings.ReplaceAll(s, dir, "<archive>")
+		}
+		return s
+	}
+
+	core, _, err := e.extractCore(ctx, path, displayName, e.anydocBin, 0, "读取上限")
+	if err != nil {
+		return nil, fmt.Errorf("解析文档《%s》失败: %s", displayName, sanitize(err.Error()))
+	}
+	if core.markdown == "" {
+		if len(core.warnings) > 0 {
+			return nil, fmt.Errorf("解析文档《%s》失败: %s", displayName, sanitize(strings.Join(core.warnings, "; ")))
+		}
+		return nil, fmt.Errorf("解析文档《%s》失败: 未提取到可读文本内容（可能是纯扫描图片或加密文档）", displayName)
+	}
+
+	runes := []rune(core.markdown)
+	total := len(runes)
+	if offsetChars < 0 {
+		offsetChars = 0
+	}
+	if offsetChars > total {
+		offsetChars = total
+	}
+	if maxChars <= 0 {
+		maxChars = DefaultReadMaxChars
+	}
+	if maxChars > MaxReadChars {
+		maxChars = MaxReadChars
+	}
+	end := min(offsetChars+maxChars, total)
+	hasMore := end < total
+	nextOffset := 0
+	if hasMore {
+		nextOffset = end
+	}
+	var safeWarnings []string
+	if len(core.warnings) > 0 {
+		safeWarnings = make([]string, len(core.warnings))
+		for i, w := range core.warnings {
+			safeWarnings[i] = sanitize(w)
 		}
 	}
+	return &MarkdownPage{
+		Format:      core.format,
+		Route:       core.route,
+		PageCount:   core.pageCount,
+		TotalChars:  total,
+		OffsetChars: offsetChars,
+		Returned:    end - offsetChars,
+		HasMore:     hasMore,
+		NextOffset:  nextOffset,
+		Content:     string(runes[offsetChars:end]),
+		Warnings:    safeWarnings,
+	}, nil
+}
+
+// Extract is a stateless convenience entry point using explicit opts.AnydocBin / opts.PDFRenderer.
+func Extract(ctx context.Context, path string, opts Options) (*ExtractedDoc, error) {
+	ex := &Extractor{DisableAnydoc: strings.TrimSpace(opts.AnydocBin) == ""}
+	return ex.extractWithBinaries(ctx, path, opts.normalized(), strings.TrimSpace(opts.AnydocBin), opts.PDFRenderer)
+}
+
+// ExtractMarkdown is a stateless convenience entry point extracting complete readable Markdown.
+func ExtractMarkdown(ctx context.Context, path string, opts Options) (*ExtractedMarkdown, error) {
+	anydocBin := strings.TrimSpace(opts.AnydocBin)
+	ex := &Extractor{DisableAnydoc: anydocBin == ""}
+	core, _, err := ex.extractCore(ctx, path, opts.FileName, anydocBin, 0, "读取上限")
 	if err != nil {
 		return nil, err
 	}
-	return nil, errors.New("wememo-anydoc 输出为空")
+	if core.markdown == "" {
+		if len(core.warnings) > 0 {
+			return nil, errors.New(strings.Join(core.warnings, "; "))
+		}
+		return nil, errors.New("未提取到可读文本内容（可能是纯扫描图片或加密文档）")
+	}
+	return &ExtractedMarkdown{
+		Format:    core.format,
+		Route:     core.route,
+		PageCount: core.pageCount,
+		OCRPages:  core.ocrPages,
+		Markdown:  core.markdown,
+		Warnings:  core.warnings,
+	}, nil
+}
+
+func prepareDocumentFile(path, fileNameHint, sizeLabel string) (ext string, isPlain bool, err error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", false, err
+	}
+	if st.IsDir() || st.Size() == 0 {
+		return "", false, errors.New("空文件或目录")
+	}
+	if st.Size() > maxDocFileBytes {
+		return "", false, fmt.Errorf("文档超过%s (%d MiB)", sizeLabel, st.Size()>>20)
+	}
+	ext = strings.ToLower(filepath.Ext(path))
+	if ext == "" || !IsSupportedDocument("f"+ext) {
+		if hintExt := strings.ToLower(filepath.Ext(strings.TrimSpace(fileNameHint))); hintExt != "" && IsSupportedDocument("f"+hintExt) {
+			ext = hintExt
+		}
+	}
+	switch ext {
+	case ".txt", ".md", ".csv", ".json", ".yml", ".yaml", ".html", ".htm":
+		return ext, true, nil
+	}
+	return ext, false, nil
+}
+
+func readBoundedPlainText(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxPlainTextBytes+1))
+	_ = f.Close()
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxPlainTextBytes {
+		raw = trimTrailingIncompleteUTF8(raw[:maxPlainTextBytes])
+	}
+	return decodeTextBytes(raw), nil
 }
 
 // ChunkMarkdown splits extracted Markdown along paragraph boundaries with overlap, capped at maxChunks.
@@ -331,7 +589,6 @@ func ChunkMarkdown(md string, chunkRunes, overlapRunes, maxChunks int) []TextChu
 			continue
 		}
 		pRunes := []rune(p)
-		// Split oversized single paragraph/table cleanly by rune windows.
 		if len(pRunes) > chunkRunes {
 			if cur.Len() > 0 {
 				flush()
@@ -383,8 +640,6 @@ func ChunkMarkdown(md string, chunkRunes, overlapRunes, maxChunks int) []TextChu
 	return chunks
 }
 
-// trimTrailingIncompleteUTF8 strips up to 3 trailing bytes of a split multi-byte UTF-8 rune
-// so byte-capped UTF-8 Chinese files never fail utf8.Valid and get mis-decoded as GB18030.
 func trimTrailingIncompleteUTF8(b []byte) []byte {
 	n := len(b)
 	for drop := 0; drop < 4 && n-drop > 0; drop++ {

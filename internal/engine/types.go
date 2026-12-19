@@ -518,6 +518,19 @@ type SharedMediaItem struct {
 	Height     int    `json:"height,omitempty"`
 }
 
+// CachedDocumentItem describes a locally cached, assistant-readable document attachment from chat history.
+type CachedDocumentItem struct {
+	MsgLID     string `json:"msgLid"`
+	ConvLID    string `json:"convLid"`
+	ConvTitle  string `json:"convTitle"`
+	SenderName string `json:"senderName,omitempty"`
+	FileName   string `json:"fileName"`
+	FileExt    string `json:"fileExt,omitempty"`
+	FileSize   int64  `json:"fileSize,omitempty"`
+	SendTime   int64  `json:"sendTime"`
+	TimeText   string `json:"timeText"`
+}
+
 // ConvSidecar returns lightweight in-memory group members and announcement banner
 // without touching SQLite or disk media, for fast conversation switching.
 type ConvSidecar struct {

@@ -67,3 +67,38 @@ func (l *WeComLayout) DBDescriptors() []DBDescriptor {
 		{Name: DBSessionFTS, Path: l.SessionFTSDB},
 	}
 }
+
+// CandidateDBPaths returns deduplicated database paths across the primary profile and all sibling candidate profiles.
+func (l *WeComLayout) CandidateDBPaths() []string {
+	if l == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{}, 16)
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, d := range l.DBDescriptors() {
+		add(d.Path)
+	}
+	for _, cand := range l.CandidateProfiles {
+		add(cand.InfoDB)
+		add(cand.SessionDB)
+		if cand.Selected || cand.Dir == "" {
+			continue
+		}
+		if alt, err := DiscoverWeComLayout(cand.Dir); err == nil && alt != nil {
+			for _, d := range alt.DBDescriptors() {
+				add(d.Path)
+			}
+		}
+	}
+	return out
+}

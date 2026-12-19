@@ -7,34 +7,40 @@ import (
 	"testing"
 )
 
-func TestAppConfigRoundTripAndDefaults(t *testing.T) {
+func TestConfigStoreRoundTripAndSectionIsolation(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "nested", "config.json")
+	store := NewConfigStore(cfgPath)
 
-	// Missing file -> defaults cleanly.
-	cfg := LoadAppConfigFrom(cfgPath)
-	if cfg.LastExportDir != "" || cfg.EffectiveKG().AutoSyncMinutes != DefaultKGAutoSyncMinutes {
-		t.Fatalf("unexpected missing config defaults: %+v", cfg)
+	// Missing file -> empty sections cleanly.
+	var probe struct {
+		Enabled bool `json:"enabled"`
+	}
+	ok, err := store.LoadSection("kg", &probe)
+	if err != nil || ok || store.GetString("lastExportDir") != "" {
+		t.Fatalf("unexpected missing config state: ok=%v err=%v export=%q", ok, err, store.GetString("lastExportDir"))
 	}
 
-	// Corrupt file -> falls back cleanly.
+	// Corrupt file -> falls back cleanly without panicking.
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(cfgPath, []byte("{not-valid-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg = LoadAppConfigFrom(cfgPath)
-	if cfg.LastExportDir != "" {
-		t.Fatalf("corrupt config: expected empty LastExportDir, got %q", cfg.LastExportDir)
+	if got := store.GetString("lastExportDir"); got != "" {
+		t.Fatalf("corrupt config: expected empty lastExportDir, got %q", got)
 	}
 
-	// Save & reload trimmed config.
-	want := AppConfig{
-		LastExportDir: " /tmp/export-b ",
+	// Save two independent sections and verify neither clobbers the other.
+	if err := store.SetString("lastExportDir", " /tmp/export-b "); err != nil {
+		t.Fatalf("SetString: %v", err)
 	}
-	if err := SaveAppConfigTo(cfgPath, want); err != nil {
-		t.Fatalf("SaveAppConfigTo: %v", err)
+	if err := store.SaveSection("kg", map[string]any{"enabled": true, "dimensions": 512}); err != nil {
+		t.Fatalf("SaveSection kg: %v", err)
+	}
+	if err := store.SaveSection("assistant", map[string]any{"mode": "cloud"}); err != nil {
+		t.Fatalf("SaveSection assistant: %v", err)
 	}
 
 	// Verify permissions on Unix.
@@ -55,9 +61,24 @@ func TestAppConfigRoundTripAndDefaults(t *testing.T) {
 		}
 	}
 
-	got := LoadAppConfigFrom(cfgPath)
-	if got.LastExportDir != "/tmp/export-b" {
-		t.Fatalf("unexpected trimmed dirs: %+v", got)
+	reloaded := NewConfigStore(cfgPath)
+	if got := reloaded.GetString("lastExportDir"); got != "/tmp/export-b" {
+		t.Fatalf("unexpected trimmed lastExportDir: %q", got)
+	}
+	var kgOut struct {
+		Enabled    bool `json:"enabled"`
+		Dimensions int  `json:"dimensions"`
+	}
+	ok, err = reloaded.LoadSection("kg", &kgOut)
+	if err != nil || !ok || !kgOut.Enabled || kgOut.Dimensions != 512 {
+		t.Fatalf("unexpected kg section: ok=%v err=%v val=%+v", ok, err, kgOut)
+	}
+	var asstOut struct {
+		Mode string `json:"mode"`
+	}
+	ok, err = reloaded.LoadSection("assistant", &asstOut)
+	if err != nil || !ok || asstOut.Mode != "cloud" {
+		t.Fatalf("unexpected assistant section: ok=%v err=%v val=%+v", ok, err, asstOut)
 	}
 }
 

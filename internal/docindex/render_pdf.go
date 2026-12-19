@@ -23,7 +23,11 @@ type PDFRenderer struct {
 // DetectPDFRenderer prefers the bundled zero-dependency `wememo-anydoc` PDF rasterizer (hayro),
 // falling back to system Ghostscript, Poppler pdftoppm, or MuPDF mutool only if unavailable.
 func DetectPDFRenderer() PDFRenderer {
-	if anydocBin := ResolveAnydocBinary(); anydocBin != "" {
+	return detectPDFRendererWithAnydoc(resolveAnydocBinary())
+}
+
+func detectPDFRendererWithAnydoc(anydocBin string) PDFRenderer {
+	if strings.TrimSpace(anydocBin) != "" {
 		return PDFRenderer{Kind: "builtin", Path: anydocBin}
 	}
 	candidates := []struct {

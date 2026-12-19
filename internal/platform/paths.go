@@ -129,6 +129,11 @@ func LocalAIDir() string {
 	return filepath.Join(appSupportDirFor(primarySupportDirName), "local-ai")
 }
 
+// AssistantDataDir returns the persistent directory holding built-in Assistant conversation threads.
+func AssistantDataDir() string {
+	return filepath.Join(appSupportDirFor(primarySupportDirName), "assistant")
+}
+
 // DefaultExportRootDir returns the default cross-platform parent directory for HTML & open data exports.
 func DefaultExportRootDir() string {
 	if runtime.GOOS == "windows" {

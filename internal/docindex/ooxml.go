@@ -27,10 +27,6 @@ func extractOOXMLPureGo(path string, ext string, maxAssets int) (string, []Visua
 	}
 	defer zr.Close()
 
-	if maxAssets <= 0 {
-		maxAssets = 6
-	}
-
 	var (
 		textParts []string
 		assets    []VisualAsset
@@ -90,36 +86,38 @@ func extractOOXMLPureGo(path string, ext string, maxAssets int) (string, []Visua
 		}
 	}
 
-	// Extract deduplicated embedded raster images (>=15 KB).
-	sort.Slice(mediaFiles, func(i, j int) bool { return mediaFiles[i].Name < mediaFiles[j].Name })
-	for _, mf := range mediaFiles {
-		if len(assets) >= maxAssets {
-			break
+	// Extract deduplicated embedded raster images (>=15 KB) only when callers request them.
+	if maxAssets > 0 && len(mediaFiles) > 0 {
+		sort.Slice(mediaFiles, func(i, j int) bool { return mediaFiles[i].Name < mediaFiles[j].Name })
+		for _, mf := range mediaFiles {
+			if len(assets) >= maxAssets {
+				break
+			}
+			if mf.UncompressedSize64 < uint64(minEmbeddedAssetBytes) || mf.UncompressedSize64 > uint64(maxEmbeddedAssetBytes) {
+				continue
+			}
+			rc, err := mf.Open()
+			if err != nil {
+				continue
+			}
+			raw, err := io.ReadAll(io.LimitReader(rc, maxEmbeddedAssetBytes+1))
+			_ = rc.Close()
+			if err != nil || len(raw) < minEmbeddedAssetBytes || len(raw) > maxEmbeddedAssetBytes {
+				continue
+			}
+			sum := sha256.Sum256(raw)
+			hash := hex.EncodeToString(sum[:])
+			if _, dup := seenHash[hash]; dup {
+				continue
+			}
+			seenHash[hash] = struct{}{}
+			assets = append(assets, VisualAsset{
+				ID:        filepath.Base(mf.Name),
+				Kind:      "embedded_image",
+				MediaType: mimeForRasterExt(filepath.Ext(mf.Name)),
+				Data:      raw,
+			})
 		}
-		if mf.UncompressedSize64 < uint64(minEmbeddedAssetBytes) || mf.UncompressedSize64 > uint64(maxEmbeddedAssetBytes) {
-			continue
-		}
-		rc, err := mf.Open()
-		if err != nil {
-			continue
-		}
-		raw, err := io.ReadAll(io.LimitReader(rc, maxEmbeddedAssetBytes+1))
-		_ = rc.Close()
-		if err != nil || len(raw) < minEmbeddedAssetBytes || len(raw) > maxEmbeddedAssetBytes {
-			continue
-		}
-		sum := sha256.Sum256(raw)
-		hash := hex.EncodeToString(sum[:])
-		if _, dup := seenHash[hash]; dup {
-			continue
-		}
-		seenHash[hash] = struct{}{}
-		assets = append(assets, VisualAsset{
-			ID:        filepath.Base(mf.Name),
-			Kind:      "embedded_image",
-			MediaType: mimeForRasterExt(filepath.Ext(mf.Name)),
-			Data:      raw,
-		})
 	}
 
 	return strings.TrimSpace(strings.Join(textParts, "\n\n")), assets, nil

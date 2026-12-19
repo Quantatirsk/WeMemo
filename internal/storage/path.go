@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,4 +77,14 @@ func IsWithinDir(base, target string) bool {
 		return true
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
+}
+
+// RejectProtectedRoots returns an error if targetDir resolves inside any protected WeCom source directory.
+func RejectProtectedRoots(targetDir string, protectedRoots []string) error {
+	for _, root := range protectedRoots {
+		if root != "" && IsWithinDir(root, targetDir) {
+			return errors.New("导出目录不能位于企微原始数据目录内部")
+		}
+	}
+	return nil
 }

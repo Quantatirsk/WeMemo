@@ -6,6 +6,14 @@ import "encoding/base64"
 // values that can carry media attachments, stickers, voice/video, mixed segments, or forwarded media.
 const MediaContentTypesSQL = `4, 7, 8, 14, 15, 16, 17, 29, 48, 78, 101, 102, 123, 221`
 
+// AttachableMediaContentTypesSQL is the canonical SQL IN-list of WeCom MESSAGE.content_type values
+// that can carry direct downloadable media assets (images, files, voice, video, mixed, WeDrive).
+const AttachableMediaContentTypesSQL = `7, 8, 14, 15, 16, 17, 48, 101, 102, 123, 221`
+
+// DocumentContentTypesSQL is the canonical SQL IN-list of WeCom MESSAGE.content_type values
+// that can carry readable document file attachments (file, local/external/cloud file, mixed graphic+file).
+const DocumentContentTypesSQL = `8, 15, 102, 123, 221`
+
 // ExtractedMediaRef represents a single media attachment discovered inside a decoded message,
 // either at the top level (IsTopLevel=true) or nested inside a merged-forward record.
 type ExtractedMediaRef struct {

@@ -5,55 +5,55 @@ import (
 	"database/sql"
 	"strings"
 
-	"wememo/internal/glimmer"
 	"wememo/internal/protobuf"
-	"wememo/internal/wecom"
 )
 
-func toWecomDepts(st *engineState) map[int64]wecom.DeptNode {
-	if st == nil || len(st.deptByRID) == 0 {
-		return nil
-	}
-	out := make(map[int64]wecom.DeptNode, len(st.deptByRID))
-	for rid, rec := range st.deptByRID {
-		out[rid] = wecom.DeptNode{
-			RID:       rec.RID,
-			ParentRID: rec.ParentRID,
-			Name:      rec.Name,
-		}
-	}
-	return out
-}
-
-// resolveDeptHierarchy delegates department ancestor traversal and L2 roll-up to internal/wecom.
+// resolveDeptHierarchy returns O(1) precomputed department level, L2 business unit, and full path.
 func (e *Engine) resolveDeptHierarchy(st *engineState, deptRID int64) (level int, l2Name, path string) {
-	if st == nil || deptRID <= 0 {
-		return 0, "", ""
-	}
-	lvl, _, l2, fullPath := wecom.ResolveDeptHierarchy(toWecomDepts(st), deptRID)
-	return lvl, l2, fullPath
+	h := st.resolveDept(deptRID)
+	return h.Level, h.L2, h.FullPath
 }
 
-func (e *Engine) buildGlimmerDirectory(st *engineState) glimmer.CorpusDirectory {
+// ArchiveDirectoryConv summarizes one conversation's identity and participant UIDs for downstream analyzers.
+type ArchiveDirectoryConv struct {
+	LID        int64
+	RID        int64
+	ConvType   int
+	Title      string
+	MemberUIDs []int64
+}
+
+// ArchiveDirectory is a consumer-agnostic snapshot of resolved users, departments, and conversations.
+type ArchiveDirectory struct {
+	SelfUID       int64
+	UserNames     map[int64]string
+	UserDepts     map[int64]string
+	UserL2Depts   map[int64]string
+	Conversations []ArchiveDirectoryConv
+}
+
+// ArchiveDirectory returns a snapshot of the warm org directory and conversation list without
+// exposing any downstream analyzer types.
+func (e *Engine) ArchiveDirectory() ArchiveDirectory {
+	st := e.snapshot()
 	if st == nil {
-		return glimmer.CorpusDirectory{}
+		return ArchiveDirectory{}
 	}
-	depts := toWecomDepts(st)
 	userDepts := make(map[int64]string, len(st.userPrimaryDept))
 	userL2 := make(map[int64]string, len(st.userPrimaryDept))
 	for uid, did := range st.userPrimaryDept {
 		if did <= 0 {
 			continue
 		}
-		_, leaf, l2, _ := wecom.ResolveDeptHierarchy(depts, did)
-		if leaf != "" {
-			userDepts[uid] = leaf
+		h := st.resolveDept(did)
+		if h.Leaf != "" {
+			userDepts[uid] = h.Leaf
 		}
-		if l2 != "" {
-			userL2[uid] = l2
+		if h.L2 != "" {
+			userL2[uid] = h.L2
 		}
 	}
-	convs := make([]glimmer.CorpusConversation, 0, len(st.convList))
+	convs := make([]ArchiveDirectoryConv, 0, len(st.convList))
 	for _, c := range st.convList {
 		if c == nil {
 			continue
@@ -71,7 +71,7 @@ func (e *Engine) buildGlimmerDirectory(st *engineState) glimmer.CorpusDirectory 
 				}
 			}
 		}
-		convs = append(convs, glimmer.CorpusConversation{
+		convs = append(convs, ArchiveDirectoryConv{
 			LID:        c.lid,
 			RID:        c.rid,
 			ConvType:   c.summary.ConvType,
@@ -79,7 +79,7 @@ func (e *Engine) buildGlimmerDirectory(st *engineState) glimmer.CorpusDirectory 
 			MemberUIDs: memberUIDs,
 		})
 	}
-	return glimmer.CorpusDirectory{
+	return ArchiveDirectory{
 		SelfUID:       st.selfUID,
 		UserNames:     st.userNames,
 		UserDepts:     userDepts,

@@ -16,21 +16,20 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"wememo/internal/glimmer"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
 	"wememo/internal/platform"
 	"wememo/internal/protobuf"
 	"wememo/internal/storage"
+	"wememo/internal/wecom"
 )
 
 // Options configures a direct-DB Engine instance.
 type Options struct {
-	Manager           *mirror.Manager
-	Resolver          *media.Resolver
-	MediaServer       *media.MediaServer
-	InsightsCachePath string
-	AvatarCacheDir    string
+	Manager        *mirror.Manager
+	Resolver       *media.Resolver
+	MediaServer    *media.MediaServer
+	AvatarCacheDir string
 }
 
 type convKey struct {
@@ -45,6 +44,13 @@ type deptRecord struct {
 	UserCount int
 	HasChild  bool
 	DispOrder int
+}
+
+type deptHierarchy struct {
+	Level    int
+	Leaf     string
+	L2       string
+	FullPath string
 }
 
 type convIndex struct {
@@ -74,6 +80,7 @@ type engineState struct {
 	userPrimaryDept  map[int64]int64
 
 	deptByRID          map[int64]deptRecord
+	deptResolved       map[int64]deptHierarchy
 	appInfoToLID       map[string]int64
 	convList           []*convIndex
 	convByLID          map[int64]*convIndex
@@ -100,6 +107,7 @@ func newEmptyState() *engineState {
 		userWorkStatuses:   make(map[int64]string),
 		userPrimaryDept:    make(map[int64]int64),
 		deptByRID:          make(map[int64]deptRecord),
+		deptResolved:       make(map[int64]deptHierarchy),
 		appInfoToLID:       make(map[string]int64),
 		convByLID:          make(map[int64]*convIndex),
 		convByKey:          make(map[convKey]*convIndex),
@@ -128,37 +136,40 @@ func (st *engineState) ensureUserPinyins() {
 // Engine executes direct SQL queries over mirrored WeCom SQLite databases and
 // maintains fast lightweight in-memory lookup indexes for sub-millisecond UI responsiveness.
 type Engine struct {
-	mu                sync.RWMutex
-	reloadMu          sync.Mutex
-	mgr               *mirror.Manager
-	resolver          *media.Resolver
-	mediaServer       *media.MediaServer
-	ownsMediaServer   bool
-	insightsCachePath string
-	avatarCacheDir    string
-	state             *engineState
-	stateEpoch        uint64
-	glimmerBase      *glimmer.BaseStore
+	mu              sync.RWMutex
+	reloadMu        sync.Mutex
+	mgr             *mirror.Manager
+	resolver        *media.Resolver
+	mediaServer     *media.MediaServer
+	ownsMediaServer bool
+	avatarCacheDir  string
+	state           *engineState
+	stateEpoch      uint64
 }
 
 // New constructs a new Engine backed by opts.Manager. Call Open(ctx) before querying.
 func New(opts Options) *Engine {
-	cachePath := strings.TrimSpace(opts.InsightsCachePath)
-	if cachePath == "" {
-		cachePath = glimmer.DefaultBaseCachePath()
-	}
 	avatarCacheDir := strings.TrimSpace(opts.AvatarCacheDir)
 	if avatarCacheDir == "" {
 		avatarCacheDir = platform.AvatarCacheDir()
 	}
 	return &Engine{
-		mgr:               opts.Manager,
-		resolver:          opts.Resolver,
-		mediaServer:       opts.MediaServer,
-		insightsCachePath: cachePath,
-		avatarCacheDir:    avatarCacheDir,
-		state:             newEmptyState(),
+		mgr:            opts.Manager,
+		resolver:       opts.Resolver,
+		mediaServer:    opts.MediaServer,
+		avatarCacheDir: avatarCacheDir,
+		state:          newEmptyState(),
 	}
+}
+
+// StateEpoch returns a monotonically increasing generation counter bumped on every Reload.
+func (e *Engine) StateEpoch() uint64 {
+	if e == nil {
+		return 0
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.stateEpoch
 }
 
 // Open initializes the underlying mirror manager (if uninitialized or recovering from error),
@@ -483,13 +494,13 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			msgCounts, totalMsgs, countsErr = loadMessageCounts(ctx, infoDB)
-			st.selfUID = glimmer.DetectSelfUID(infoDB, sessDB)
+			st.selfUID = detectSelfUID(infoDB, sessDB)
 		}()
 	} else if sessDB != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			st.selfUID = glimmer.DetectSelfUID(nil, sessDB)
+			st.selfUID = detectSelfUID(nil, sessDB)
 		}()
 	}
 
@@ -542,9 +553,63 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 	e.mu.Lock()
 	e.state = st
 	e.stateEpoch++
-	e.glimmerBase = nil
 	e.mu.Unlock()
 	return nil
+}
+
+// detectSelfUID infers the current user's UID from Info.db outgoing messages ((flag & 0x10) == 0),
+// with fallback heuristics on Info.db and Session.db.
+func detectSelfUID(infoDB, sessionDB *sql.DB) int64 {
+	if infoDB != nil {
+		var uid int64
+		if err := infoDB.QueryRow(`
+			SELECT sender_id
+			FROM (
+				SELECT sender_id FROM MESSAGE
+				WHERE sender_id > 0 AND (COALESCE(flag, 0) & 16) = 0
+				  AND content_type < 1000 AND COALESCE(message_type, 0) IN (0, 1)
+				LIMIT 5000
+			)
+			GROUP BY sender_id
+			ORDER BY COUNT(*) DESC
+			LIMIT 1
+		`).Scan(&uid); err == nil && uid > 0 {
+			return uid
+		}
+		if err := infoDB.QueryRow(`
+			SELECT sender_id
+			FROM (
+				SELECT sender_id FROM MESSAGE
+				WHERE sender_id > 0 AND (COALESCE(flag, 0) & 16) = 0 AND content_type < 1000
+				LIMIT 5000
+			)
+			GROUP BY sender_id
+			ORDER BY COUNT(*) DESC
+			LIMIT 1
+		`).Scan(&uid); err == nil && uid > 0 {
+			return uid
+		}
+		if err := infoDB.QueryRow(`
+			SELECT sender_id
+			FROM MESSAGE
+			WHERE sender_id > 0 AND sender_id <> conv_id AND content_type < 1000
+			GROUP BY sender_id
+			ORDER BY COUNT(DISTINCT conv_id) DESC, COUNT(*) DESC
+			LIMIT 1
+		`).Scan(&uid); err == nil && uid > 0 {
+			return uid
+		}
+	}
+	if sessionDB != nil {
+		var uid int64
+		if err := sessionDB.QueryRow(`SELECT rid FROM SaaSUserData WHERE rid > 0 LIMIT 1`).Scan(&uid); err == nil && uid > 0 {
+			return uid
+		}
+		if err := sessionDB.QueryRow(`SELECT uid FROM SaaSUserData WHERE uid > 0 LIMIT 1`).Scan(&uid); err == nil && uid > 0 {
+			return uid
+		}
+	}
+	return 0
 }
 
 func loadUsers(ctx context.Context, sessDB *sql.DB, st *engineState) {
@@ -730,6 +795,33 @@ func loadDepartments(ctx context.Context, sessDB *sql.DB, st *engineState) {
 		rec.HasChild = hasChild != 0
 		st.deptByRID[rec.RID] = rec
 	}
+	st.buildDeptHierarchy()
+}
+
+// buildDeptHierarchy precomputes O(1) department level, leaf, L2 roll-up, and full path once per Reload.
+func (st *engineState) buildDeptHierarchy() {
+	if st == nil || len(st.deptByRID) == 0 {
+		return
+	}
+	nodes := make(map[int64]wecom.DeptNode, len(st.deptByRID))
+	for rid, rec := range st.deptByRID {
+		nodes[rid] = wecom.DeptNode{
+			RID:       rec.RID,
+			ParentRID: rec.ParentRID,
+			Name:      rec.Name,
+		}
+	}
+	resolved := make(map[int64]deptHierarchy, len(st.deptByRID))
+	for rid := range st.deptByRID {
+		lvl, leaf, l2, fullPath := wecom.ResolveDeptHierarchy(nodes, rid)
+		resolved[rid] = deptHierarchy{
+			Level:    lvl,
+			Leaf:     leaf,
+			L2:       l2,
+			FullPath: fullPath,
+		}
+	}
+	st.deptResolved = resolved
 }
 
 func loadPrimaryDepts(ctx context.Context, sessDB *sql.DB, st *engineState) {
@@ -1532,11 +1624,18 @@ func (st *engineState) resolveUserName(uid int64, fallback string) string {
 	return "系统"
 }
 
-func (st *engineState) deptFullPath(deptID int64) string {
-	if deptID <= 0 {
-		return ""
+func (st *engineState) resolveDept(deptID int64) deptHierarchy {
+	if st == nil || deptID <= 0 {
+		return deptHierarchy{}
 	}
-	var parts []string
+	if h, ok := st.deptResolved[deptID]; ok {
+		return h
+	}
+	if len(st.deptByRID) == 0 {
+		return deptHierarchy{}
+	}
+	// Fallback when a unit test populates deptByRID manually without calling buildDeptHierarchy.
+	var chain []string
 	visited := make(map[int64]struct{}, 12)
 	cur := deptID
 	for cur > 0 {
@@ -1549,18 +1648,34 @@ func (st *engineState) deptFullPath(deptID int64) string {
 			break
 		}
 		if rec.Name != "" {
-			parts = append(parts, rec.Name)
+			chain = append(chain, rec.Name)
 		}
 		if rec.ParentRID == 0 || rec.ParentRID == cur {
 			break
 		}
 		cur = rec.ParentRID
 	}
-	// Reverse root -> leaf
-	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
-		parts[i], parts[j] = parts[j], parts[i]
+	if len(chain) == 0 {
+		return deptHierarchy{}
 	}
-	return strings.Join(parts, " / ")
+	leaf := chain[0]
+	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+		chain[i], chain[j] = chain[j], chain[i]
+	}
+	l2 := chain[0]
+	if len(chain) >= 2 {
+		l2 = chain[1]
+	}
+	return deptHierarchy{
+		Level:    len(chain),
+		Leaf:     leaf,
+		L2:       l2,
+		FullPath: strings.Join(chain, " / "),
+	}
+}
+
+func (st *engineState) deptFullPath(deptID int64) string {
+	return st.resolveDept(deptID).FullPath
 }
 
 func (st *engineState) shortDeptForUser(uid int64) string {

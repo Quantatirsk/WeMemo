@@ -6,164 +6,119 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
-// Default WeMM-Embedding-Omni-3B + RelateDB KG settings.
-const (
-	DefaultKGEndpoint          = ""
-	DefaultKGModel             = "wemm-embedding-omni"
-	DefaultKGDimensions        = 512
-	DefaultKGMCPPort           = 17475
-	DefaultKGMaxDocVisualPages = 8
-	DefaultKGAutoSyncMinutes   = 30
-
-	KGEmbedModeRemote = "remote"
-	KGEmbedModeLocal  = "local"
-)
-
-// KGConfig stores persistent Knowledge Graph & Multimodal Vector settings.
-type KGConfig struct {
-	Enabled           bool   `json:"enabled"`
-	EmbedMode         string `json:"embedMode,omitempty"`     // "local" (managed llama-server + 0.9B GGUF) | "remote" (OpenAI/Unsloth/vLLM endpoint)
-	LocalModelDir     string `json:"localModelDir,omitempty"` // optional custom offline folder holding language-Q4_K_M.gguf + mmproj.gguf
-	Endpoint          string `json:"endpoint"`
-	Model             string `json:"model"`
-	Dimensions        int    `json:"dimensions"`
-	APIKey            string `json:"apiKey,omitempty"`
-	EnableMCP         bool   `json:"enableMcp"`
-	MCPPort           int    `json:"mcpPort"`
-	MCPToken          string `json:"mcpToken,omitempty"`
-	AutoSyncMinutes   int    `json:"autoSyncMinutes"` // -1 = disabled, 0 = default (30), 5..1440 = interval in minutes
-	IndexImages       bool   `json:"indexImages"`
-	IndexAudio        bool   `json:"indexAudio"`
-	IndexVideo        bool   `json:"indexVideo"`
-	IndexDocs         bool   `json:"indexDocs"`
-	MaxDocVisualPages int    `json:"maxDocVisualPages"`
+// ConfigStore atomically persists schema-agnostic JSON sections inside a single
+// application config file (0700 parent dir, 0600 file, sudo-user ownership preserved).
+// Domain modules own their own Go structs, defaults, and normalization rules.
+type ConfigStore struct {
+	mu   sync.Mutex
+	path string
 }
 
-// DefaultKGConfig returns the default Knowledge Graph configuration (offline local model by default).
-func DefaultKGConfig() KGConfig {
-	return KGConfig{
-		Enabled:           false,
-		EmbedMode:         KGEmbedModeLocal,
-		Endpoint:          DefaultKGEndpoint,
-		Model:             DefaultKGModel,
-		Dimensions:        DefaultKGDimensions,
-		EnableMCP:         false,
-		MCPPort:           DefaultKGMCPPort,
-		AutoSyncMinutes:   DefaultKGAutoSyncMinutes,
-		IndexImages:       true,
-		IndexAudio:        true,
-		IndexVideo:        true,
-		IndexDocs:         true,
-		MaxDocVisualPages: DefaultKGMaxDocVisualPages,
+// NewConfigStore returns a sectioned JSON ConfigStore targeting path
+// (defaulting to AppConfigPath() when path is blank).
+func NewConfigStore(path string) *ConfigStore {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = AppConfigPath()
 	}
+	return &ConfigStore{path: p}
 }
 
-// NormalizeKGConfig fills missing defaults and bounds numeric values cleanly.
-// Endpoint is intentionally preserved as "" when unset so private data is never sent to an external server by default.
-func NormalizeKGConfig(cfg KGConfig) KGConfig {
-	cfg.EmbedMode = strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
-	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
-	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
-	if cfg.EmbedMode == KGEmbedModeRemote {
-		cfg.EmbedMode = KGEmbedModeRemote
-	} else {
-		cfg.EmbedMode = KGEmbedModeLocal
+// Path returns the resolved file path managed by this ConfigStore.
+func (s *ConfigStore) Path() string {
+	if s == nil {
+		return ""
 	}
-	cfg.LocalModelDir = strings.TrimSpace(cfg.LocalModelDir)
-	cfg.Model = strings.TrimSpace(cfg.Model)
-	if cfg.Model == "" {
-		cfg.Model = DefaultKGModel
-	}
-	if cfg.EmbedMode == KGEmbedModeLocal {
-		// 0.9B GGUF supports MRL dims 64..1024 (default 512).
-		if cfg.Dimensions <= 0 || cfg.Dimensions > 1024 {
-			cfg.Dimensions = DefaultKGDimensions
-		}
-	} else if cfg.Dimensions <= 0 || cfg.Dimensions > 2048 {
-		cfg.Dimensions = DefaultKGDimensions
-	}
-	cfg.MCPToken = strings.TrimSpace(cfg.MCPToken)
-	if cfg.MCPPort < 1024 || cfg.MCPPort > 65535 {
-		cfg.MCPPort = DefaultKGMCPPort
-	}
-	switch {
-	case cfg.AutoSyncMinutes < 0:
-		cfg.AutoSyncMinutes = -1
-	case cfg.AutoSyncMinutes == 0:
-		cfg.AutoSyncMinutes = DefaultKGAutoSyncMinutes
-	case cfg.AutoSyncMinutes < 5:
-		cfg.AutoSyncMinutes = 5
-	case cfg.AutoSyncMinutes > 1440:
-		cfg.AutoSyncMinutes = 1440
-	}
-	if cfg.MaxDocVisualPages <= 0 || cfg.MaxDocVisualPages > 32 {
-		cfg.MaxDocVisualPages = DefaultKGMaxDocVisualPages
-	}
-	return cfg
+	return s.path
 }
 
-// AppConfig stores cross-platform persistent application settings.
-type AppConfig struct {
-	LastExportDir string    `json:"lastExportDir,omitempty"` // last export destination
-	KG            *KGConfig `json:"kg,omitempty"`            // knowledge graph & multimodal embedding config
+// LoadSection decodes the named top-level JSON section into dst.
+// Returns (false, nil) when the file or section is absent, unreadable, or corrupt.
+func (s *ConfigStore) LoadSection(key string, dst any) (bool, error) {
+	if s == nil || strings.TrimSpace(s.path) == "" || strings.TrimSpace(key) == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sections := s.readRawMapLocked()
+	raw, ok := sections[key]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// EffectiveKG returns the normalized KG configuration, falling back to DefaultKGConfig when unset.
-func (c AppConfig) EffectiveKG() KGConfig {
-	if c.KG == nil {
-		return DefaultKGConfig()
-	}
-	return NormalizeKGConfig(*c.KG)
-}
-
-// DefaultAppConfig returns the default AppConfig.
-func DefaultAppConfig() AppConfig {
-	return AppConfig{}
-}
-
-func normalizeAppConfig(cfg AppConfig) AppConfig {
-	cfg.LastExportDir = strings.TrimSpace(cfg.LastExportDir)
-	if cfg.KG != nil {
-		norm := NormalizeKGConfig(*cfg.KG)
-		cfg.KG = &norm
-	}
-	return cfg
-}
-
-// LoadAppConfigFrom loads the application configuration from path,
-// falling back to DefaultAppConfig() if missing, unreadable, or corrupt.
-func LoadAppConfigFrom(path string) AppConfig {
-	if strings.TrimSpace(path) == "" {
-		return DefaultAppConfig()
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return DefaultAppConfig()
-	}
-	var cfg AppConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return DefaultAppConfig()
-	}
-	return normalizeAppConfig(cfg)
-}
-
-// SaveAppConfigTo atomically persists cfg to path with 0700 parent dir and 0600 file permissions.
-func SaveAppConfigTo(path string, cfg AppConfig) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
+// SaveSection atomically updates a single top-level JSON section while preserving
+// every sibling section in config.json. Passing nil removes the key.
+func (s *ConfigStore) SaveSection(key string, val any) error {
+	if s == nil || strings.TrimSpace(s.path) == "" {
 		return errors.New("配置文件路径为空")
 	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return errors.New("配置节名称为空")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	normalized := normalizeAppConfig(cfg)
-	data, err := json.MarshalIndent(normalized, "", "  ")
+	sections := s.readRawMapLocked()
+	if val == nil {
+		delete(sections, key)
+	} else {
+		raw, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		sections[key] = raw
+	}
+	return s.writeRawMapLocked(sections)
+}
+
+// GetString reads a trimmed top-level string section (e.g., "lastExportDir").
+func (s *ConfigStore) GetString(key string) string {
+	var v string
+	if ok, err := s.LoadSection(key, &v); err == nil && ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// SetString atomically stores a trimmed top-level string section, omitting the key when empty.
+func (s *ConfigStore) SetString(key, val string) error {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return s.SaveSection(key, nil)
+	}
+	return s.SaveSection(key, trimmed)
+}
+
+func (s *ConfigStore) readRawMapLocked() map[string]json.RawMessage {
+	raw, err := os.ReadFile(s.path)
+	if err != nil || len(raw) == 0 {
+		return make(map[string]json.RawMessage)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return make(map[string]json.RawMessage)
+	}
+	return m
+}
+
+func (s *ConfigStore) writeRawMapLocked(sections map[string]json.RawMessage) error {
+	data, err := json.MarshalIndent(sections, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
 
-	dir := filepath.Dir(path)
+	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -197,11 +152,11 @@ func SaveAppConfigTo(path string, cfg AppConfig) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, s.path); err != nil {
 		return err
 	}
-	_ = os.Chmod(path, 0o600)
-	ChownToSudoUser(path)
+	_ = os.Chmod(s.path, 0o600)
+	ChownToSudoUser(s.path)
 	ok = true
 	return nil
 }

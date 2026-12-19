@@ -21,7 +21,6 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"wememo/internal/glimmer"
 	"wememo/internal/crypto"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
@@ -592,9 +591,8 @@ func buildFullSyntheticFixture(t *testing.T) *synthFixture {
 		KeyStore: crypto.NewKeyStoreWithPaths(filepath.Join(root, "keys.json")),
 	})
 	eng := New(Options{
-		Manager:           mgr,
-		InsightsCachePath: filepath.Join(root, "insights.json"),
-		AvatarCacheDir:    filepath.Join(root, "avatar_cache"),
+		Manager:        mgr,
+		AvatarCacheDir: filepath.Join(root, "avatar_cache"),
 	})
 	if err := eng.Open(context.Background()); err != nil {
 		t.Fatalf("eng.Open: %v", err)
@@ -864,10 +862,14 @@ func TestEngineEndToEndAllModules(t *testing.T) {
 		t.Fatalf("favs[0] jump/media mismatch: %+v", favs[0])
 	}
 
-	// 10. Glimmer BaseStore
-	yb, err := eng.GetGlimmerBase(false)
-	if err != nil || yb == nil || yb.TotalMessages == 0 {
-		t.Fatalf("GetGlimmerBase failed: err=%v yb=%+v", err, yb)
+	// 10. Consumer-agnostic ArchiveDBSnapshot & ArchiveDirectory
+	snap, err := eng.ArchiveDBSnapshot()
+	if err != nil || snap.InfoDB == nil || !snap.HasDirectory {
+		t.Fatalf("ArchiveDBSnapshot failed: err=%v snap=%+v", err, snap)
+	}
+	dir := eng.ArchiveDirectory()
+	if len(dir.Conversations) == 0 || len(dir.UserNames) == 0 {
+		t.Fatalf("ArchiveDirectory missing conversations/users: %+v", dir)
 	}
 
 	// 11. Concurrency smoke test: parallel reads alongside Reload
@@ -1094,9 +1096,8 @@ func TestSnowflake63BitIDLosslessJSONRoundTrip(t *testing.T) {
 		KeyStore: crypto.NewKeyStoreWithPaths(filepath.Join(root, "keys.json")),
 	})
 	eng := New(Options{
-		Manager:           mgr,
-		InsightsCachePath: filepath.Join(root, "insights.json"),
-		AvatarCacheDir:    filepath.Join(root, "avatar_cache"),
+		Manager:        mgr,
+		AvatarCacheDir: filepath.Join(root, "avatar_cache"),
 	})
 	if err := eng.Open(context.Background()); err != nil {
 		t.Fatalf("eng.Open: %v", err)
@@ -1248,31 +1249,14 @@ func TestSnowflake63BitIDLosslessJSONRoundTrip(t *testing.T) {
 		t.Fatalf("GetOrgChildren(63-bit deptRID) mismatch: %+v", org)
 	}
 
-	// 10. glimmer.BaseStore JSON round-trip preserves exact 63-bit string chatIDs in people/groups
-	baseStore, err := eng.GetGlimmerBase(false)
-	if err != nil {
-		t.Fatalf("GetGlimmerBase: %v", err)
+	// 10. ArchiveDirectory preserves exact 63-bit conversation LIDs for downstream analyzers
+	dir := eng.ArchiveDirectory()
+	convLIDs := map[int64]bool{}
+	for _, c := range dir.Conversations {
+		convLIDs[c.LID] = true
 	}
-	var baseRT glimmer.BaseStore
-	jsonRoundTrip(baseStore, &baseRT)
-	if baseRT.Version != glimmer.ArchiveVersion {
-		t.Fatalf("glimmer Version = %d, want %d", baseRT.Version, glimmer.ArchiveVersion)
-	}
-	foundDM := false
-	for _, p := range baseRT.People {
-		if p.ChatID == "7553852506404138540" {
-			foundDM = true
-		}
-	}
-	if !foundDM {
-		t.Fatalf("glimmer People lost 63-bit string chatID: %+v", baseRT.People)
-	}
-	roomIDs := map[string]bool{}
-	for _, g := range baseRT.Groups {
-		roomIDs[g.ChatID] = true
-	}
-	if !roomIDs["7553852506404138667"] || !roomIDs["7553852506404138592"] {
-		t.Fatalf("glimmer Groups lost colliding 63-bit string chatIDs: %+v", baseRT.Groups)
+	if !convLIDs[7553852506404138540] || !convLIDs[7553852506404138667] || !convLIDs[7553852506404138592] {
+		t.Fatalf("ArchiveDirectory lost colliding 63-bit LIDs: %+v", dir.Conversations)
 	}
 }
 
@@ -1718,9 +1702,8 @@ func TestEngineOpenRecoversFromStateError(t *testing.T) {
 		KeyStore:   crypto.NewKeyStoreWithPaths(filepath.Join(root, "keys.json")),
 	})
 	eng := New(Options{
-		Manager:           mgr,
-		InsightsCachePath: filepath.Join(root, "insights.json"),
-		AvatarCacheDir:    filepath.Join(root, "avatar_cache"),
+		Manager:        mgr,
+		AvatarCacheDir: filepath.Join(root, "avatar_cache"),
 	})
 	t.Cleanup(func() {
 		_ = eng.Close()

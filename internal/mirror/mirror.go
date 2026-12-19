@@ -254,7 +254,7 @@ func (m *Manager) openLiveLocked(ctx context.Context, layout *platform.WeComLayo
 	// On Windows (or when a custom KeyExtractor is injected), automatically attempt
 	// unprivileged read-only key extraction across the selected layout and any sibling
 	// candidate profiles in a single process-memory scan.
-	extractPaths := collectCandidateExtractPaths(layout)
+	extractPaths := layout.CandidateDBPaths()
 	m.tryAutoExtractKeys(ctx, extractPaths)
 
 	// If multiple message profiles exist on disk and the heuristically top-ranked profile's
@@ -906,39 +906,6 @@ func (m *Manager) isDBReadable(dbPath string) bool {
 	}
 	_, err := m.keyStore.FindMatchingKey(dbPath)
 	return err == nil
-}
-
-func collectCandidateExtractPaths(layout *platform.WeComLayout) []string {
-	if layout == nil {
-		return nil
-	}
-	var out []string
-	seen := make(map[string]struct{})
-	add := func(p string) {
-		if p == "" {
-			return
-		}
-		if _, dup := seen[p]; dup {
-			return
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
-	}
-	for _, d := range layout.DBDescriptors() {
-		add(d.Path)
-	}
-	for _, cand := range layout.CandidateProfiles {
-		add(cand.InfoDB)
-		add(cand.SessionDB)
-		if cand.Dir != "" {
-			if alt, err := platform.DiscoverWeComLayout(cand.Dir); err == nil && alt != nil {
-				for _, d := range alt.DBDescriptors() {
-					add(d.Path)
-				}
-			}
-		}
-	}
-	return out
 }
 
 func markSelectedCandidate(cands []platform.ProfileCandidate, selectedDir string) []platform.ProfileCandidate {

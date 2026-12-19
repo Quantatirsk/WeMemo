@@ -92,7 +92,7 @@ func TestExtractPureGoOOXMLFallback(t *testing.T) {
 }
 
 func TestExtractWithBundledAnydocCLI(t *testing.T) {
-	bin := ResolveAnydocBinary()
+	bin := resolveAnydocBinary()
 	if bin == "" {
 		t.Skip("bundled wememo-anydoc binary not present")
 	}
@@ -270,5 +270,88 @@ func TestExtractExtensionlessWithFileNameHintAndOOXMLXLSXPPTX(t *testing.T) {
 	}
 	if chunks := ChunkMarkdown(long, 50, 999, 10); len(chunks) < 3 {
 		t.Fatalf("expected clean chunking with oversized overlap, got %d chunks", len(chunks))
+	}
+}
+
+func TestExtractMarkdownValidationAndZeroAssetOOXML(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. ExtractMarkdown succeeds on plain text / markdown files.
+	txtPath := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(txtPath, []byte("# 审计会议纪要\n\n周三完成灰度发布。"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ExtractMarkdown(context.Background(), txtPath, Options{FileName: "notes.md"})
+	if err != nil {
+		t.Fatalf("ExtractMarkdown plain md failed: %v", err)
+	}
+	if res.Route != "plain" || !strings.Contains(res.Markdown, "周三完成灰度发布") {
+		t.Fatalf("unexpected ExtractMarkdown result: %+v", res)
+	}
+
+	// 2. ExtractMarkdown rejects unsupported file extensions (images/binaries).
+	pngPath := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(pngPath, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractMarkdown(context.Background(), pngPath, Options{FileName: "photo.png"}); err == nil {
+		t.Fatalf("expected ExtractMarkdown to reject .png file")
+	}
+
+	// 3. OOXML .docx with an embedded image extracts text via pure-Go fallback and skips image decoding when MaxAssets <= 0.
+	docxPath := filepath.Join(dir, "report.docx")
+	df, err := os.Create(docxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(df)
+	addEntry := func(name string, body []byte) {
+		w, werr := zw.Create(name)
+		if werr != nil {
+			t.Fatal(werr)
+		}
+		if _, werr = w.Write(body); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	addEntry("word/document.xml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<w:document><w:body><w:p><w:r><w:t>数智化审计一期总结</w:t></w:r></w:p></w:body></w:document>`))
+	// Oversized fake image entry that would otherwise be unpacked if maxAssets were ignored.
+	addEntry("word/media/image1.png", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4})
+	_ = zw.Close()
+	_ = df.Close()
+
+	mdRes, err := ExtractMarkdown(context.Background(), docxPath, Options{AnydocBin: "", FileName: "report.docx"})
+	if err != nil {
+		t.Fatalf("ExtractMarkdown pure-Go docx failed: %v", err)
+	}
+	if !strings.Contains(mdRes.Markdown, "数智化审计一期总结") {
+		t.Fatalf("expected docx text in markdown, got %+v", mdRes)
+	}
+
+	text, imgs, err := extractOOXMLPureGo(docxPath, ".docx", 0)
+	if err != nil {
+		t.Fatalf("extractOOXMLPureGo failed: %v", err)
+	}
+	if !strings.Contains(text, "数智化审计一期总结") || len(imgs) != 0 {
+		t.Fatalf("expected text and 0 images when maxAssets=0, got text=%q imgs=%d", text, len(imgs))
+	}
+
+	// 4. Stateful Extractor falls back to OOXML when anydoc returns OK with empty markdown,
+	// and ReadMarkdownPage paginates runes while redacting host directory paths.
+	ex := &Extractor{
+		anydocBin: "/fake/anydoc",
+		RunAnydoc: func(context.Context, string, string) ([]byte, error) {
+			return []byte(`{"ok":true,"format":"docx","markdown":""}`), nil
+		},
+	}
+	ex.probeOnce.Do(func() {}) // skip host binary probing
+	extDoc, err := ex.Extract(context.Background(), docxPath, Options{FileName: "report.docx"})
+	if err != nil || extDoc.Route != "ooxml_go" || len(extDoc.TextChunks) == 0 {
+		t.Fatalf("expected OOXML fallback on empty anydoc markdown, got doc=%+v err=%v", extDoc, err)
+	}
+	page, err := ex.ReadMarkdownPage(context.Background(), txtPath, "notes.md", 0, 5)
+	if err != nil || page.Returned != 5 || !page.HasMore || page.NextOffset != 5 {
+		t.Fatalf("unexpected ReadMarkdownPage result: page=%+v err=%v", page, err)
 	}
 }

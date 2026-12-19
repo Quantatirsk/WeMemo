@@ -70,10 +70,8 @@ func Export(ctx context.Context, src Source, req OpenExportRequest, onProgress f
 	}
 
 	// Never write inside any WeCom source container.
-	for _, root := range src.ProtectedRoots() {
-		if root != "" && storage.IsWithinDir(root, outDir) {
-			return nil, "", errors.New("导出目录不能位于企微原始数据目录内部")
-		}
+	if err := storage.RejectProtectedRoots(outDir, src.ProtectedRoots()); err != nil {
+		return nil, "", err
 	}
 
 	emit := func(p OpenExportProgress) {

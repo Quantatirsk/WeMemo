@@ -7,8 +7,21 @@ package wecom
 
 import (
 	"math"
+	"path/filepath"
 	"strings"
 )
+
+// IsSupportedDocument reports whether a filename extension is eligible for document extraction
+// and archive document indexing/reading across engine, docindex, and MCP tools.
+func IsSupportedDocument(fileName string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(fileName))) {
+	case ".docx", ".doc", ".pdf", ".pptx", ".ppt", ".xlsx", ".xls", ".odt", ".rtf", ".epub",
+		".txt", ".md", ".csv", ".json", ".yml", ".yaml", ".html", ".htm":
+		return true
+	default:
+		return false
+	}
+}
 
 // SystemBotUID is WeCom's built-in system / WeDrive notification sender UID.
 const SystemBotUID = "11006"

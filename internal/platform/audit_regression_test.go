@@ -24,17 +24,3 @@ func TestIsBetterProfileCandidateStrictWeakOrdering(t *testing.T) {
 		}
 	}
 }
-
-func TestNormalizeKGConfigPreservesEmptyEndpoint(t *testing.T) {
-	cfg := NormalizeKGConfig(KGConfig{Endpoint: "   "})
-	if cfg.Endpoint != "" {
-		t.Fatalf("expected empty endpoint to stay empty (no silent external host), got %q", cfg.Endpoint)
-	}
-	if cfg.EmbedMode != KGEmbedModeLocal {
-		t.Fatalf("expected default empty EmbedMode to resolve to local, got %q", cfg.EmbedMode)
-	}
-	explicitRemote := NormalizeKGConfig(KGConfig{EmbedMode: KGEmbedModeRemote, Endpoint: "http://127.0.0.1:18004"})
-	if explicitRemote.EmbedMode != KGEmbedModeRemote {
-		t.Fatalf("expected explicit remote EmbedMode to stay remote, got %q", explicitRemote.EmbedMode)
-	}
-}
