@@ -84,7 +84,7 @@ func (c *Controller) GetGlimmerArchive(ctx context.Context, scope string, forceR
 				Level:           glimmer.SourceBase,
 				KGState:         kgState,
 				EmbeddingOnline: false,
-				Note:            "拾光图谱尚未启用或正在初始化，当前使用本地 SQLite 基础统计（含词法议题与词典原型近似）",
+				Note:            "深度索引尚未构建，当前基于本地聊天记录展示基础统计",
 			},
 		}, time.Now())
 	}
@@ -114,7 +114,7 @@ func (c *Controller) GetGlimmerArchive(ctx context.Context, scope string, forceR
 					Level:           glimmer.SourceBase,
 					KGState:         kgState,
 					EmbeddingOnline: embOnline,
-					Note:            "拾光图谱暂无可用向量数据，请先执行一次构建；当前使用基础统计",
+					Note:            "尚未完成索引构建，当前展示基础统计",
 				},
 			}, time.Now())
 		}
@@ -136,7 +136,7 @@ func (c *Controller) GetGlimmerArchive(ctx context.Context, scope string, forceR
 				Level:           glimmer.SourceBase,
 				KGState:         kgState,
 				EmbeddingOnline: embOnline,
-				Note:            "语义与图谱正在后台计算，完成后将自动无感补全",
+				Note:            "深度分析正在后台准备中，完成后将自动刷新",
 			},
 		}, time.Now())
 

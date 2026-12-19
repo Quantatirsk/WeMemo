@@ -8,9 +8,9 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"wememo/internal/graphalgo"
+	"wememo/internal/textseg"
 	"wememo/internal/wecom"
 )
 
@@ -65,98 +65,9 @@ func describeArchetypeShift(years []ArchYear) string {
 // --- 2. Lexical Cleaning & Stem Normalization ---
 
 var (
-	reLexBracket   = regexp.MustCompile(`\[[^\[\]\n]{1,10}\]`)
-	reLexMention   = regexp.MustCompile(`@[^\s@，。！？、；：,.:;!?]{1,12}`)
-	reLexURL       = regexp.MustCompile(`https?://\S+|www\.\S+`)
-	reLexGroupSuf  = regexp.MustCompile(`(沟通小群|沟通群|协调群|工作群|讨论群|交流群|推进群|微信群|专项群|项目群|工作组|小群)$`)
-	reStemDate     = regexp.MustCompile(`(?:\b20\d{6}\b|\b20\d{2}[-_.]\d{1,2}(?:[-_.]\d{1,2})?\b|\b\d{4}年\d{1,2}月(?:\d{1,2}日)?|\b\d{6}\b)`)
-	reStemVer      = regexp.MustCompile(`(?i)(?:[-_（(【\s]*(?:v\d+(?:\.\d+)?|ver\d+|初稿|二稿|三稿|终稿|定稿|修改版|修订版|修改|修订|完整版|汇报版|论坛版|建议稿|送审稿|讨论稿|正式版|最终版|改|标红|标记|在此基础修改|副本|\(\d+\)|（\d+）)[-_）)】\s]*)+$`)
-	lexDelims      = map[rune]struct{}{
-		'的': {}, '了': {}, '在': {}, '是': {}, '和': {}, '与': {}, '及': {}, '把': {}, '被': {}, '给': {},
-		'让': {}, '请': {}, '也': {}, '都': {}, '就': {}, '还': {}, '已': {}, '或': {}, '但': {}, '而': {},
-		'并': {}, '吗': {}, '呢': {}, '吧': {}, '啊': {}, '哦': {}, '嗯': {}, '呀': {}, '这': {}, '那': {},
-		'个': {}, '些': {}, '很': {}, '太': {}, '我': {}, '你': {}, '他': {}, '她': {}, '它': {}, '您': {},
-	}
-	lexStops = map[string]struct{}{
-		"好的": {}, "收到": {}, "谢谢": {}, "麻烦": {}, "一下": {}, "可以": {}, "这个": {}, "那个": {},
-		"我们": {}, "大家": {}, "已经": {}, "现在": {}, "今天": {}, "明天": {}, "工作": {}, "群聊": {},
-		"消息": {}, "图片": {}, "文件": {}, "语音": {}, "视频": {}, "没有": {}, "需要": {}, "确认": {},
-		"哈哈": {}, "哈哈哈": {}, "是的": {}, "无意见": {}, "同意": {}, "知道了": {}, "辛苦了": {}, "请查收": {},
-		"抱拳": {}, "捂脸": {}, "微笑": {}, "呲牙": {}, "看看": {}, "发一下": {}, "问题": {}, "情况": {},
-		"时间": {}, "内容": {}, "相关": {}, "目前": {}, "一下吧": {}, "没问题": {}, "可以的": {},
-	}
+	reStemDate = regexp.MustCompile(`(?:\b20\d{6}\b|\b20\d{2}[-_.]\d{1,2}(?:[-_.]\d{1,2})?\b|\b\d{4}年\d{1,2}月(?:\d{1,2}日)?|\b\d{6}\b)`)
+	reStemVer  = regexp.MustCompile(`(?i)(?:[-_（(【\s]*(?:v\d+(?:\.\d+)?|ver\d+|初稿|二稿|三稿|终稿|定稿|修改版|修订版|修改|修订|完整版|汇报版|论坛版|建议稿|送审稿|讨论稿|正式版|最终版|改|标红|标记|在此基础修改|副本|\(\d+\)|（\d+）)[-_）)】\s]*)+$`)
 )
-
-func cleanGroupSuffix(title string) string {
-	t := strings.TrimSpace(title)
-	t = reLexGroupSuf.ReplaceAllString(t, "")
-	return strings.TrimSpace(strings.Trim(t, "-_—–·()（）[]【】 "))
-}
-
-func extractLexicalTerms(text string, knownNames map[string]struct{}) []string {
-	if text == "" {
-		return nil
-	}
-	clean := reLexBracket.ReplaceAllString(text, " ")
-	clean = reLexMention.ReplaceAllString(clean, " ")
-	clean = reLexURL.ReplaceAllString(clean, " ")
-	runes := []rune(clean)
-	n := len(runes)
-	var out []string
-	i := 0
-	for i < n {
-		if unicode.Is(unicode.Han, runes[i]) {
-			start := i
-			for i < n && unicode.Is(unicode.Han, runes[i]) {
-				i++
-			}
-			subStart := start
-			emit := func(seg []rune) {
-				L := len(seg)
-				if L < 2 {
-					return
-				}
-				if L <= 6 {
-					w := string(seg)
-					if _, s := lexStops[w]; !s {
-						if _, nm := knownNames[w]; !nm {
-							out = append(out, w)
-						}
-					}
-					return
-				}
-				// For longer CJK spans (>6 chars), match curated domain vocabulary instead of arbitrary mid-word slicing.
-				full := string(seg)
-				for w := range curatedBoostWords {
-					if strings.Contains(full, w) {
-						out = append(out, w)
-					}
-				}
-			}
-			for p := start; p < i; p++ {
-				if _, d := lexDelims[runes[p]]; d {
-					emit(runes[subStart:p])
-					subStart = p + 1
-				}
-			}
-			emit(runes[subStart:i])
-			continue
-		}
-		if (runes[i] >= 'a' && runes[i] <= 'z') || (runes[i] >= 'A' && runes[i] <= 'Z') {
-			start := i
-			for i < n && ((runes[i] >= 'a' && runes[i] <= 'z') || (runes[i] >= 'A' && runes[i] <= 'Z') || (runes[i] >= '0' && runes[i] <= '9') || runes[i] == '_') {
-				i++
-			}
-			w := strings.ToLower(string(runes[start:i]))
-			if len(w) >= 3 && len(w) <= 16 && !asciiStopWords[w] {
-				out = append(out, w)
-			}
-			continue
-		}
-		i++
-	}
-	return out
-}
 
 func normalizeFileStem(fileName string) string {
 	ext := filepath.Ext(fileName)
@@ -186,7 +97,7 @@ func BuildLexicalTopics(store *BaseStore, scope string) TopicRiver {
 	out := TopicRiver{
 		Months: months,
 		Topics: []Topic{},
-		Note:   "基于会话标题与消息词法 TF-IDF + Louvain 社区聚类（开启知识图谱后可升级为跨模态语义卷宗）",
+		Note:   "当前按会话标题与高频关键词归纳议题（完成索引构建后可自动关联相关文档与图片）",
 	}
 	if store == nil || len(months) == 0 || len(store.ConvTopics) == 0 {
 		return out
@@ -346,19 +257,60 @@ func BuildLexicalTopics(store *BaseStore, scope string) TopicRiver {
 			}
 		}
 
-		// Score keywords by TF-IDF (require recurring terms df>=2 or curated workplace vocabulary to suppress one-off chat clauses)
+		// Suppress shorter substrings explained mostly (>=50%) by a longer recurring phrase (e.g. "三峡集团数智化审计平台").
+		lexSuppressed := make(map[string]bool)
+		candTerms := make([]string, 0, len(termTF))
+		for t := range termTF {
+			if df[t] >= 2 || len(termTF) <= 6 {
+				candTerms = append(candTerms, t)
+			}
+		}
+		if len(candTerms) == 0 {
+			for t := range termTF {
+				candTerms = append(candTerms, t)
+			}
+		}
+		sort.Slice(candTerms, func(i, j int) bool {
+			li, lj := len([]rune(candTerms[i])), len([]rune(candTerms[j]))
+			if li != lj {
+				return li > lj
+			}
+			return termTF[candTerms[i]] > termTF[candTerms[j]]
+		})
+		for i, longer := range candTerms {
+			if lexSuppressed[longer] || len([]rune(longer)) < 4 {
+				continue
+			}
+			for j := i + 1; j < len(candTerms); j++ {
+				shorter := candTerms[j]
+				if lexSuppressed[shorter] || len([]rune(shorter)) >= len([]rune(longer)) {
+					continue
+				}
+				if strings.Contains(longer, shorter) && float64(termTF[longer]) >= 0.50*float64(termTF[shorter]) {
+					lexSuppressed[shorter] = true
+				}
+			}
+		}
+
+		// Score keywords by TF-IDF with complete-phrase length bonus.
 		type kwScore struct {
 			t string
 			s float64
 		}
 		var kws []kwScore
-		for t, tf := range termTF {
-			if df[t] < 2 && !curatedBoostWords[t] && len(termTF) > 6 {
+		for _, t := range candTerms {
+			if lexSuppressed[t] {
 				continue
 			}
+			tf := termTF[t]
 			boost := 1.0
-			if curatedBoostWords[t] {
-				boost = 1.45
+			rlen := len([]rune(t))
+			if rlen >= 5 && rlen <= 12 {
+				boost = 1.40
+			} else if rlen == 4 {
+				boost = 1.28
+			} else if rlen == 3 {
+				boost = 1.12
 			}
 			idf := math.Log(1.0 + float64(n)/float64(max(1, df[t])))
 			kws = append(kws, kwScore{t: t, s: float64(tf) * (0.4 + idf) * boost})
@@ -385,16 +337,7 @@ func BuildLexicalTopics(store *BaseStore, scope string) TopicRiver {
 		if len(topConvList) > 0 {
 			topConv = topConvList[0]
 		}
-		label := ""
-		if len(topKWs) >= 2 {
-			label = topKWs[0] + " · " + topKWs[1]
-		} else if len(topKWs) == 1 {
-			label = topKWs[0]
-		} else if topConv != "" {
-			label = truncateRunes(cleanGroupSuffix(topConv), 12)
-		} else {
-			label = fmt.Sprintf("议题 #%d", cid+1)
-		}
+		label := textseg.BuildTopicLabel(topKWs, topConv, cid)
 
 		firstYM, lastYM, peakYM, span, status := classifyTopicLifecycle(months, monthly)
 		if span > longestSpan {

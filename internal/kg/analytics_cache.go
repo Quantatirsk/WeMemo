@@ -10,7 +10,7 @@ import (
 	"wememo/internal/storage"
 )
 
-const analyticsCacheVersion = 2
+const analyticsCacheVersion = 4
 
 type analyticsCacheFile struct {
 	Version      int                         `json:"version"`

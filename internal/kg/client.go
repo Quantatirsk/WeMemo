@@ -67,7 +67,7 @@ type queryResult struct {
 // Query executes a parameterized Cypher statement against the `neo4j` database.
 func (c *relateClient) Query(ctx context.Context, statement string, params map[string]any) (*queryResult, error) {
 	if c == nil || c.baseURL == "" {
-		return nil, errors.New("RelateDB 客户端未连接")
+		return nil, errors.New("本地索引服务未连接")
 	}
 	payload := queryRequest{
 		Statement:  statement,
@@ -101,16 +101,16 @@ func (c *relateClient) Query(ctx context.Context, statement string, params map[s
 	var qr queryResponse
 	if err := json.Unmarshal(raw, &qr); err != nil {
 		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("RelateDB HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+			return nil, fmt.Errorf("索引服务响应异常 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
-		return nil, fmt.Errorf("解析 RelateDB 响应失败: %w", err)
+		return nil, fmt.Errorf("解析索引服务响应失败: %w", err)
 	}
 	if len(qr.Errors) > 0 {
 		e := qr.Errors[0]
-		return nil, fmt.Errorf("RelateDB [%s]: %s", e.Code, e.Message)
+		return nil, fmt.Errorf("索引查询失败 [%s]: %s", e.Code, e.Message)
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("RelateDB HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("索引服务响应异常 (%d)", resp.StatusCode)
 	}
 
 	rows := make([]map[string]any, 0, len(qr.Data.Values))
@@ -182,12 +182,12 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 		prevDim = asInt(qr.Rows[0]["dim"])
 		prevSpec = strings.TrimSpace(asString(qr.Rows[0]["spec"]))
 	}
-	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN COALESCE(m.last_lid, 0) AS lid", nil); err == nil && len(qr.Rows) > 0 {
+	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN CASE WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid) ELSE '0' END AS lid", nil); err == nil && len(qr.Rows) > 0 {
 		hasData = asInt64(qr.Rows[0]["lid"]) > 0
 	}
 
 	if prevDim > 0 && prevDim != dim {
-		reason := fmt.Sprintf("当前图谱向量索引为 %s（%d 维），与新配置 %s（%d 维）不兼容；请先清空图谱与向量后重建", prevSpec, prevDim, curSpec, dim)
+		reason := "当前已有索引与新的精度设置不兼容，请先清空数据后重新构建"
 		return schemaMeta{
 			IndexedSpec:    prevSpec,
 			Mismatch:       true,
@@ -197,7 +197,7 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 
 	// Same dimension, but check if existing data was embedded by a different model/mode.
 	if prevDim == dim && hasData && prevSpec != "" && prevSpec != curSpec {
-		reason := fmt.Sprintf("当前图谱已有向量由 %s 生成，与当前配置 %s 向量空间不兼容；已暂停增量混合写入，请清空并全量重建", prevSpec, curSpec)
+		reason := "当前已有索引与新的模型设置不兼容，已暂停混合更新，请先清空数据后重新构建"
 		return schemaMeta{
 			IndexedSpec:    prevSpec,
 			Mismatch:       true,
@@ -268,6 +268,8 @@ func asString(v any) string {
 		return ""
 	case string:
 		return x
+	case json.Number:
+		return x.String()
 	case float64:
 		if x == float64(int64(x)) {
 			return strconv.FormatInt(int64(x), 10)
@@ -291,6 +293,14 @@ func asInt64(v any) int64 {
 	switch x := v.(type) {
 	case nil:
 		return 0
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+		if f, err := x.Float64(); err == nil {
+			return int64(f)
+		}
+		return 0
 	case float64:
 		return int64(x)
 	case int64:
@@ -313,6 +323,9 @@ func asFloat64(v any) float64 {
 	switch x := v.(type) {
 	case nil:
 		return 0
+	case json.Number:
+		f, _ := x.Float64()
+		return f
 	case float64:
 		return x
 	case int64:

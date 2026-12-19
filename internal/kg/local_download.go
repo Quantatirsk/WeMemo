@@ -367,7 +367,7 @@ func installLocalAI(
 		emit(LocalAIInstallProgress{
 			Running:    false,
 			Stage:      "done",
-			StageLabel: "本地多模态引擎与模型已就绪",
+			StageLabel: "本地模型与运行组件已就绪",
 			Percent:    100,
 		})
 		return nil
@@ -396,7 +396,7 @@ func installLocalAI(
 			emit(LocalAIInstallProgress{
 				Running:    true,
 				Stage:      "runtime",
-				StageLabel: "下载本地推理引擎 (" + pinnedLlamaVersion + ")",
+				StageLabel: "正在下载本地运行组件",
 				FileName:   spec.ArchiveName,
 				Percent:    pct,
 				BytesDone:  cur,
@@ -411,12 +411,12 @@ func installLocalAI(
 		emit(LocalAIInstallProgress{
 			Running:    true,
 			Stage:      "extract",
-			StageLabel: "解压并校验 llama-server",
+			StageLabel: "正在安装本地运行组件",
 			FileName:   spec.ArchiveName,
 			Percent:    int((completedPrefix + spec.ApproxBytes) * 100 / max(int64(1), totalPlanned)),
 			BytesDone:  completedPrefix + spec.ApproxBytes,
 			BytesTotal: totalPlanned,
-			Detail:     "仅提取 llama-server 与运行时依赖库",
+			Detail:     "正在配置本地运行环境",
 		})
 		if err := extractLlamaServerArchive(arcPath, rtDir); err != nil {
 			_ = os.Remove(arcPath)
@@ -424,7 +424,7 @@ func installLocalAI(
 		}
 		_ = os.Remove(arcPath)
 		if resolveLocalRuntimeBinary(localRoot) == "" {
-			return errors.New("解压完成后未找到 llama-server 可执行文件")
+			return errors.New("解压完成后未找到本地运行组件")
 		}
 		completedPrefix += spec.ApproxBytes
 	}
@@ -450,7 +450,7 @@ func installLocalAI(
 	jobs := []modelJob{
 		{
 			stage:    "model",
-			label:    "下载 WeMM-0.9B 核心模型 (Q4_K_M · 1.07 GB)",
+			label:    "正在下载本地语义模型 (1.07 GB)",
 			fileName: localWeMMLangFile,
 			sha256:   localWeMMLangSHA256,
 			size:     localWeMMLangSize,
@@ -458,7 +458,7 @@ func installLocalAI(
 		},
 		{
 			stage:    "mmproj",
-			label:    "下载视觉多模态编码器 (mmproj · 195 MB)",
+			label:    "正在下载图片识别模型 (195 MB)",
 			fileName: localWeMMVisionFile,
 			sha256:   localWeMMVisionSHA256,
 			size:     localWeMMVisionSize,
@@ -502,7 +502,7 @@ func installLocalAI(
 	emit(LocalAIInstallProgress{
 		Running:    false,
 		Stage:      "done",
-		StageLabel: "本地多模态引擎安装完成（已支持断网/内网运行）",
+		StageLabel: "本地模型安装完成（已支持离线使用）",
 		Percent:    100,
 		BytesDone:  totalPlanned,
 		BytesTotal: totalPlanned,

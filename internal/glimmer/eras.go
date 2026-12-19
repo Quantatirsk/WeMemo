@@ -5,6 +5,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"wememo/internal/textseg"
 )
 
 // DetectEras segments the continuous monthly timeline into 1..5 distinct career eras using
@@ -333,7 +335,7 @@ func buildEraSlice(store *BaseStore, topics TopicRiver, arch Archetypes, idx, st
 		label = truncateRunes(strings.TrimSpace(parts[0]), 8)
 	}
 	if label == "" && len(eraGroups) > 0 {
-		label = truncateRunes(cleanGroupSuffix(eraGroups[0]), 8)
+		label = truncateRunes(textseg.CleanGroupTitle(eraGroups[0]), 8)
 	}
 	if label == "" {
 		label = fmt.Sprintf("第 %d 阶段", idx+1)
@@ -346,7 +348,7 @@ func buildEraSlice(store *BaseStore, topics TopicRiver, arch Archetypes, idx, st
 		parts := strings.Split(eraTopics[1], " · ")
 		subtitleParts = append(subtitleParts, truncateRunes(strings.TrimSpace(parts[0]), 8))
 	} else if len(eraGroups) > 0 {
-		subtitleParts = append(subtitleParts, truncateRunes(cleanGroupSuffix(eraGroups[0]), 10))
+		subtitleParts = append(subtitleParts, truncateRunes(textseg.CleanGroupTitle(eraGroups[0]), 10))
 	}
 	subtitle := strings.Join(subtitleParts, " · ")
 

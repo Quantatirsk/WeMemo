@@ -12,7 +12,7 @@ import "wememo/internal/protobuf"
 
 const (
 	// ArchiveVersion invalidates cached base archives whenever algorithms or wire contracts evolve.
-	ArchiveVersion = 6
+	ArchiveVersion = 8
 
 	MinValidTimestamp = protobuf.MinValidTimestamp
 	MaxValidTimestamp = protobuf.MaxValidTimestamp

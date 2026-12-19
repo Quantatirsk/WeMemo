@@ -63,7 +63,7 @@ func AssembleArchive(store *BaseStore, scope string, kg *KGEnrichment, now time.
 	capInfo := Capability{
 		Level:   SourceBase,
 		KGState: "disabled",
-		Note:    "未启用知识图谱，当前由本地 SQLite 基础引擎生成（含词法议题与词典原型近似）",
+		Note:    "尚未构建深度索引，当前基于本地聊天记录展示基础统计",
 	}
 	if kg != nil && kg.Capability.Level != "" {
 		capInfo = kg.Capability
@@ -395,7 +395,7 @@ func AssembleArchive(store *BaseStore, scope string, kg *KGEnrichment, now time.
 		}
 		archMonthly = fm
 	}
-	archNote := "当前未接入向量模型，使用 6 维工作词典近似计算（开启知识图谱后可升级为语义原型）"
+	archNote := "当前按常用工作词汇估算分布（完成索引构建后可获得更精准的内容分析）"
 	if kgActive && kg != nil && kg.ArchetypesReady && len(kg.ArchetypeYears) > 0 {
 		archYears = kg.ArchetypeYears
 		if len(kg.ArchetypeMonthly) > 0 {
@@ -407,7 +407,7 @@ func AssembleArchive(store *BaseStore, scope string, kg *KGEnrichment, now time.
 		archNote = kg.ArchetypesNote
 		sources.Archetypes = kgLevel
 	} else if kgActive && kg != nil && kg.ArchetypesNote != "" {
-		archNote = kg.ArchetypesNote + "；已自动回退为词典近似"
+		archNote = kg.ArchetypesNote + "；当前展示估算分布"
 	}
 	archetypes := Archetypes{
 		Axes:     defaultArchetypeAxes,
@@ -435,7 +435,7 @@ func AssembleArchive(store *BaseStore, scope string, kg *KGEnrichment, now time.
 	// --- Chapter 07: Knowledge Assets ---
 	lineages, resonance, cascades := BuildBaseAssets(store, scope)
 	visual := []VisualBucket{}
-	visualNote := "未启用知识图谱，图片仅统计数量与趋势；开启知识图谱后可启用零 OCR 七类视觉资产分类"
+	visualNote := "完成索引构建后，可自动按画面内容归类聊天图片"
 	visTotal, visClassified := imgs, 0
 	if kgActive && kg != nil {
 		if len(kg.Lineages) > 0 {
@@ -759,7 +759,7 @@ func buildScopedMoments(store *BaseStore, scope string, scopedDays map[string]in
 			milestones = append(milestones, Milestone{
 				Date:  e.StartYM + "-01",
 				Title: fmt.Sprintf("进入「%s」时期", e.Label),
-				Desc:  fmt.Sprintf("语义与协作重心转向（漂移 %.0f%%），核心伙伴：%s", e.Drift, strings.Join(e.Partners, "、")),
+				Desc:  fmt.Sprintf("工作与协作重心发生转向（变化 %.0f%%），核心伙伴：%s", e.Drift, strings.Join(e.Partners, "、")),
 				Kind:  "转折点",
 			})
 		}

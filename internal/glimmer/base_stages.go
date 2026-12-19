@@ -15,6 +15,7 @@ import (
 	"wememo/internal/protobuf"
 	"wememo/internal/redact"
 	"wememo/internal/storage"
+	"wememo/internal/textseg"
 	"wememo/internal/wecom"
 )
 
@@ -785,8 +786,35 @@ type chronoLexResult struct {
 	dayTopConv  map[string]string
 }
 
+func (st *baseScanState) acquireTextAnalyzer() *textseg.Analyzer {
+	personList := make([]string, 0, len(st.dir.names))
+	for _, nm := range st.dir.names {
+		if nm != "" {
+			personList = append(personList, nm)
+		}
+	}
+	deptList := make([]string, 0, len(st.dir.depts))
+	for _, dp := range st.dir.depts {
+		if dp != "" {
+			deptList = append(deptList, dp)
+		}
+	}
+	groupTitleList := make([]string, 0, len(st.convTitleByID))
+	for cid, title := range st.convTitleByID {
+		if !st.convIsBot[cid] && title != "" {
+			groupTitleList = append(groupTitleList, title)
+		}
+	}
+	return textseg.AcquireAnalyzer(textseg.DomainEntities{
+		Persons:     personList,
+		Depts:       deptList,
+		GroupTitles: groupTitleList,
+	})
+}
+
 // Stage 3: Parallel lexicon mining + per-year chronotype, asset volume, and day attribution.
 func (st *baseScanState) buildLexiconAndChrono() chronoLexResult {
+	segAnalyzer := st.acquireTextAnalyzer()
 	lexYears := make([]LexYear, len(st.yearInts))
 	var lexWG sync.WaitGroup
 	var allTexts []string
@@ -811,7 +839,7 @@ func (st *baseScanState) buildLexiconAndChrono() chronoLexResult {
 		lexWG.Add(1)
 		go func(idx int, yr string, acc *yearAcc) {
 			defer lexWG.Done()
-			words := WordFrequencies(acc.texts)
+			words := wordFrequenciesWithAnalyzer(segAnalyzer, acc.texts)
 			if len(words) > 48 {
 				words = words[:48]
 			}
@@ -833,7 +861,7 @@ func (st *baseScanState) buildLexiconAndChrono() chronoLexResult {
 	lexWG.Add(1)
 	go func() {
 		defer lexWG.Done()
-		allWords = WordFrequencies(allTexts)
+		allWords = wordFrequenciesWithAnalyzer(segAnalyzer, allTexts)
 		if len(allWords) > 64 {
 			allWords = allWords[:64]
 		}
@@ -1423,12 +1451,7 @@ func (st *baseScanState) buildFilesTopicsAndArchetypes() filesTopicsArchResult {
 		}
 	}
 
-	knownNames := make(map[string]struct{}, len(st.dir.names))
-	for _, nm := range st.dir.names {
-		if r := []rune(nm); len(r) >= 2 && len(r) <= 4 {
-			knownNames[nm] = struct{}{}
-		}
-	}
+	segAnalyzer := st.acquireTextAnalyzer()
 	var convTopics []BaseConvTopicSeed
 	for _, ct := range st.convList {
 		if st.convIsBot[ct.chatID] || (ct.cat != "dm" && ct.cat != "group") {
@@ -1441,12 +1464,12 @@ func (st *baseScanState) buildFilesTopicsAndArchetypes() filesTopicsArchResult {
 			}
 			tf := make(map[string]int, 32)
 			if ct.cat == "group" {
-				for _, t := range extractLexicalTerms(cleanGroupSuffix(title), knownNames) {
+				for _, t := range segAnalyzer.ExtractStandaloneTerms(textseg.CleanGroupTitle(title)) {
 					tf[t] += 3
 				}
 			}
 			for _, txt := range texts {
-				for _, t := range extractLexicalTerms(txt, knownNames) {
+				for _, t := range segAnalyzer.ExtractStandaloneTerms(txt) {
 					tf[t]++
 				}
 			}

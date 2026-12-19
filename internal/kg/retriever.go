@@ -91,13 +91,13 @@ func buildSearchClause(
 				VECTOR INDEX %s FOR $qv%s LIMIT $cand WEIGHT %.2f,
 				FULLTEXT INDEX %s FOR $ft LIMIT $cand WEIGHT %.2f
 			) USING WRRF
-		) SCORE AS score`, alias, vecIdx, vecFilter, vecWeight, ftIdx, ftWeight), true, "混合检索 (向量 + 全文 WRRF)"
+		) SCORE AS score`, alias, vecIdx, vecFilter, vecWeight, ftIdx, ftWeight), true, "智能混合搜索"
 	case len(qVec) > 0:
 		params["qv"] = qVec
-		return fmt.Sprintf("SEARCH %s IN (VECTOR INDEX %s FOR $qv%s LIMIT $lim) SCORE AS score", alias, vecIdx, vecFilter), false, "语义向量匹配"
+		return fmt.Sprintf("SEARCH %s IN (VECTOR INDEX %s FOR $qv%s LIMIT $lim) SCORE AS score", alias, vecIdx, vecFilter), false, "语义搜索"
 	case ftQuery != "" && ftIdx != "":
 		params["ft"] = ftQuery
-		return fmt.Sprintf("SEARCH %s IN (FULLTEXT INDEX %s FOR $ft LIMIT $lim) SCORE AS score", alias, ftIdx), false, "全文关键词匹配"
+		return fmt.Sprintf("SEARCH %s IN (FULLTEXT INDEX %s FOR $ft LIMIT $lim) SCORE AS score", alias, ftIdx), false, "关键词搜索"
 	default:
 		return "", false, ""
 	}
@@ -107,7 +107,7 @@ func buildSearchClause(
 func search(ctx context.Context, client *relateClient, embedder embedderPort, ds DataSource, selfUID string, req SearchReq) (SearchResult, error) {
 	t0 := time.Now()
 	if client == nil {
-		return SearchResult{}, errors.New("知识图谱引擎未启动")
+		return SearchResult{}, errors.New("本地索引服务未启动")
 	}
 	queryText := strings.TrimSpace(req.Query)
 	imgB64 := strings.TrimSpace(req.ImageBase64)
@@ -159,9 +159,9 @@ func search(ctx context.Context, client *relateClient, embedder embedderPort, ds
 				usedVector = true
 			} else if err != nil {
 				if mode == "vector" {
-					fallbackNote = "向量服务不可达，无法执行纯向量检索"
+					fallbackNote = "智能模型当前未运行，无法执行纯语义搜索"
 				} else {
-					fallbackNote = "向量服务不可达，已自动降级为图谱全文检索"
+					fallbackNote = "智能模型当前未运行，已自动切换为关键词搜索"
 				}
 			}
 		}

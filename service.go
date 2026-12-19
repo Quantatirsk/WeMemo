@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -455,6 +457,12 @@ func (s *NativeService) GetKGPersonCollab(ctx context.Context, uid, year string)
 	return s.ctrl.KG().PersonCollab(ctx, uid, year)
 }
 
+// GetKGGraphExplorer returns an interactive collaboration ecosystem ("ego") or storage schema ("schema") graph,
+// or expands 1-hop real neighbors around req.FocusNodeId.
+func (s *NativeService) GetKGGraphExplorer(ctx context.Context, req kg.GraphExplorerReq) (kg.GraphExplorerResp, error) {
+	return s.ctrl.KG().GraphExplorer(ctx, req)
+}
+
 // TestKGMCP probes the running local read-only RelateDB Streamable HTTP MCP server (`initialize` + `tools/list`).
 func (s *NativeService) TestKGMCP(ctx context.Context) kg.MCPProbeResp {
 	return s.ctrl.KG().TestMCP(ctx)
@@ -479,7 +487,7 @@ func (s *NativeService) CancelKGLocalInstall() error {
 func (s *NativeService) PickKGLocalModelDir(_ context.Context) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:      s.mainWindow(),
-		Title:       "选择离线 WeMM-0.9B-GGUF 模型目录",
+		Title:       "选择离线本地模型目录",
 		DefaultPath: platform.LocalAIDir(),
 		Directory:   true,
 	})
@@ -544,4 +552,26 @@ func (s *NativeService) GetOpenExportState() openexport.OpenExportProgress {
 // OpenExportedPath opens a validated open data export directory or its standalone viewer.html.
 func (s *NativeService) OpenExportedPath(dir string, openViewerHTML bool) error {
 	return s.ctrl.OpenExportedPath(dir, openViewerHTML)
+}
+
+// CopyImageToClipboard decodes a base64 PNG data URL and writes the PNG image directly to the native OS clipboard.
+func (s *NativeService) CopyImageToClipboard(_ context.Context, pngDataURL string) error {
+	payload := strings.TrimSpace(pngDataURL)
+	if idx := strings.Index(payload, ","); idx >= 0 && strings.HasPrefix(payload[:idx], "data:image/png;base64") {
+		payload = payload[idx+1:]
+	}
+	if payload == "" {
+		return errors.New("空图片数据")
+	}
+	if len(payload) > 45*1024*1024 {
+		return errors.New("图片体积过大")
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return fmt.Errorf("解析 PNG 数据失败: %w", err)
+	}
+	if !bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")) {
+		return errors.New("仅支持 PNG 格式图片写入剪贴板")
+	}
+	return mygo.Clipboard.WriteImage(raw)
 }

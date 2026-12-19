@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +65,15 @@ type Manager struct {
 	probeAt       time.Time
 	probeOnline   bool
 	probeEndpoint string
+
+	countsMu        sync.Mutex
+	countsGen       uint64
+	countsValidGen  uint64
+	countsWhileSync bool
+	countsStore     string
+	countsCached    Counts
+	yearsCached     []string
+	countsCachedAt  time.Time
 
 	syncMu     sync.Mutex
 	syncState  SyncProgress
@@ -403,7 +413,7 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context, allowAutoSync bool
 			m.mu.Unlock()
 			return serr
 		}
-		if qr, qerr := sp.client.Query(ctx, "MATCH (m:SyncMeta {key:'watermark'}) RETURN m.last_lid AS lid, m.last_sync_unix AS ts, COALESCE(m.user_paused, false) AS paused", nil); qerr == nil && len(qr.Rows) > 0 {
+		if qr, qerr := sp.client.Query(ctx, "MATCH (m:SyncMeta {key:'watermark'}) RETURN CASE WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid) ELSE '0' END AS lid, m.last_sync_unix AS ts, COALESCE(m.user_paused, false) AS paused", nil); qerr == nil && len(qr.Rows) > 0 {
 			lid := asInt64(qr.Rows[0]["lid"])
 			ts := asInt64(qr.Rows[0]["ts"])
 			paused := asBool(qr.Rows[0]["paused"])
@@ -469,6 +479,14 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context, allowAutoSync bool
 	m.lastErr = ""
 	shouldAutoSync := allowAutoSync && !m.disableAutoSync && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 && !smeta.Mismatch
 	m.mu.Unlock()
+	m.invalidateCountsCache()
+	if sp != nil && sp.client != nil && storePath != "" {
+		go func(cl *relateClient, spath string) {
+			wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = m.getOrQueryCounts(wctx, cl, spath, false)
+		}(sp.client, storePath)
+	}
 	if shouldAutoSync {
 		m.startAutoSyncLoop()
 	}
@@ -572,6 +590,7 @@ func (m *Manager) tryAutoSync() {
 // outside m.mu so active MCP HTTP handlers calling m.Search()/m.FindExperts() never deadlock.
 func (m *Manager) stopProcs(checkpoint bool) {
 	m.cancelPrecomputeAndWait()
+	m.invalidateCountsCache()
 	m.mu.Lock()
 	gate := m.mcpGate
 	mcpProc := m.mcpProc
@@ -662,19 +681,20 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 		st.LocalAI = &loc
 	}
 
-	if st.StorePath != "" {
-		st.Counts.StoreBytes = dirOrFileSize(st.StorePath)
-	}
-
 	if client != nil && st.State == "ready" {
-		qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		st.Counts = m.queryCounts(qctx, client, st.Counts.StoreBytes)
-		st.AvailableYears = m.queryAvailableYears(qctx, client)
-		cancel()
+		st.Counts, st.AvailableYears = m.getOrQueryCounts(ctx, client, st.StorePath, st.Sync.Running)
+	} else if st.StorePath != "" {
+		st.Counts.StoreBytes = dirOrFileSize(st.StorePath)
 	}
 
 	if probeEndpoint && emb != nil {
 		pr := emb.ProbeWithAuthCheck(ctx)
+		st.EndpointHealthy = pr.Healthy
+		st.EndpointModel = pr.ModelName
+		st.EndpointLatency = pr.LatencyMs
+		st.EndpointError = pr.Error
+	} else if emb != nil && st.Config.EmbedMode == platform.KGEmbedModeLocal {
+		pr := emb.Probe(ctx)
 		st.EndpointHealthy = pr.Healthy
 		st.EndpointModel = pr.ModelName
 		st.EndpointLatency = pr.LatencyMs
@@ -684,13 +704,76 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 	return st
 }
 
-func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBytes int64) Counts {
+func (m *Manager) invalidateCountsCache() {
+	if m == nil {
+		return
+	}
+	m.countsMu.Lock()
+	m.countsGen++
+	m.countsValidGen = 0
+	m.countsMu.Unlock()
+}
+
+func (m *Manager) hasActiveSync() bool {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	return m.syncDone != nil || m.syncState.Running
+}
+
+func (m *Manager) getOrQueryCounts(ctx context.Context, client *relateClient, storePath string, syncRunning bool) (Counts, []string) {
+	syncActive := syncRunning || m.hasActiveSync()
+	m.countsMu.Lock()
+	if m.countsGen == 0 {
+		m.countsGen = 1
+	}
+	gen := m.countsGen
+	if m.countsValidGen == gen && m.countsStore == storePath {
+		if !syncActive && !m.countsWhileSync {
+			c := m.countsCached
+			yrs := slices.Clone(m.yearsCached)
+			m.countsMu.Unlock()
+			return c, yrs
+		}
+		if syncActive && m.countsWhileSync && time.Since(m.countsCachedAt) < 1200*time.Millisecond {
+			c := m.countsCached
+			yrs := slices.Clone(m.yearsCached)
+			m.countsMu.Unlock()
+			return c, yrs
+		}
+	}
+	m.countsMu.Unlock()
+
+	storeBytes := dirOrFileSize(storePath)
+	qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	counts, ok1 := m.queryCounts(qctx, client, storeBytes)
+	years, ok2 := m.queryAvailableYears(qctx, client)
+	qErr := qctx.Err()
+	cancel()
+
+	if ok1 && ok2 && qErr == nil {
+		nowActive := syncRunning || m.hasActiveSync()
+		m.countsMu.Lock()
+		if m.countsGen == gen {
+			m.countsValidGen = gen
+			m.countsWhileSync = nowActive
+			m.countsStore = storePath
+			m.countsCached = counts
+			m.yearsCached = slices.Clone(years)
+			m.countsCachedAt = time.Now()
+		}
+		m.countsMu.Unlock()
+	}
+	return counts, years
+}
+
+func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBytes int64) (Counts, bool) {
 	c := Counts{StoreBytes: storeBytes}
-	if qr, err := client.Query(ctx, `
+	qr1, err1 := client.Query(ctx, `
 		CALL db.stats.retrieve('GRAPH COUNTS') YIELD data
 		RETURN data
-	`, nil); err == nil && len(qr.Rows) > 0 {
-		if data, ok := qr.Rows[0]["data"].(map[string]any); ok {
+	`, nil)
+	if err1 == nil && qr1 != nil && len(qr1.Rows) > 0 {
+		if data, ok := qr1.Rows[0]["data"].(map[string]any); ok {
 			if nodes, ok := data["nodes"].([]any); ok {
 				for _, item := range nodes {
 					mp, ok := item.(map[string]any)
@@ -725,7 +808,7 @@ func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBy
 			}
 		}
 	}
-	if qr, err := client.Query(ctx, `
+	qr2, err2 := client.Query(ctx, `
 		OPTIONAL MATCH (e:Episode)
 		WITH sum(CASE WHEN e.embedding IS NOT NULL THEN 1 ELSE 0 END) AS ep_emb,
 		     sum(CASE WHEN e.embedding IS NULL AND COALESCE(e.embed_skip, false) = false AND COALESCE(e.snippet, '') <> '' THEN 1 ELSE 0 END) AS ep_pend
@@ -740,8 +823,9 @@ func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBy
 		       sum(CASE WHEN u.unit_kind = 'text' THEN 1 ELSE 0 END) AS doc_txt,
 		       sum(CASE WHEN u.unit_kind = 'visual_page' THEN 1 ELSE 0 END) AS doc_vpage,
 		       sum(CASE WHEN u.unit_kind = 'embedded_image' THEN 1 ELSE 0 END) AS doc_eimg
-	`, nil); err == nil && len(qr.Rows) > 0 {
-		r := qr.Rows[0]
+	`, nil)
+	if err2 == nil && qr2 != nil && len(qr2.Rows) > 0 {
+		r := qr2.Rows[0]
 		c.EmbeddedEpisodes = asInt(r["ep_emb"])
 		c.PendingEpisodes = asInt(r["ep_pend"])
 		c.EmbeddedImages = asInt(r["img_emb"])
@@ -752,10 +836,10 @@ func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBy
 		c.DocVisualPages = asInt(r["doc_vpage"])
 		c.DocEmbeddedImages = asInt(r["doc_eimg"])
 	}
-	return c
+	return c, err1 == nil && err2 == nil
 }
 
-func (m *Manager) queryAvailableYears(ctx context.Context, client *relateClient) []string {
+func (m *Manager) queryAvailableYears(ctx context.Context, client *relateClient) ([]string, bool) {
 	qr, err := client.Query(ctx, `
 		MATCH (e:Episode)
 		WHERE COALESCE(e.ym, '') <> ''
@@ -763,7 +847,7 @@ func (m *Manager) queryAvailableYears(ctx context.Context, client *relateClient)
 		ORDER BY yr DESC
 	`, nil)
 	if err != nil || qr == nil {
-		return nil
+		return nil, false
 	}
 	years := make([]string, 0, len(qr.Rows))
 	for _, r := range qr.Rows {
@@ -771,7 +855,7 @@ func (m *Manager) queryAvailableYears(ctx context.Context, client *relateClient)
 			years = append(years, yr)
 		}
 	}
-	return years
+	return years, true
 }
 
 // wipeStoreLocked stops all background loops/processes, clears all in-memory & on-disk graph,
@@ -819,6 +903,7 @@ func (m *Manager) wipeStoreLocked() (string, error) {
 			return storePath, fmt.Errorf("清理旧图谱目录失败: %w", err)
 		}
 	}
+	m.invalidateCountsCache()
 
 	m.syncMu.Lock()
 	m.userPaused = false
@@ -868,7 +953,7 @@ func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 		reason := m.indexMismatchReason
 		m.mu.Unlock()
 		if reason == "" {
-			reason = "当前图谱向量索引与新模型或维度不兼容，请执行「清空并全量重建」"
+			reason = "当前索引数据与新的模型设置不兼容，请先执行「清空数据」后重新构建"
 		}
 		return fmt.Errorf("%w: %s", ErrIndexMismatch, reason)
 	}
@@ -894,7 +979,7 @@ func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 
 	client, emb, cfg, ds, docOpts := m.snapshotRuntime()
 	if client == nil {
-		return errors.New("RelateDB 图谱引擎未就绪")
+		return errors.New("本地索引服务尚未就绪")
 	}
 	if ds == nil {
 		return errors.New("数据源未就绪")
@@ -919,7 +1004,7 @@ func (m *Manager) launchSync(
 	m.syncMu.Lock()
 	if m.syncDone != nil || m.syncState.Running {
 		m.syncMu.Unlock()
-		return errors.New("知识图谱正在同步中，请稍候")
+		return errors.New("索引正在同步中，请稍候")
 	}
 	sctx, cancel := context.WithCancel(context.Background())
 	doneCh := make(chan struct{})
@@ -928,9 +1013,9 @@ func (m *Manager) launchSync(
 	prevState := m.syncState
 	var initProg SyncProgress
 	if !isAuto {
-		stageLabel := "开始同步图谱"
+		stageLabel := "正在准备同步数据"
 		if fullRebuild {
-			stageLabel = "清空旧库并全量重建"
+			stageLabel = "正在清空旧数据并重新构建"
 		}
 		initProg = SyncProgress{
 			Running:      true,
@@ -944,6 +1029,7 @@ func (m *Manager) launchSync(
 		m.syncState = initProg
 	}
 	m.syncMu.Unlock()
+	m.invalidateCountsCache()
 
 	if !isAuto {
 		m.emitSync(initProg)
@@ -955,6 +1041,7 @@ func (m *Manager) launchSync(
 
 		var lastEmit time.Time
 		var lastStage string
+		var lastLabel string
 		finalProg, noOp, err := runIncrementalSync(sctx, client, emb, ds, cfg, docOpts, fullRebuild, isAuto, func(p SyncProgress) {
 			now := time.Now()
 			m.syncMu.Lock()
@@ -964,13 +1051,19 @@ func (m *Manager) launchSync(
 				p.LastSyncedID = m.syncState.LastSyncedID
 			}
 			m.syncState = p
-			shouldEmit := !p.Running || p.Stage != lastStage || p.Percent == 100 || now.Sub(lastEmit) >= 250*time.Millisecond
+			stageChanged := p.Stage != lastStage
+			labelChanged := p.StageLabel != lastLabel
+			shouldEmit := !p.Running || stageChanged || labelChanged || p.Percent == 100 || now.Sub(lastEmit) >= 250*time.Millisecond
 			if shouldEmit {
 				lastStage = p.Stage
+				lastLabel = p.StageLabel
 				lastEmit = now
 			}
 			m.syncMu.Unlock()
 
+			if stageChanged {
+				m.invalidateCountsCache()
+			}
 			if shouldEmit {
 				m.emitSync(p)
 			}
@@ -982,6 +1075,7 @@ func (m *Manager) launchSync(
 			m.syncMu.Unlock()
 
 			if isAuto && errors.Is(err, context.Canceled) && !pausedByUser {
+				m.invalidateCountsCache()
 				m.syncMu.Lock()
 				wasRunning := m.syncState.Running
 				m.syncState = prevState
@@ -1018,6 +1112,7 @@ func (m *Manager) launchSync(
 					label = "已取消同步"
 				}
 			}
+			m.invalidateCountsCache()
 			m.syncMu.Lock()
 			errProg := SyncProgress{
 				Running:      false,
@@ -1040,6 +1135,7 @@ func (m *Manager) launchSync(
 			return
 		}
 
+		m.invalidateCountsCache()
 		m.syncMu.Lock()
 		if !(isAuto && noOp) {
 			m.syncState = finalProg
@@ -1233,6 +1329,20 @@ func (m *Manager) PersonCollab(ctx context.Context, uid, year string) (PersonCol
 	return computePersonCollabProfile(ctx, client, ds, selfUID, uid, year)
 }
 
+// GraphExplorer builds a bounded interactive entity/relationship graph for the "协作生态" ("ego") or
+// "存储模型" ("schema") view, or expands 1-hop real neighbors around req.FocusNodeID.
+func (m *Manager) GraphExplorer(ctx context.Context, req GraphExplorerReq) (GraphExplorerResp, error) {
+	if m == nil {
+		return GraphExplorerResp{}, errors.New("知识图谱未初始化")
+	}
+	client, _, _, ds, _ := m.snapshotRuntime()
+	if client == nil {
+		return GraphExplorerResp{}, errors.New("请先启用并同步知识图谱")
+	}
+	selfUID := m.resolveSelfUID(ctx, client, ds)
+	return buildGraphExplorer(ctx, client, ds, selfUID, req)
+}
+
 // Intelligence returns the unified v2 analytics payload (Louvain cross-modal Topic Dossiers,
 // 6-axis Enterprise Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance
 // & Semantic Lineages, Multi-Sender File Cascades, and Ego/L2-Dept SNA), backed by sync-versioned caching.
@@ -1335,7 +1445,7 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 		if len(corpus.Episodes) == 0 || corpus.Dim == 0 {
 			return
 		}
-		months, topics, topicMetas, drifts = discoverTopicEvolution(corpus.Episodes, corpus.Dim, corpus.KnownNames)
+		months, topics, topicMetas, drifts = discoverTopicEvolution(corpus.Episodes, corpus.Dim, corpus.KnownNames, corpus.KnownDepts...)
 		attachDossierAssets(ctx, client, ds, corpus.Episodes, topics, topicMetas, corpus.EgoConvs, selfUID, year, normScope)
 	}()
 
@@ -1364,7 +1474,7 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 			archOK = true
 			archScores, archYearly, archMonthly = scoreEnterpriseArchetypes(corpus.Episodes, localMonths, anchors)
 		} else {
-			archNote = "向量服务离线且尚无本地锚点缓存，6 维工作原型暂未计算（议题演化与图谱分析已离线就绪）"
+			archNote = "智能模型当前未运行，工作重心分布暂未生成"
 		}
 	}()
 
@@ -1633,14 +1743,14 @@ func (m *Manager) StartLocalAIInstall(_ context.Context) error {
 	m.localInstallMu.Lock()
 	if m.localInstall.Running {
 		m.localInstallMu.Unlock()
-		return errors.New("本地多模态引擎正在下载中，请稍候")
+		return errors.New("本地模型正在下载中，请稍候")
 	}
 	dlCtx, cancel := context.WithCancel(context.Background())
 	m.localInstallCancel = cancel
 	initProg := LocalAIInstallProgress{
 		Running:    true,
 		Stage:      "runtime",
-		StageLabel: "准备下载本地推理引擎与 WeMM-0.9B 模型",
+		StageLabel: "正在准备下载本地模型与运行组件",
 		Percent:    1,
 	}
 	m.localInstall = initProg

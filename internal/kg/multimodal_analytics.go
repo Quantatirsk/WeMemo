@@ -290,14 +290,14 @@ func computeVisualTaxonomy(
 ) (available bool, note string, totalImages, classifiedImages int, buckets []VisualCategoryBucket) {
 	buckets = []VisualCategoryBucket{}
 	if client == nil {
-		return false, "图谱未就绪", 0, 0, buckets
+		return false, "索引服务未就绪", 0, 0, buckets
 	}
 	if resolveVisualAnchors == nil {
-		return false, "向量服务未配置", 0, 0, buckets
+		return false, "智能模型未配置", 0, 0, buckets
 	}
 	rawAnchors, err := resolveVisualAnchors(ctx)
 	if err != nil || len(rawAnchors) < len(visualTaxonomySpecs) {
-		return false, "向量服务离线，图片零 OCR 分类暂未计算", 0, 0, buckets
+		return false, "智能模型当前未运行，图片自动归类暂未生成", 0, 0, buckets
 	}
 
 	// Fetch image metadata first (fast), then paginate vectors safely.

@@ -1857,3 +1857,121 @@ func TestEmbedderPortBatchFallbackAndLocalCapabilities(t *testing.T) {
 		t.Fatalf("unexpected local modalities: %v", mods)
 	}
 }
+
+func TestTopicDiscoveryPreservesCompoundProperNounsWithoutMidWordChopping(t *testing.T) {
+	// Regression test for "三峡集团数智化审计平台" previously being chopped into "数智化审计 · 三峡集团数".
+	eps := []episodeRecord{
+		{EpID: "ep_a1", YM: "2026-10", ConvID: "101", ConvTitle: "数智化审计工作组", ConvCategory: "group", Modality: "text", MsgLID: "1", MsgCount: 4, Snippet: "关于开展三峡集团数智化审计平台建设方案评审的通知", Vec: normalizeVec([]float64{1, 0.05, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_a2", YM: "2026-10", ConvID: "101", ConvTitle: "数智化审计工作组", ConvCategory: "group", Modality: "text", MsgLID: "2", MsgCount: 5, Snippet: "三峡集团数智化审计平台消费OA系统非结构化数据接口联调", Vec: normalizeVec([]float64{0.99, 0.08, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_a3", YM: "2026-10", ConvID: "101", ConvTitle: "数智化审计工作组", ConvCategory: "group", Modality: "text", MsgLID: "3", MsgCount: 3, Snippet: "推进三峡集团数智化审计平台一期上线测试与非结构化数据接入", Vec: normalizeVec([]float64{0.98, 0.12, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_a4", YM: "2026-10", ConvID: "102", ConvTitle: "集团公司数字化工作联络群", ConvCategory: "group", Modality: "text", MsgLID: "4", MsgCount: 4, Snippet: "请报送三峡集团数智化审计平台本周总体进展情况", Vec: normalizeVec([]float64{0.97, 0.15, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_a5", YM: "2026-10", ConvID: "102", ConvTitle: "集团公司数字化工作联络群", ConvCategory: "group", Modality: "text", MsgLID: "5", MsgCount: 3, Snippet: "三峡集团数字化工作台账已同步汇总", Vec: normalizeVec([]float64{0.96, 0.18, 0, 0, 0, 0}, 0)},
+		{EpID: "ep_b1", YM: "2026-11", ConvID: "201", ConvTitle: "境外资产专项工作群", ConvCategory: "group", Modality: "text", MsgLID: "6", MsgCount: 4, Snippet: "境外资产审计承诺书签字盖章纸质版已归档", Vec: normalizeVec([]float64{0, 0, 1, 0.05, 0, 0}, 0)},
+		{EpID: "ep_b2", YM: "2026-11", ConvID: "201", ConvTitle: "境外资产专项工作群", ConvCategory: "group", Modality: "text", MsgLID: "7", MsgCount: 4, Snippet: "请核查境外资产审计承诺书与整改底稿清单", Vec: normalizeVec([]float64{0, 0, 0.99, 0.09, 0, 0}, 0)},
+		{EpID: "ep_b3", YM: "2026-11", ConvID: "201", ConvTitle: "境外资产专项工作群", ConvCategory: "group", Modality: "text", MsgLID: "8", MsgCount: 3, Snippet: "境外资产审计承诺书终稿复核无误", Vec: normalizeVec([]float64{0, 0, 0.98, 0.12, 0, 0}, 0)},
+	}
+	preprocessEpisodeVectors(eps, 6)
+	_, topics, _, _ := discoverTopicEvolution(eps, 6, nil)
+	if len(topics) != 2 {
+		t.Fatalf("expected 2 topics, got %d (%+v)", len(topics), topics)
+	}
+	primary := topics[0]
+	if !strings.Contains(primary.Label, "三峡集团数智化审计平台") {
+		t.Fatalf("expected complete compound phrase '三峡集团数智化审计平台' in primary label, got label=%q keywords=%v", primary.Label, primary.Keywords)
+	}
+	for _, chopped := range []string{"三峡集团数", "峡集团数智", "团数智化审", "智化审计平", "化审计平台"} {
+		for _, kw := range primary.Keywords {
+			if kw == chopped {
+				t.Fatalf("chopped mid-word fragment %q leaked into keywords: %v (label=%q)", chopped, primary.Keywords, primary.Label)
+			}
+		}
+	}
+}
+
+func TestIncrementalSync64BitSnowflakeWatermarkNoDuplicateResync(t *testing.T) {
+	bin := resolveRelateBinary()
+	if bin == "" {
+		t.Skip("bundled relate binary not available in this environment")
+	}
+
+	// 7720612028818747614 (> 2^62) rounds DOWN to 7720612028818747392 (-222) when converted through IEEE-754 float64!
+	const (
+		prevSnowflakeLID = int64(7720612028818746100)
+		tailSnowflakeLID = int64(7720612028818747614)
+	)
+	if int64(float64(tailSnowflakeLID)) >= tailSnowflakeLID {
+		t.Fatalf("test setup expects float64(tailSnowflakeLID) to round down")
+	}
+
+	ds := &mockDataSource{
+		selfUID:     10001,
+		cacheDigest: "v1:snowflake",
+		msgs: []SourceMessage{
+			{LID: prevSnowflakeLID, ConvLID: 901, ConvTitle: "数智化审计工作组", ConvCategory: "group", SenderUID: 10001, SenderName: "我", Kind: "文本", SendTime: 1734000000, Text: "三峡集团数智化审计平台一期测试方案评审"},
+			{LID: tailSnowflakeLID, ConvLID: 901, ConvTitle: "数智化审计工作组", ConvCategory: "group", SenderUID: 20001, SenderName: "同事甲", Kind: "文件", SendTime: 1734003600, Text: "三峡集团数智化审计平台测试报告.pdf", MediaName: "三峡集团数智化审计平台测试报告.pdf"},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.EmbedMode = "remote"
+	cfg.Endpoint = "http://127.0.0.1:1"
+	cfg.Dimensions = 16
+	cfg.AutoSyncMinutes = -1
+
+	mgr := NewManager(ManagerOptions{
+		BaseDir:         t.TempDir(),
+		DataSource:      ds,
+		InitialConfig:   cfg,
+		DisableAutoSync: true,
+	})
+	mgr.mu.Lock()
+	mgr.embedder = &memEmbedAdapter{dim: 16}
+	mgr.mu.Unlock()
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if err := mgr.OpenLive(ctx, "snowflake_profile"); err != nil {
+		t.Fatalf("OpenLive failed: %v", err)
+	}
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("first StartSync failed: %v", err)
+	}
+	waitDone := func() Status {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			st := mgr.Status(ctx, false)
+			if !st.Sync.Running && st.Sync.Stage == "done" {
+				return st
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for sync done; status=%+v", mgr.Status(ctx, false))
+		return Status{}
+	}
+
+	st1 := waitDone()
+	if st1.Sync.LastSyncedID != tailSnowflakeLID {
+		t.Fatalf("expected exact 64-bit LastSyncedID=%d, got %d", tailSnowflakeLID, st1.Sync.LastSyncedID)
+	}
+
+	// Re-open live store to verify RelateDB SyncMeta watermark hydration preserves all 64 bits.
+	if err := mgr.OpenLive(ctx, "snowflake_profile"); err != nil {
+		t.Fatalf("re-OpenLive failed: %v", err)
+	}
+	stReopen := mgr.Status(ctx, false)
+	if stReopen.Sync.LastSyncedID != tailSnowflakeLID {
+		t.Fatalf("expected exact 64-bit LastSyncedID=%d after reopen, got %d", tailSnowflakeLID, stReopen.Sync.LastSyncedID)
+	}
+
+	// Second incremental sync with zero new messages MUST hit zero-waste no-op ("索引已是最新"), NOT re-sync 1 message!
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("second StartSync failed: %v", err)
+	}
+	st2 := waitDone()
+	if st2.Sync.StageLabel != "索引已是最新" || strings.Contains(st2.Sync.Detail, "新增 1 条消息") {
+		t.Fatalf("expected zero-waste no-op on second incremental sync, got label=%q detail=%q", st2.Sync.StageLabel, st2.Sync.Detail)
+	}
+}

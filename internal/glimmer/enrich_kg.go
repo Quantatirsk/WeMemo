@@ -8,10 +8,10 @@ import (
 // EnrichmentFromKG projects a knowledge graph IntelligenceResp onto Glimmer's L2/L3 archive enrichment seam.
 func EnrichmentFromKG(intel kg.IntelligenceResp, kgState string, embOnline bool) *KGEnrichment {
 	level := SourceGraph
-	note := "向量推理离线，正在使用 RelateDB 已存向量与本地锚点缓存进行图谱分析（实时自由检索降级为全文）"
+	note := "智能模型当前未运行，正在使用已建好的索引数据进行深度分析"
 	if embOnline {
 		level = SourceSemantic
-		note = "RelateDB 图谱与多模态向量推理全部在线"
+		note = "智能分析与关联索引已全部就绪"
 	}
 
 	out := &KGEnrichment{

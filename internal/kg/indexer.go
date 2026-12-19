@@ -32,6 +32,7 @@ var (
 	reVersion  = regexp.MustCompile(`(?i)([\s_\-\.]*(v|ver|version|版本)?[\s_\-\.]*\d+(\.\d+)*|[\s_\-\.]*\(\d+\)|[\s_\-\.]*(修订|终版|最终版|定稿|修改版|草稿|draft|final))$`)
 	reDateLead = regexp.MustCompile(`^(20\d{2}[-_.]?\d{2}[-_.]?\d{2}[\s_\-\.]*)`)
 
+	reAtMention       = regexp.MustCompile(`@[^\s@，。！？、；：,.:;!?]{1,12}`)
 	reWeComBracketTag = regexp.MustCompile(`\[(微笑|撇嘴|色|发呆|得意|流泪|害羞|闭嘴|睡|大哭|尴尬|发怒|调皮|呲牙|惊讶|难过|酷|冷汗|抓狂|吐|偷笑|愉快|白眼|傲慢|饥饿|困|惊恐|流汗|憨笑|悠闲|奋斗|咒骂|疑问|嘘|晕|疯了|衰|骷髅|敲打|再见|擦汗|抠鼻|鼓掌|糗大了|坏笑|左哼哼|右哼哼|哈欠|鄙视|委屈|快哭了|阴险|亲亲|吓|可怜|菜刀|西瓜|啤酒|篮球|乒乓|咖啡|饭|猪头|玫瑰|凋谢|嘴唇|爱心|心碎|蛋糕|闪电|炸弹|刀|足球|瓢虫|便便|月亮|太阳|礼物|拥抱|强|弱|握手|胜利|抱拳|勾引|拳头|差劲|爱你|NO|OK|ok|合十|笑哭|破涕为笑|捂脸|奸笑|机智|皱眉|耶|吃瓜|加油|汗|天啊|Emm|社会社会|旺柴|狗头|好的|收到|打脸|哇|翻白眼|666|让我看看|叹气|苦涩|裂开|庆祝|烟花|礼花|红包|發|福|表情|图片|语音|视频|撤回|动画表情)\]`)
 	reChatterCore     = regexp.MustCompile(`^(收到|好的|好滴|好嘞|好哒|好|行|可以|没问题|妥|ok|okay|yes|roger|get|明白|了解|知道了|知道|清楚|已阅|已读|已看|已收|已处理|已办|已发|已转|已回|搞定|同上|附议|支持|同意|赞同|点赞|赞|牛逼|牛|厉害|给力|棒|666|111|11|1|谢谢|多谢|感谢|谢|thx|thanks|3q|辛苦了|辛苦|麻烦了|麻烦|不客气|客气|没事儿|没事|应该的|抱歉|不好意思|对不起|早上好|上午好|中午好|下午好|晚上好|早安|晚安|早|你好|您好|hi|hello|hey|周末愉快|节日快乐|新年快乐|春节快乐|中秋快乐|国庆快乐|端午安康|元旦快乐|生日快乐|恭喜发财|大吉大利|恭喜|欢迎新同学|欢迎加入|欢迎|在不在|在吗|在|有空吗|方便吗|忙吗|稍等一下|稍等|等一下|等下|马上看下|马上看|马上|看一下|看下|看看|请查收|查收|跟进一下|跟进下|跟进|我看看|我看下|发群里了|私发你了|发你了|发了|私聊|打个电话|来个语音|电话|嗯嗯|嗯|哦哦|噢噢|哈哈哈|哈哈|lol)$`)
 	reChatterComposed = regexp.MustCompile(`^(?:收到|好的|好滴|好嘞|好哒|好|行|可以|没问题|妥|ok|okay|yes|roger|get|明白|了解|知道了|知道|清楚|已阅|已读|已看|已收|已处理|已办|已发|已转|已回|搞定|同上|附议|支持|同意|赞同|点赞|赞|牛逼|牛|厉害|给力|棒|666|111|11|1|谢谢|多谢|感谢|谢|thx|thanks|3q|辛苦了|辛苦|麻烦了|麻烦|不客气|客气|没事儿|没事|应该的|抱歉|不好意思|对不起|早上好|上午好|中午好|下午好|晚上好|早安|晚安|早|你好|您好|hi|hello|hey|周末愉快|节日快乐|新年快乐|春节快乐|中秋快乐|国庆快乐|端午安康|元旦快乐|生日快乐|恭喜发财|大吉大利|恭喜|欢迎新同学|欢迎加入|欢迎|在不在|在吗|在|有空吗|方便吗|忙吗|稍等一下|稍等|等一下|等下|马上看下|马上看|马上|看一下|看下|看看|请查收|查收|跟进一下|跟进下|跟进|我看看|我看下|发群里了|私发你了|发你了|发了|私聊|打个电话|来个语音|电话|嗯嗯|嗯|哦哦|噢噢|哈哈哈|哈哈|lol|老板|领导|各位|大家|同学们|同学|老师们|老师|兄弟们|兄弟|姐妹|亲|咱们|我先|我去|我来|我|你|您|[一-龥](?:总|哥|姐|博|工|老师|经理|主任))+$`)
@@ -311,7 +312,7 @@ func runIncrementalSync(
 	}
 
 	if !isAuto {
-		emit("scan", "准备索引环境", 2, 0, 0, "初始化本地索引结构")
+		emit("init", "准备索引环境", 2, 0, 0, "初始化本地索引结构")
 	}
 	smeta, err := client.EnsureSchema(ctx, cfg)
 	if err != nil {
@@ -326,18 +327,44 @@ func runIncrementalSync(
 		prevSyncUnix    int64
 	)
 	if !fullRebuild {
-		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN m.last_lid AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix", nil); err == nil && len(qr.Rows) > 0 {
+		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN CASE WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid) ELSE '0' END AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix", nil); err == nil && len(qr.Rows) > 0 {
 			afterLID = asInt64(qr.Rows[0]["last_lid"])
 			prevCacheDigest = asString(qr.Rows[0]["cache_digest"])
 			prevSyncUnix = asInt64(qr.Rows[0]["last_sync_unix"])
 		}
 	}
 
+	var stopScanBeat func()
 	if !isAuto {
-		emit("scan", "扫描聊天记录与文件", 8, 0, 0, "读取消息、联系人与本地附件")
+		emit("scan", "扫描聊天记录与文件", 5, 0, 0, "正在读取历史消息、联系人与本地附件")
+		scanStart := time.Now()
+		beatCtx, beatCancel := context.WithCancel(ctx)
+		beatDone := make(chan struct{})
+		go func() {
+			defer close(beatDone)
+			tk := time.NewTicker(1 * time.Second)
+			defer tk.Stop()
+			for {
+				select {
+				case <-beatCtx.Done():
+					return
+				case now := <-tk.C:
+					secs := int(now.Sub(scanStart).Seconds())
+					pct := min(14, 5+secs/4)
+					emit("scan", "扫描聊天记录与文件", pct, 0, 0, fmt.Sprintf("正在读取历史消息与本地附件（已用时 %d 秒）…", secs))
+				}
+			}
+		}()
+		stopScanBeat = func() {
+			beatCancel()
+			<-beatDone
+		}
 	}
 	curCacheDigest := ds.MediaCacheFingerprint()
 	msgs, members, err := ds.ExportKGDelta(ctx, afterLID)
+	if stopScanBeat != nil {
+		stopScanBeat()
+	}
 	if err != nil {
 		return SyncProgress{}, false, fmt.Errorf("读取增量消息失败: %w", err)
 	}
@@ -372,9 +399,9 @@ func runIncrementalSync(
 			noOpProg := SyncProgress{
 				Running:      false,
 				Stage:        "done",
-				StageLabel:   "图谱已是最新",
+				StageLabel:   "索引已是最新",
 				Percent:      100,
-				Detail:       "图谱已是最新，无新增消息或新缓存媒体",
+				Detail:       "当前索引已是最新，无新增消息或文件",
 				LastSyncUnix: syncUnix,
 				LastSyncText: FormatUnixBeijing(syncUnix),
 				LastSyncedID: afterLID,
@@ -403,6 +430,9 @@ func runIncrementalSync(
 		assets   []builtAsset
 	)
 	if len(msgs) > 0 || afterLID == 0 || fullRebuild {
+		if !isAuto && len(msgs) > 0 {
+			emit("episodes", "整理对话段与附件", 16, 0, len(msgs), fmt.Sprintf("已读取 %d 条消息，正在按会话切分对话段…", len(msgs)))
+		}
 		meta, _ := ds.ExportKGMetadata(ctx)
 		selfUID = meta.SelfUID
 		if selfUID <= 0 {
@@ -431,12 +461,14 @@ func runIncrementalSync(
 		_, _ = client.Query(ctx, `
 			MERGE (m:SyncMeta {key: 'watermark'})
 			SET m.last_lid = $lid,
+			    m.last_lid_str = $lid_str,
 			    m.cache_digest = $cd,
 			    m.self_uid = $suid
 		`, map[string]any{
-			"lid":  maxLID,
-			"cd":   curCacheDigest,
-			"suid": strconv.FormatInt(selfUID, 10),
+			"lid":     maxLID,
+			"lid_str": strconv.FormatInt(maxLID, 10),
+			"cd":      curCacheDigest,
+			"suid":    strconv.FormatInt(selfUID, 10),
 		})
 	} else {
 		selfUID = ds.SelfUID()
@@ -461,7 +493,7 @@ func runIncrementalSync(
 			}
 		}
 	} else {
-		embedErrNote = "向量服务暂不可达，本次仅完成了结构图谱与全文索引同步"
+		embedErrNote = "智能模型暂未连接，本次仅完成了关键词索引同步"
 		if probe.Error != "" {
 			embedErrNote += " (" + probe.Error + ")"
 		}
@@ -472,23 +504,25 @@ func runIncrementalSync(
 	if _, err := client.Query(ctx, `
 		MERGE (m:SyncMeta {key: 'watermark'})
 		SET m.last_lid = $lid,
+		    m.last_lid_str = $lid_str,
 		    m.last_sync_unix = $ts,
 		    m.cache_digest = $cd,
 		    m.self_uid = $suid,
 		    m.user_paused = false
 	`, map[string]any{
-		"lid":  maxLID,
-		"ts":   nowUnix,
-		"cd":   curCacheDigest,
-		"suid": strconv.FormatInt(selfUID, 10),
+		"lid":     maxLID,
+		"lid_str": strconv.FormatInt(maxLID, 10),
+		"ts":      nowUnix,
+		"cd":      curCacheDigest,
+		"suid":    strconv.FormatInt(selfUID, 10),
 	}); err != nil {
 		return SyncProgress{}, false, err
 	}
 	_ = client.Checkpoint(ctx)
 
-	detail := fmt.Sprintf("同步完成：新增 %d 条消息 → %d 对话段 / %d 媒体资产", len(msgs), len(episodes), len(assets))
+	detail := fmt.Sprintf("同步完成：新增 %d 条消息 → %d 个对话段 / %d 个文件与媒体", len(msgs), len(episodes), len(assets))
 	if newlyCachedCount > 0 {
-		detail += fmt.Sprintf("；新发现 %d 个本地缓存图片/文件已纳入向量化", newlyCachedCount)
+		detail += fmt.Sprintf("；新发现 %d 个本地图片或文件已纳入索引", newlyCachedCount)
 	}
 	if embedErrNote != "" {
 		detail += "；" + embedErrNote
@@ -496,7 +530,7 @@ func runIncrementalSync(
 	finalProg := SyncProgress{
 		Running:      false,
 		Stage:        "done",
-		StageLabel:   "图谱同步完成",
+		StageLabel:   "索引同步完成",
 		Percent:      100,
 		Done:         len(episodes) + len(assets) + newlyCachedCount,
 		Total:        len(episodes) + len(assets) + newlyCachedCount,
@@ -1798,6 +1832,7 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 		for _, w := range windows {
 			var (
 				textParts    []string
+				snippetParts []string
 				rawTexts     []string
 				mediaNames   []string
 				participants = make(map[int64]int)
@@ -1839,6 +1874,10 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 						prefix = m.SenderName + ": "
 					}
 					textParts = append(textParts, prefix+txt)
+					singleLine := strings.Join(strings.Fields(txt), " ")
+					if singleLine != "" {
+						snippetParts = append(snippetParts, prefix+singleLine)
+					}
 				}
 
 				for _, targetUID := range m.MentionUIDs {
@@ -1910,7 +1949,7 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 				}
 			}
 
-			snippet := truncateRunes(strings.ReplaceAll(plainBody, "\n", " · "), 180)
+			snippet := truncateRunes(strings.Join(snippetParts, "\n"), 220)
 			if snippet == "" && hasMedia {
 				snippet = "[多模态媒体消息]"
 			}

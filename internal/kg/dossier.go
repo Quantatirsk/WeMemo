@@ -5,15 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"wememo/internal/graphalgo"
 	"wememo/internal/redact"
+	"wememo/internal/textseg"
 	"wememo/internal/wecom"
 )
 
@@ -58,6 +57,7 @@ type loadedEpisodeCorpus struct {
 	AvailableYears     []string
 	EgoConvs           map[string]struct{}
 	KnownNames         map[string]struct{}
+	KnownDepts         []string
 }
 
 func isPhaticEpisode(snippet string, msgCount int) bool {
@@ -69,7 +69,7 @@ func isPhaticEpisode(snippet string, msgCount int) bool {
 		return false
 	}
 	// Strip leading "SenderName: " prefixes to measure actual content length.
-	parts := strings.Split(s, " · ")
+	parts := strings.Split(strings.ReplaceAll(s, "\n", " · "), " · ")
 	var bodyLen int
 	for _, p := range parts {
 		if idx := strings.Index(p, ": "); idx > 0 && idx < 24 {
@@ -106,9 +106,9 @@ func loadCleanEpisodes(ctx context.Context, client *relateClient, selfUID, year,
 		return out, nil
 	}
 
-	// 1. Discover available years & known person names + ego conversations concurrently.
+	// 1. Discover available years, known person/dept names & ego conversations concurrently.
 	var wgMeta sync.WaitGroup
-	wgMeta.Add(3)
+	wgMeta.Add(4)
 	go func() {
 		defer wgMeta.Done()
 		if qr, err := client.Query(ctx, `
@@ -130,6 +130,16 @@ func loadCleanEpisodes(ctx context.Context, client *relateClient, selfUID, year,
 			for _, r := range qr.Rows {
 				if nm := strings.TrimSpace(asString(r["name"])); len([]rune(nm)) >= 2 && len([]rune(nm)) <= 5 {
 					out.KnownNames[nm] = struct{}{}
+				}
+			}
+		}
+	}()
+	go func() {
+		defer wgMeta.Done()
+		if qr, err := client.Query(ctx, `MATCH (d:Department) WHERE COALESCE(d.name, '') <> '' RETURN DISTINCT d.name AS name LIMIT 500`, nil); err == nil && qr != nil {
+			for _, r := range qr.Rows {
+				if nm := strings.TrimSpace(asString(r["name"])); nm != "" {
+					out.KnownDepts = append(out.KnownDepts, nm)
 				}
 			}
 		}
@@ -470,6 +480,7 @@ func discoverTopicEvolution(
 	eps []episodeRecord,
 	dim int,
 	knownNames map[string]struct{},
+	knownDepts ...string,
 ) ([]string, []TopicDossier, []discoveredCluster, []MonthlyDrift) {
 	n := len(eps)
 	if n == 0 || dim <= 0 {
@@ -583,25 +594,41 @@ func discoverTopicEvolution(
 		}
 	}
 
-	// 3. Clean TF-IDF phrase extraction across clusters (stripping names, URLs, tokens, DM titles).
+	// 3. GSE POS-filtered, entity-aware noun-phrase extraction across clusters.
+	persons := make([]string, 0, len(knownNames))
+	for nm := range knownNames {
+		persons = append(persons, nm)
+	}
+	groupTitles := make([]string, 0, 64)
+	seenGrp := make(map[string]struct{}, 64)
+	for _, e := range eps {
+		if e.ConvCategory == "group" && e.ConvTitle != "" {
+			if _, ok := seenGrp[e.ConvTitle]; !ok {
+				seenGrp[e.ConvTitle] = struct{}{}
+				groupTitles = append(groupTitles, e.ConvTitle)
+			}
+		}
+	}
+	analyzer := textseg.AcquireAnalyzer(textseg.DomainEntities{
+		Persons:     persons,
+		Depts:       knownDepts,
+		GroupTitles: groupTitles,
+	})
+	phraseSess := analyzer.NewPhraseSession()
 	globalDF := make(map[string]int)
 	epTerms := make([][]string, n)
 	for i, e := range eps {
 		// Only include non-DM group conversation titles as lexical cues so DM partner names don't hijack labels.
 		srcText := e.Snippet
 		if e.ConvCategory == "group" && e.ConvTitle != "" {
-			if cleaned := cleanGroupTitleForLabel(e.ConvTitle); cleaned != "" {
+			if cleaned := textseg.CleanGroupTitle(e.ConvTitle); cleaned != "" {
 				srcText = cleaned + " " + srcText
 			}
 		}
-		terms := extractCleanTerms(srcText, knownNames)
+		terms := phraseSess.ExtractDocTerms(srcText)
 		epTerms[i] = terms
-		seen := make(map[string]struct{}, len(terms))
 		for _, t := range terms {
-			if _, ok := seen[t]; !ok {
-				seen[t] = struct{}{}
-				globalDF[t]++
-			}
+			globalDF[t]++
 		}
 	}
 
@@ -668,8 +695,8 @@ func discoverTopicEvolution(
 			topConv = pickTopKey(convFreq)
 		}
 
-		keywords := rankClusterKeywords(localTF, globalDF, totalN, 5)
-		label := buildTopicLabel(keywords, topConv, cid)
+		keywords := phraseSess.RankClusterKeywords(localTF, globalDF, len(idxs), totalN, 5)
+		label := textseg.BuildTopicLabel(keywords, topConv, cid)
 
 		monthly := make([]TopicMonthPoint, 0, len(months))
 		peakMonth := ""
@@ -1299,7 +1326,7 @@ func queryTopicDossier(
 		if v, err := embedder.EmbedText(ctx, q); err == nil && len(v) > 0 {
 			qVec = v
 		} else {
-			resp.FallbackNote = "向量服务离线，已自动降级为全文检索构建卷宗"
+			resp.FallbackNote = "智能模型当前未运行，已自动切换为关键词检索生成汇总"
 		}
 	}
 	ftQuery := buildFulltextQuery(q)
@@ -1528,158 +1555,6 @@ func queryTopicDossier(
 	return resp, nil
 }
 
-// --- Clean Phrase Labeler (strips emojis, person names, honorifics, URLs/UUIDs/tokens & chopped fragments) ---
-
-var (
-	reBracketTag    = regexp.MustCompile(`\[[^\[\]\n]{1,10}\]`)
-	reAtMention     = regexp.MustCompile(`@[^\s@，。！？、；：,.:;!?]{1,12}`)
-	reURLNoise      = regexp.MustCompile(`https?://\S+|www\.\S+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
-	reSpeakerPrefix = regexp.MustCompile(`(^| · )[^·:：\n]{1,12}[:：]\s*`)
-	reHexUUIDNoise  = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
-	reHonorific     = regexp.MustCompile(`^[一-龥](处|总|主任|老师|哥|姐|工|经理)$`)
-	reGroupSuffix   = regexp.MustCompile(`(沟通小群|沟通群|协调群|工作群|讨论群|交流群|推进群|微信群|微信小群|专项群|项目群|工作组|小群)$`)
-)
-
-// Pure Chinese grammatical particles / pronouns that delimit phrases without splitting common compound nouns
-// (deliberately excludes morphemes like 会/能/可/对/为/经/从/到 that appear inside nouns like 会议室/能力/对接).
-var cjkPhraseDelimiters = map[rune]struct{}{
-	'的': {}, '了': {}, '在': {}, '是': {}, '和': {}, '与': {}, '及': {}, '把': {}, '被': {}, '给': {},
-	'让': {}, '请': {}, '也': {}, '都': {}, '就': {}, '还': {}, '已': {}, '或': {}, '但': {}, '而': {},
-	'并': {}, '吗': {}, '呢': {}, '吧': {}, '啊': {}, '哦': {}, '嗯': {}, '呀': {}, '这': {}, '那': {},
-	'个': {}, '些': {}, '很': {}, '太': {}, '我': {}, '你': {}, '他': {}, '她': {}, '它': {}, '您': {},
-}
-
-var cleanStopTerms = map[string]struct{}{
-	// Conversational fillers & acknowledgements
-	"好的": {}, "收到": {}, "谢谢": {}, "麻烦": {}, "一下": {}, "可以": {}, "这个": {}, "那个": {},
-	"我们": {}, "大家": {}, "已经": {}, "现在": {}, "今天": {}, "明天": {}, "工作": {}, "群聊": {},
-	"消息": {}, "图片": {}, "文件": {}, "语音": {}, "视频": {}, "没有": {}, "需要": {}, "确认": {},
-	"一下吧": {}, "好的呢": {}, "明白了": {}, "辛苦了": {}, "多模态": {}, "媒体": {}, "哈哈": {}, "哈哈哈": {},
-	"这边": {}, "那边": {}, "什么": {}, "怎么": {}, "一个": {}, "看看": {}, "发一下": {}, "发给我": {},
-	"我看看": {}, "好的我": {}, "请查收": {}, "已发送": {}, "有问题": {}, "没问题": {}, "可以的": {},
-	"是的": {}, "无意见": {}, "同意": {}, "确认了": {}, "知道了": {}, "好滴": {}, "好嘞": {}, "收到谢谢": {},
-	"谢谢您": {}, "辛苦": {}, "感谢": {}, "好的好的": {}, "没啥": {}, "不行": {}, "行吧": {}, "看看吧": {},
-	"明天见": {}, "稍等": {}, "马上": {}, "一会儿": {}, "一会": {}, "刚才": {}, "之前": {}, "之后": {},
-	"时间": {}, "地方": {}, "东西": {}, "事情": {}, "情况": {}, "问题": {}, "主要": {}, "存在": {},
-	// WeCom emoji names & system artifacts
-	"抱拳": {}, "捂脸": {}, "玫瑰": {}, "偷笑": {}, "呲牙": {}, "微笑": {}, "握手": {}, "鼓掌": {},
-	"点赞": {}, "大哭": {}, "流泪": {}, "撇嘴": {}, "加油": {}, "强": {}, "合十": {}, "破涕为笑": {},
-	"小鱼号": {}, "沟通小群": {}, "协调群": {}, "工作群": {}, "讨论群": {}, "交流群": {}, "推进群": {},
-	"聊天记录": {}, "撤回消息": {}, "首次登录": {}, "验证码": {},
-	// File extensions & HTML/web artifacts
-	"vodfiles": {}, "clipbord": {}, "clipboard": {}, "http": {}, "https": {}, "com": {},
-	"png": {}, "jpg": {}, "jpeg": {}, "gif": {}, "bmp": {}, "svg": {}, "mp4": {}, "mp3": {}, "wav": {},
-	"zip": {}, "rar": {}, "tar": {}, "gz": {}, "7z": {}, "ppt": {}, "pptx": {}, "doc": {}, "docx": {},
-	"xls": {}, "xlsx": {}, "csv": {}, "pdf": {}, "txt": {}, "md": {}, "yml": {}, "yaml": {}, "json": {},
-	"html": {}, "htm": {}, "xml": {}, "div": {}, "span": {}, "class": {}, "style": {}, "null": {}, "true": {}, "false": {},
-}
-
-func cleanGroupTitleForLabel(title string) string {
-	t := strings.TrimSpace(title)
-	if t == "" {
-		return ""
-	}
-	t = reGroupSuffix.ReplaceAllString(t, "")
-	t = strings.Trim(t, "-_—–·()（）[]【】 ")
-	return strings.TrimSpace(t)
-}
-
-func extractCleanTerms(text string, knownNames map[string]struct{}) []string {
-	if text == "" {
-		return nil
-	}
-	clean := reBracketTag.ReplaceAllString(text, " ")
-	clean = reAtMention.ReplaceAllString(clean, " ")
-	clean = reURLNoise.ReplaceAllString(clean, " ")
-	clean = reSpeakerPrefix.ReplaceAllString(clean, " ")
-	clean = reHexUUIDNoise.ReplaceAllString(clean, " ")
-	runes := []rune(clean)
-	n := len(runes)
-	var out []string
-	i := 0
-	for i < n {
-		if unicode.Is(unicode.Han, runes[i]) {
-			start := i
-			for i < n && unicode.Is(unicode.Han, runes[i]) {
-				i++
-			}
-			// Split continuous CJK run on grammatical function particles so phrases keep natural boundaries.
-			subStart := start
-			emitSeg := func(seg []rune) {
-				L := len(seg)
-				if L < 2 {
-					return
-				}
-				if L <= 7 {
-					w := string(seg)
-					if !isStopOrPerson(w, knownNames) {
-						out = append(out, w)
-					}
-					return
-				}
-				// For longer compound noun spans (>7 chars), emit complete prefix/suffix plus overlapping 3-5 char windows
-				// so maximal-phrase consolidation picks real compound terms without blind offset chopping.
-				capL := min(L, 14)
-				for win := 5; win >= 3; win-- {
-					if win > capL {
-						continue
-					}
-					for p := 0; p+win <= capL; p++ {
-						w := string(seg[p : p+win])
-						if !isStopOrPerson(w, knownNames) {
-							out = append(out, w)
-						}
-					}
-				}
-			}
-			for p := start; p < i; p++ {
-				if _, isDelim := cjkPhraseDelimiters[runes[p]]; isDelim {
-					emitSeg(runes[subStart:p])
-					subStart = p + 1
-				}
-			}
-			emitSeg(runes[subStart:i])
-			continue
-		}
-		if isASCIIWordStart(runes[i]) {
-			start := i
-			for i < n && isASCIIWordCont(runes[i]) {
-				i++
-			}
-			w := strings.Trim(strings.ToLower(string(runes[start:i])), "._-/")
-			if len(w) >= 3 && len(w) <= 18 && !isStopOrPerson(w, knownNames) && !isMostlyDigits(w) {
-				out = append(out, w)
-			}
-			continue
-		}
-		i++
-	}
-	return out
-}
-
-func isStopOrPerson(w string, knownNames map[string]struct{}) bool {
-	if _, stop := cleanStopTerms[w]; stop {
-		return true
-	}
-	if _, isName := knownNames[w]; isName {
-		return true
-	}
-	if reHonorific.MatchString(w) {
-		return true
-	}
-	return false
-}
-
-func isMostlyDigits(s string) bool {
-	digits := 0
-	for _, r := range s {
-		if r >= '0' && r <= '9' {
-			digits++
-		}
-	}
-	return digits*2 >= len(s)
-}
-
 func pickTopKey(freq map[string]int) string {
 	best := ""
 	bestN := 0
@@ -1692,120 +1567,6 @@ func pickTopKey(freq map[string]int) string {
 	return best
 }
 
-func rankClusterKeywords(localTF, globalDF map[string]int, totalN float64, limit int) []string {
-	// Maximal-phrase consolidation: suppress truncated fragments (e.g. "数智化审", "验证码登")
-	// when a longer phrase containing them accounts for >= 55% of their occurrences.
-	suppressed := make(map[string]bool)
-	terms := make([]string, 0, len(localTF))
-	for t, tf := range localTF {
-		if tf >= 2 || len(localTF) <= 8 {
-			terms = append(terms, t)
-		}
-	}
-	sort.Slice(terms, func(i, j int) bool {
-		ri, rj := len([]rune(terms[i])), len([]rune(terms[j]))
-		if ri != rj {
-			return ri > rj
-		}
-		return localTF[terms[i]] > localTF[terms[j]]
-	})
-	for i, longer := range terms {
-		rl := len([]rune(longer))
-		if rl < 3 {
-			continue
-		}
-		tfLong := localTF[longer]
-		for j := i + 1; j < len(terms); j++ {
-			shorter := terms[j]
-			if suppressed[shorter] || len([]rune(shorter)) >= rl {
-				continue
-			}
-			if strings.Contains(longer, shorter) && float64(tfLong) >= 0.55*float64(localTF[shorter]) {
-				suppressed[shorter] = true
-			}
-		}
-	}
-
-	type scored struct {
-		term  string
-		score float64
-	}
-	list := make([]scored, 0, len(terms))
-	for _, term := range terms {
-		if suppressed[term] {
-			continue
-		}
-		tf := localTF[term]
-		df := globalDF[term]
-		idf := math.Log(1.0 + totalN/float64(max(1, df)))
-		// Reward crisp 3-6 rune complete phrases over 2-rune fragments.
-		lenBonus := 1.0
-		rlen := len([]rune(term))
-		if rlen >= 4 && rlen <= 6 {
-			lenBonus = 1.28
-		} else if rlen == 3 {
-			lenBonus = 1.12
-		}
-		list = append(list, scored{term: term, score: float64(tf) * (0.35 + idf) * lenBonus})
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].score != list[j].score {
-			return list[i].score > list[j].score
-		}
-		return list[i].term < list[j].term
-	})
-	out := make([]string, 0, limit)
-	for _, item := range list {
-		dup := false
-		for _, prev := range out {
-			if strings.Contains(prev, item.term) || strings.Contains(item.term, prev) || hasSharedCJKRun(prev, item.term, 3) {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
-		out = append(out, item.term)
-		if len(out) >= limit {
-			break
-		}
-	}
-	return out
-}
-
-// hasSharedCJKRun detects shifted sliding-window duplicates (e.g. "数智化审计" vs "智化审计平").
-func hasSharedCJKRun(a, b string, minRun int) bool {
-	ra, rb := []rune(a), []rune(b)
-	if len(ra) < minRun || len(rb) < minRun {
-		return false
-	}
-	for i := 0; i+minRun <= len(ra); i++ {
-		sub := string(ra[i : i+minRun])
-		if strings.Contains(b, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func buildTopicLabel(keywords []string, topConv string, idx int) string {
-	cleanConv := cleanGroupTitleForLabel(topConv)
-	if len(keywords) >= 2 {
-		return keywords[0] + " · " + keywords[1]
-	}
-	if len(keywords) == 1 {
-		if cleanConv != "" && !strings.Contains(cleanConv, keywords[0]) {
-			return truncateRunes(cleanConv, 10) + " · " + keywords[0]
-		}
-		return keywords[0]
-	}
-	if cleanConv != "" {
-		return truncateRunes(cleanConv, 14)
-	}
-	return fmt.Sprintf("语义议题 #%d", idx+1)
-}
-
 // refineDossierLabelFromAssets upgrades vague/short topic labels using high-confidence attached
 // document titles when lexical signals from snippets alone were sparse.
 func refineDossierLabelFromAssets(d *TopicDossier) {
@@ -1815,6 +1576,10 @@ func refineDossierLabelFromAssets(d *TopicDossier) {
 	if len(d.Keywords) >= 2 && len([]rune(d.Keywords[0])) >= 3 && len([]rune(d.Keywords[1])) >= 3 {
 		return
 	}
+	if len(d.Keywords) >= 1 && len([]rune(d.Keywords[0])) >= 8 {
+		return
+	}
+	an := textseg.AcquireAnalyzer(textseg.DomainEntities{})
 	var docTerms []string
 	seen := make(map[string]struct{})
 	for _, kw := range d.Keywords {
@@ -1825,8 +1590,8 @@ func refineDossierLabelFromAssets(d *TopicDossier) {
 			break
 		}
 		stem := strings.TrimSuffix(doc.FileName, "."+doc.FileExt)
-		for _, t := range extractCleanTerms(stem, nil) {
-			if len([]rune(t)) < 3 || len([]rune(t)) > 7 {
+		for _, t := range an.ExtractStandaloneTerms(stem) {
+			if len([]rune(t)) < 3 || len([]rune(t)) > 12 {
 				continue
 			}
 			if _, ok := seen[t]; ok {
@@ -1847,7 +1612,7 @@ func refineDossierLabelFromAssets(d *TopicDossier) {
 		merged = merged[:5]
 	}
 	d.Keywords = merged
-	d.Label = buildTopicLabel(d.Keywords, d.TopConvTitle, d.ID)
+	d.Label = textseg.BuildTopicLabel(d.Keywords, d.TopConvTitle, d.ID)
 }
 
 func buildTopicDossierEpisodeCypher(

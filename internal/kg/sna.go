@@ -13,6 +13,7 @@ import (
 
 	"wememo/internal/graphalgo"
 	"wememo/internal/redact"
+	"wememo/internal/textseg"
 	"wememo/internal/wecom"
 )
 
@@ -1394,21 +1395,38 @@ func computePersonCollabProfile(
 		if resp.Name != "" {
 			knownNames[resp.Name] = struct{}{}
 		}
+		persons := make([]string, 0, len(knownNames))
+		for nm := range knownNames {
+			persons = append(persons, nm)
+		}
+		groupTitles := make([]string, 0, 16)
+		seenGrp := make(map[string]struct{}, 16)
+		for _, e := range eps {
+			if e.cat == "group" && e.convTitle != "" {
+				if _, ok := seenGrp[e.convTitle]; !ok {
+					seenGrp[e.convTitle] = struct{}{}
+					groupTitles = append(groupTitles, e.convTitle)
+				}
+			}
+		}
+		analyzer := textseg.AcquireAnalyzer(textseg.DomainEntities{
+			Persons:     persons,
+			GroupTitles: groupTitles,
+		})
+		phraseSess := analyzer.NewPhraseSession()
 		globalDF := make(map[string]int)
 		epTerms := make([][]string, len(eps))
 		for i, e := range eps {
 			src := e.snippet
-			if e.cat == "group" {
-				src = e.convTitle + " " + src
-			}
-			terms := extractCleanTerms(src, knownNames)
-			epTerms[i] = terms
-			seen := make(map[string]struct{}, len(terms))
-			for _, t := range terms {
-				if _, ok := seen[t]; !ok {
-					seen[t] = struct{}{}
-					globalDF[t]++
+			if e.cat == "group" && e.convTitle != "" {
+				if cleaned := textseg.CleanGroupTitle(e.convTitle); cleaned != "" {
+					src = cleaned + " " + src
 				}
+			}
+			terms := phraseSess.ExtractDocTerms(src)
+			epTerms[i] = terms
+			for _, t := range terms {
+				globalDF[t]++
 			}
 		}
 
@@ -1454,8 +1472,8 @@ func computePersonCollabProfile(
 				}
 			}
 			topGrp := pickTopKey(grpFreq)
-			kws := rankClusterKeywords(localTF, globalDF, float64(len(eps)), 4)
-			label := buildTopicLabel(kws, topGrp, cid)
+			kws := phraseSess.RankClusterKeywords(localTF, globalDF, len(idxs), float64(len(eps)), 4)
+			label := textseg.BuildTopicLabel(kws, topGrp, cid)
 			span := minYM
 			if maxYM != "" && maxYM != minYM {
 				span = minYM + " ~ " + maxYM

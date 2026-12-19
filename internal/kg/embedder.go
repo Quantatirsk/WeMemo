@@ -187,14 +187,14 @@ func (l *localLlamaEmbedAdapter) currentInstallProgress() LocalAIInstallProgress
 
 func (l *localLlamaEmbedAdapter) Probe(_ context.Context) probeResult {
 	if l == nil || l.runner == nil {
-		return probeResult{Error: "本地向量运行器未初始化"}
+		return probeResult{Error: "本地模型服务未初始化"}
 	}
 	st := l.runner.Status(l.currentInstallProgress())
 	if !st.Supported {
 		return probeResult{Error: st.UnsupportedNote}
 	}
 	if !st.Ready {
-		return probeResult{Error: "尚未下载本地引擎或 0.9B 模型，请先点击一键安装"}
+		return probeResult{Error: "尚未下载本地模型，请先点击一键下载并启用"}
 	}
 	return probeResult{
 		Healthy:   true,

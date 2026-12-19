@@ -791,6 +791,53 @@ type SourceConvMember struct {
 	Job     string
 }
 
+// GraphExplorerReq requests either the collaboration ecosystem ("ego") or live storage model ("schema") graph,
+// with optional focusNodeId to expand 1-hop neighbors of any clicked entity on demand.
+type GraphExplorerReq struct {
+	View        string `json:"view"`                  // "ego" | "schema"
+	FocusNodeID string `json:"focusNodeId,omitempty"` // optional: "person:<uid>" | "dept:<id>" | "conv:<id>" | "asset:<id>"
+	Limit       int    `json:"limit,omitempty"`       // optional cap on peers/neighbors (default 20)
+}
+
+// GraphExplorerNode is a single interactive vertex rendered in the Knowledge Graph explorer canvas.
+type GraphExplorerNode struct {
+	ID         string            `json:"id"`
+	Label      string            `json:"label"`
+	Type       string            `json:"type"`
+	Kind       string            `json:"kind"` // "person"|"dept"|"conv"|"asset"|"schema"
+	Properties map[string]string `json:"properties,omitempty"`
+	UID        string            `json:"uid,omitempty"`
+	ConvLID    string            `json:"convLid,omitempty"`
+	MsgLID     string            `json:"msgLid,omitempty"`
+	FileName   string            `json:"fileName,omitempty"`
+	FileExt    string            `json:"fileExt,omitempty"`
+	LocalPath  string            `json:"localPath,omitempty"`
+	MediaURL   string            `json:"mediaUrl,omitempty"`
+	Expandable bool              `json:"expandable,omitempty"`
+}
+
+// GraphExplorerEdge is a directed semantic relationship connecting two GraphExplorerNode vertices.
+type GraphExplorerEdge struct {
+	ID         string            `json:"id"`
+	Source     string            `json:"source"`
+	Target     string            `json:"target"`
+	Predicate  string            `json:"predicate"`
+	Weight     int               `json:"weight,omitempty"`
+	Properties map[string]string `json:"properties,omitempty"`
+}
+
+// GraphExplorerResp carries a bounded interactive graph slice plus full-store totals.
+type GraphExplorerResp struct {
+	View            string              `json:"view"`
+	Title           string              `json:"title"`
+	Subtitle        string              `json:"subtitle"`
+	TotalStoreNodes int                 `json:"totalStoreNodes"`
+	TotalStoreEdges int                 `json:"totalStoreEdges"`
+	Nodes           []GraphExplorerNode `json:"nodes"`
+	Edges           []GraphExplorerEdge `json:"edges"`
+	ElapsedMs       int64               `json:"elapsedMs"`
+}
+
 // DataSource decouples internal/kg from internal/engine and internal/mirror.
 type DataSource interface {
 	// SelfUID returns the detected current user's UID (0 if unknown).

@@ -749,6 +749,48 @@ export interface GlobalSearchReq {
   limit?: number;
 }
 
+export interface GraphExplorerEdge {
+  id: string;
+  source: string;
+  target: string;
+  predicate: string;
+  weight?: number;
+  properties?: Record<string, string>;
+}
+
+export interface GraphExplorerNode {
+  id: string;
+  label: string;
+  type: string;
+  kind: string;
+  properties?: Record<string, string>;
+  uid?: string;
+  convLid?: string;
+  msgLid?: string;
+  fileName?: string;
+  fileExt?: string;
+  localPath?: string;
+  mediaUrl?: string;
+  expandable?: boolean;
+}
+
+export interface GraphExplorerReq {
+  view: string;
+  focusNodeId?: string;
+  limit?: number;
+}
+
+export interface GraphExplorerResp {
+  view: string;
+  title: string;
+  subtitle: string;
+  totalStoreNodes: number;
+  totalStoreEdges: number;
+  nodes: GraphExplorerNode[];
+  edges: GraphExplorerEdge[];
+  elapsedMs: number;
+}
+
 export interface GroupFlowYear {
   year: string;
   joined: number;
@@ -1839,6 +1881,8 @@ export const NativeService = {
   clearKGStore: bind<[], Status>("NativeService.ClearKGStore", () => []),
   /** ClosePermissionGuide dismisses any active macOS floating permission guide panel. */
   closePermissionGuide: bind<[], void>("NativeService.ClosePermissionGuide", () => []),
+  /** CopyImageToClipboard decodes a base64 PNG data URL and writes the PNG image directly to the native OS clipboard. */
+  copyImageToClipboard: bind<[string], void>("NativeService.CopyImageToClipboard", (pngDataURL: string) => [pngDataURL]),
   /**
    * ExtractKeysInApp performs read-only database key extraction directly inside the app
    * (triggering macOS native Touch ID / administrator password dialog when needed) and refreshes live mirrors on success.
@@ -1870,6 +1914,11 @@ export const NativeService = {
   getGlobalFilterMeta: bind<[], FilterMeta>("NativeService.GetGlobalFilterMeta", () => []),
   /** GetHotContacts returns frequent colleagues from SessionFTS.db (or most active DM peers). */
   getHotContacts: bind<[number], ContactItem[]>("NativeService.GetHotContacts", (limit: number) => [limit]),
+  /**
+   * GetKGGraphExplorer returns an interactive collaboration ecosystem ("ego") or storage schema ("schema") graph,
+   * or expands 1-hop real neighbors around req.FocusNodeId.
+   */
+  getKGGraphExplorer: bind<[GraphExplorerReq], GraphExplorerResp>("NativeService.GetKGGraphExplorer", (req: GraphExplorerReq) => [req]),
   /**
    * GetKGIntelligence returns the unified v2 knowledge intelligence snapshot (Louvain cross-modal Topic Dossiers,
    * 6-axis Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance & Semantic Lineages,
