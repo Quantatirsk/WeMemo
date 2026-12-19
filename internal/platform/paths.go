@@ -16,7 +16,7 @@ import (
 const (
 	AppName        = "企微拾光"
 	AppNameEn      = "WeMemo"
-	AppVersion     = "0.0.1"
+	AppVersion     = "0.0.2"
 	AppSlug        = "wememo"
 	AppAuthor      = "Quant"
 	AppAuthorEmail = "pengzhia@gmail.com"

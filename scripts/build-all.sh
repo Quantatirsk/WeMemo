@@ -22,7 +22,7 @@ DEFAULT_PLATFORMS="darwin/arm64,darwin/amd64,windows/amd64,windows/arm64,linux/a
 PLATFORMS="${1:-${DEFAULT_PLATFORMS}}"
 VERSION="$(grep -E 'version:' "${APP_DIR}/mygo.config.ts" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
 SLUG="$(grep -E 'slug:' "${APP_DIR}/mygo.config.ts" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
-: "${VERSION:=0.0.1}"
+: "${VERSION:=0.0.2}"
 : "${SLUG:=wememo}"
 
 # 若目标包含 Windows，要求存在 makensis 以生成标准 NSIS 自解压安装包

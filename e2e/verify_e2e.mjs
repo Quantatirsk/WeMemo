@@ -33,7 +33,7 @@ const verOut = run(bin, ["--version"]);
 assert(
   verOut.includes("企微拾光") &&
     verOut.includes("WeMemo") &&
-    verOut.includes("0.0.1") &&
+    verOut.includes("0.0.2") &&
     verOut.includes("Quant") &&
     verOut.includes("pengzhia@gmail.com") &&
     verOut.includes("https://github.com/Quantatirsk/WeMemo") &&

@@ -7,7 +7,7 @@ export const APP_AUTHOR_EMAIL = "pengzhia@gmail.com";
 export const APP_REPO_NAME = "WeMemo";
 export const APP_REPO_URL = "https://github.com/Quantatirsk/WeMemo";
 export const APP_REPO_DISPLAY = "github.com/Quantatirsk/WeMemo";
-export const APP_VERSION = "0.0.1";
+export const APP_VERSION = "0.0.2";
 export const APP_DISCLAIMER_ZH = "仅供学习研究使用，严禁作为商业用途";
 export const APP_DISCLAIMER_EN = "For learning and research purposes only. Commercial use is strictly prohibited.";
 

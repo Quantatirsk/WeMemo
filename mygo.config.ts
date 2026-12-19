@@ -7,7 +7,7 @@ export default {
   name: "企微拾光",
   slug: "wememo",
   identifier: "com.wememo.desktop",
-  version: "0.0.1",
+  version: "0.0.2",
   publisher: PUBLISHER,
   copyright: COPYRIGHT,
   license: "LicenseRef-WeMemo-NonCommercial",
@@ -17,7 +17,7 @@ export default {
       ? { signingIdentity: process.env.WEMEMO_MACOS_SIGNING_IDENTITY }
       : {}),
     infoPlist: {
-      CFBundleGetInfoString: `企微拾光 (WeMemo) 0.0.1 · ${PUBLISHER} · 仅供学习研究使用，严禁作为商业用途`,
+      CFBundleGetInfoString: `企微拾光 (WeMemo) 0.0.2 · ${PUBLISHER} · 仅供学习研究使用，严禁作为商业用途`,
     },
   },
   windows: {

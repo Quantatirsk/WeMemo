@@ -40,7 +40,7 @@ func TestPathsConstantsAndOrdering(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("SUDO_USER", "")
 
-	if AppName != "企微拾光" || AppVersion != "0.0.1" || AppSlug != "wememo" {
+	if AppName != "企微拾光" || AppVersion != "0.0.2" || AppSlug != "wememo" {
 		t.Fatalf("unexpected app constants: %q %q %q", AppName, AppVersion, AppSlug)
 	}
 	if PlatformLabel() == "" {

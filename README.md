@@ -8,7 +8,7 @@
 基于纯 Go（零 cgo）+ [MyGo](https://github.com/egoist/mygo) + React 19 + Tailwind CSS v4 + Motion 构建的本地只读消息浏览、全模态知识图谱、离线 HTML 归档与「拾光」年度洞察原生桌面端，原生支持 **macOS / Windows / Linux**。
 
 - **仓库地址**：[`https://github.com/Quantatirsk/WeMemo`](https://github.com/Quantatirsk/WeMemo)
-- **版本**：`0.0.1`
+- **版本**：`0.0.2`
 - **作者**：Quant (`pengzhia@gmail.com`)
 - **许可协议**：非商业学习研究许可（见 [LICENSE](./LICENSE)）
 
