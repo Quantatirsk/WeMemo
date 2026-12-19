@@ -1558,6 +1558,9 @@ export interface Status {
   counts: Counts;
   sync: SyncProgress;
   nextAutoSyncText?: string;
+  indexMismatch?: boolean;
+  indexMismatchReason?: string;
+  indexedEmbedSpec?: string;
   lastError?: string;
 }
 
@@ -1830,6 +1833,8 @@ export const NativeService = {
   cancelOpenExport: bind<[], void>("NativeService.CancelOpenExport", () => []),
   /** ClearKGLocalAI stops llama-server, deletes WeMemo's private runtime, and optionally deletes the shared WeMM-0.9B-GGUF weights. */
   clearKGLocalAI: bind<[boolean], Status>("NativeService.ClearKGLocalAI", (deleteModel: boolean) => [deleteModel]),
+  /** ClearKGStore wipes the active profile's RelateDB graph, vector indexes, and derived caches without auto-rebuilding. */
+  clearKGStore: bind<[], Status>("NativeService.ClearKGStore", () => []),
   /** ClosePermissionGuide dismisses any active macOS floating permission guide panel. */
   closePermissionGuide: bind<[], void>("NativeService.ClosePermissionGuide", () => []),
   /**

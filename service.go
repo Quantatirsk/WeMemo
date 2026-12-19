@@ -416,6 +416,11 @@ func (s *NativeService) StartKGSync(ctx context.Context, fullRebuild bool) error
 	return s.ctrl.StartKGSync(ctx, fullRebuild)
 }
 
+// ClearKGStore wipes the active profile's RelateDB graph, vector indexes, and derived caches without auto-rebuilding.
+func (s *NativeService) ClearKGStore(ctx context.Context) (kg.Status, error) {
+	return s.ctrl.ClearKGStore(ctx)
+}
+
 // CancelKGSync cancels an active background KG sync job if running.
 func (s *NativeService) CancelKGSync() error {
 	s.ctrl.KG().CancelSync()

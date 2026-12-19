@@ -44,7 +44,7 @@ func (c *Controller) SaveKGConfig(ctx context.Context, cfg kg.Config) (kg.Status
 	if c.kgMgr == nil {
 		return kg.Status{State: "disabled", Config: norm}, nil
 	}
-	if err := c.kgMgr.Configure(ctx, norm); err != nil {
+	if err := c.kgMgr.Configure(ctx, norm); err != nil && !errors.Is(err, kg.ErrIndexMismatch) {
 		return c.kgMgr.Status(ctx, false), err
 	}
 	return c.kgMgr.Status(ctx, true), nil
@@ -64,7 +64,7 @@ func (c *Controller) RotateKGMCPToken(ctx context.Context) (kg.Status, error) {
 	if c.kgMgr == nil {
 		return kg.Status{State: "disabled", Config: updated}, nil
 	}
-	if err := c.kgMgr.Configure(ctx, updated); err != nil {
+	if err := c.kgMgr.Configure(ctx, updated); err != nil && !errors.Is(err, kg.ErrIndexMismatch) {
 		return c.kgMgr.Status(ctx, false), err
 	}
 	return c.kgMgr.Status(ctx, false), nil
@@ -86,11 +86,23 @@ func (c *Controller) StartKGSync(ctx context.Context, fullRebuild bool) error {
 		}
 	})
 	if needConfigure {
-		if err := c.kgMgr.Configure(ctx, kcfg); err != nil {
+		if err := c.kgMgr.Configure(ctx, kcfg); err != nil && !(fullRebuild && errors.Is(err, kg.ErrIndexMismatch)) {
 			return err
 		}
 	}
 	return c.kgMgr.StartSync(ctx, fullRebuild)
+}
+
+// ClearKGStore wipes the active profile's RelateDB graph, vector indexes, and derived caches
+// without triggering an automatic rebuild (local AI model weights are preserved).
+func (c *Controller) ClearKGStore(ctx context.Context) (kg.Status, error) {
+	if c.kgMgr == nil {
+		return kg.Status{}, errors.New("知识图谱管理器未初始化")
+	}
+	if err := c.kgMgr.ClearStore(ctx); err != nil {
+		return c.kgMgr.Status(ctx, false), err
+	}
+	return c.kgMgr.Status(ctx, false), nil
 }
 
 // StartKGLocalInstall downloads the pinned llama-server runtime (Cloudflare R2) and
@@ -133,7 +145,7 @@ func (c *Controller) ImportKGLocalModelDir(ctx context.Context, dir string) (kg.
 	}); err != nil {
 		return kg.Status{}, err
 	}
-	if err := c.kgMgr.Configure(ctx, updated); err != nil {
+	if err := c.kgMgr.Configure(ctx, updated); err != nil && !errors.Is(err, kg.ErrIndexMismatch) {
 		return c.kgMgr.Status(ctx, false), err
 	}
 	return c.kgMgr.Status(ctx, false), nil

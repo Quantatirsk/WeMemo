@@ -103,10 +103,13 @@ type Status struct {
 	EndpointLatency  int64          `json:"endpointLatencyMs,omitempty"`
 	EndpointError    string         `json:"endpointError,omitempty"`
 	LocalAI          *LocalAIStatus `json:"localAi,omitempty"`
-	Counts           Counts         `json:"counts"`
-	Sync             SyncProgress   `json:"sync"`
-	NextAutoSyncText string         `json:"nextAutoSyncText,omitempty"`
-	LastError        string         `json:"lastError,omitempty"`
+	Counts              Counts         `json:"counts"`
+	Sync                SyncProgress   `json:"sync"`
+	NextAutoSyncText    string         `json:"nextAutoSyncText,omitempty"`
+	IndexMismatch       bool           `json:"indexMismatch,omitempty"`
+	IndexMismatchReason string         `json:"indexMismatchReason,omitempty"`
+	IndexedEmbedSpec    string         `json:"indexedEmbedSpec,omitempty"`
+	LastError           string         `json:"lastError,omitempty"`
 }
 
 // SearchReq configures a unified multimodal / graph-constrained hybrid WRRF query.

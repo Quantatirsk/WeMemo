@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -1073,7 +1074,7 @@ func TestTopicDossierCypherEgoFilterAndOfflineAnchors(t *testing.T) {
 	for i, s := range enterpriseArchetypes {
 		prompts[i] = s.Prompt
 	}
-	key := anchorPromptKey("arch", cfg.Model, cfg.Dimensions, prompts)
+	key := anchorPromptKey("arch", cfg, prompts)
 	seed := make(map[string][]float64, len(enterpriseArchetypes))
 	for _, s := range enterpriseArchetypes {
 		seed[s.Key] = []float64{1, 0, 0, 0}
@@ -1315,4 +1316,175 @@ func TestLiveLocalAIInstallAndEmbed(t *testing.T) {
 	after := runner.Status(LocalAIInstallProgress{Stage: "done"})
 	t.Logf("LIVE LOCAL AI OK: runtime=%s model=%s accel=%s text_dim=%d img_dim=%d",
 		after.RuntimeVersion, after.ModelFile, after.AccelMode, len(tv), len(iv))
+}
+
+func TestClearStoreAndVectorSpaceMismatchRebuild(t *testing.T) {
+	bin := resolveRelateBinary()
+	if bin == "" {
+		t.Skip("bundled relate binary not available in this environment")
+	}
+
+	var curDim atomic.Int64
+	curDim.Store(16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": "model-test"}}})
+		case "/v1/embeddings":
+			var req struct {
+				Input any `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			var texts []string
+			switch v := req.Input.(type) {
+			case string:
+				texts = []string{v}
+			case []any:
+				for _, item := range v {
+					raw, _ := json.Marshal(item)
+					texts = append(texts, string(raw))
+				}
+			}
+			dim := int(curDim.Load())
+			data := make([]map[string]any, 0, len(texts))
+			for i, txt := range texts {
+				data = append(data, map[string]any{
+					"index":     i,
+					"embedding": deterministicTestVec(txt, dim),
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Now().Unix()
+	ds := &mockDataSource{
+		members: []SourceConvMember{{ConvLID: 3001, UID: 10, Name: "张三", Dept: "技术部"}},
+		msgs: []SourceMessage{
+			{
+				LID: 1, ConvLID: 3001, ConvTitle: "架构群", ConvCategory: "group",
+				SenderUID: 10, SenderName: "张三", SenderDept: "技术部",
+				Kind: "文本", SendTime: now - 120, Text: "测试清空与向量重建机制",
+			},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.EnableMCP = false
+	cfg.EmbedMode = "remote"
+	cfg.Endpoint = srv.URL
+	cfg.Model = "model-a"
+	cfg.Dimensions = 16
+	cfg.AutoSyncMinutes = 30
+
+	mgr := NewManager(ManagerOptions{
+		BaseDir:                  filepath.Join(t.TempDir(), "kg_store"),
+		DataSource:               ds,
+		InitialConfig:            cfg,
+		AutoSyncInitialDelay:     120 * time.Millisecond,
+		AutoSyncIntervalOverride: 200 * time.Millisecond,
+	})
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	if err := mgr.OpenLive(ctx, "clear_rebuild_profile"); err != nil {
+		t.Fatalf("OpenLive failed: %v", err)
+	}
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("initial StartSync failed: %v", err)
+	}
+	waitIdle := func() Status {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			st := mgr.Status(ctx, false)
+			if !st.Sync.Running && st.Sync.Stage != "scan" {
+				return st
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		return mgr.Status(ctx, false)
+	}
+	st := waitIdle()
+	if st.Counts.EmbeddedEpisodes != 1 || st.IndexMismatch || st.IndexedEmbedSpec != "remote:model-a:16" {
+		t.Fatalf("unexpected initial status: counts=%+v mismatch=%v spec=%q", st.Counts, st.IndexMismatch, st.IndexedEmbedSpec)
+	}
+
+	// Seed an anchor cache file and in-memory anchor state to verify ClearStore purges both.
+	mgr.anchorMu.Lock()
+	mgr.anchorKey = "stale-key"
+	mgr.anchorVecs = map[string][]float64{"urgent": {1, 0}}
+	mgr.anchorMu.Unlock()
+	savePersistedAnchors(st.StorePath, "stale-key", map[string][]float64{"urgent": {1, 0}})
+
+	// 1. Same dimension (16), different model -> must detect mismatch and block incremental sync!
+	cfgSameDimOtherModel := cfg
+	cfgSameDimOtherModel.Model = "model-b"
+	if err := mgr.Configure(ctx, cfgSameDimOtherModel); err != nil {
+		t.Fatalf("Configure same-dim other-model should keep store readable, got err=%v", err)
+	}
+	stMismatch := mgr.Status(ctx, false)
+	if !stMismatch.IndexMismatch || stMismatch.IndexedEmbedSpec != "remote:model-a:16" {
+		t.Fatalf("expected same-dim model mismatch, got mismatch=%v spec=%q", stMismatch.IndexMismatch, stMismatch.IndexedEmbedSpec)
+	}
+	if err := mgr.StartSync(ctx, false); !errors.Is(err, ErrIndexMismatch) {
+		t.Fatalf("expected incremental StartSync to reject ErrIndexMismatch, got %v", err)
+	}
+
+	// 2. Different dimension (32) -> Configure reports ErrIndexMismatch and exposes IndexMismatch=true.
+	curDim.Store(32)
+	cfgNewDim := cfg
+	cfgNewDim.Model = "model-b"
+	cfgNewDim.Dimensions = 32
+	if err := mgr.Configure(ctx, cfgNewDim); !errors.Is(err, ErrIndexMismatch) {
+		t.Fatalf("expected Configure on 32-dim over 16-dim store to return ErrIndexMismatch, got %v", err)
+	}
+	stDimErr := mgr.Status(ctx, false)
+	if !stDimErr.IndexMismatch || stDimErr.State != "error" {
+		t.Fatalf("expected error+mismatch status, got state=%q mismatch=%v", stDimErr.State, stDimErr.IndexMismatch)
+	}
+
+	// 3. ClearStore deletes the DB directory completely (0 B, state=empty) without triggering auto-sync!
+	if err := mgr.ClearStore(ctx); err != nil {
+		t.Fatalf("ClearStore failed: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond) // longer than AutoSyncInitialDelay to confirm no auto-rebuild fired
+	stClean := mgr.Status(ctx, false)
+	if stClean.State != "empty" || stClean.IndexMismatch || stClean.Counts.StoreBytes != 0 || stClean.Counts.Episodes != 0 || stClean.Counts.EmbeddedEpisodes != 0 {
+		t.Fatalf("expected 0-byte empty state after ClearStore, got state=%q mismatch=%v counts=%+v", stClean.State, stClean.IndexMismatch, stClean.Counts)
+	}
+	if stClean.IndexedEmbedSpec != "" {
+		t.Fatalf("expected empty IndexedEmbedSpec after ClearStore, got %q", stClean.IndexedEmbedSpec)
+	}
+	if _, err := os.Stat(stClean.StorePath); !os.IsNotExist(err) {
+		t.Fatalf("expected storePath to be completely deleted on ClearStore, err=%v", err)
+	}
+	mgr.anchorMu.Lock()
+	staleAnchor := mgr.anchorKey
+	mgr.anchorMu.Unlock()
+	if staleAnchor != "" {
+		t.Fatalf("expected in-memory anchor cache cleared, got %q", staleAnchor)
+	}
+
+	// Saving config while empty must keep disk at 0 B until user explicitly starts sync.
+	if err := mgr.Configure(ctx, cfgNewDim); err != nil {
+		t.Fatalf("Configure while empty should succeed, got %v", err)
+	}
+	if _, err := os.Stat(stClean.StorePath); !os.IsNotExist(err) {
+		t.Fatalf("expected storePath to remain deleted after Configure while empty, err=%v", err)
+	}
+
+	// 4. Starting sync (even normal incremental StartSync(false)) initializes a brand-new 32-dim DB cleanly!
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("StartSync after ClearStore failed: %v", err)
+	}
+	stRebuilt := waitIdle()
+	if stRebuilt.State != "ready" || stRebuilt.Counts.EmbeddedEpisodes != 1 || stRebuilt.IndexMismatch || stRebuilt.IndexedEmbedSpec != "remote:model-b:32" {
+		t.Fatalf("unexpected rebuilt status: state=%q counts=%+v mismatch=%v spec=%q", stRebuilt.State, stRebuilt.Counts, stRebuilt.IndexMismatch, stRebuilt.IndexedEmbedSpec)
+	}
 }

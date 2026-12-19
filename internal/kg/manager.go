@@ -33,10 +33,12 @@ type Manager struct {
 	anydocBin   string
 	anydocVer   string
 	pdfRenderer docindex.PDFRenderer
-	profileHash string
-	storePath   string
-	dimMismatch bool
-	state       string // "disabled" | "starting" | "ready" | "error"
+	profileHash         string
+	storePath           string
+	indexMismatch       bool
+	indexMismatchReason string
+	indexedEmbedSpec    string
+	state               string // "disabled" | "starting" | "ready" | "error"
 	lastErr     string
 	mcpErr      string
 
@@ -209,7 +211,7 @@ func (m *Manager) OpenLive(ctx context.Context, profileHash string) error {
 	}
 	m.mu.Unlock()
 
-	return m.startActiveStoreLocked(ctx)
+	return m.startActiveStoreLocked(ctx, true)
 }
 
 // Configure updates KG settings, restarting or stopping the managed RelateDB process as needed.
@@ -228,11 +230,15 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) error {
 	m.stopProcs(true)
 
 	m.mu.Lock()
+	wasEmpty := m.state == "empty"
 	m.cfg = norm
 	m.embedder = m.buildEmbedClient(norm)
 	m.InvalidateProbeCache()
 	if !norm.Enabled {
 		m.state = "disabled"
+		m.indexMismatch = false
+		m.indexMismatchReason = ""
+		m.indexedEmbedSpec = ""
 		m.lastErr = ""
 		m.mcpErr = ""
 		m.mu.Unlock()
@@ -245,9 +251,24 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) error {
 		}
 		m.storePath = filepath.Join(m.baseDir, "live", sub)
 	}
+	storePath := m.storePath
 	m.mu.Unlock()
 
-	return m.startActiveStoreLocked(ctx)
+	if wasEmpty {
+		if _, err := os.Stat(storePath); os.IsNotExist(err) {
+			m.mu.Lock()
+			m.state = "empty"
+			m.indexMismatch = false
+			m.indexMismatchReason = ""
+			m.indexedEmbedSpec = ""
+			m.lastErr = ""
+			m.mcpErr = ""
+			m.mu.Unlock()
+			return nil
+		}
+	}
+
+	return m.startActiveStoreLocked(ctx, true)
 }
 
 func (m *Manager) ensureRelateBinary(ctx context.Context) (string, string) {
@@ -274,7 +295,7 @@ func (m *Manager) ensureRelateBinary(ctx context.Context) (string, string) {
 }
 
 // startActiveStoreLocked must be called with m.lifeMu held.
-func (m *Manager) startActiveStoreLocked(ctx context.Context) error {
+func (m *Manager) startActiveStoreLocked(ctx context.Context, allowAutoSync bool) error {
 	bin, _ := m.ensureRelateBinary(ctx)
 	m.mu.Lock()
 	storePath := m.storePath
@@ -290,8 +311,16 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context) error {
 		m.mu.Unlock()
 		return nil
 	}
+	if err := os.MkdirAll(storePath, 0o700); err != nil {
+		m.state = "error"
+		m.lastErr = fmt.Sprintf("创建图谱目录失败: %v", err)
+		m.mu.Unlock()
+		return errors.New(m.lastErr)
+	}
 	m.state = "starting"
-	m.dimMismatch = false
+	m.indexMismatch = false
+	m.indexMismatchReason = ""
+	m.indexedEmbedSpec = ""
 	m.lastErr = ""
 	m.mcpErr = ""
 	m.mu.Unlock()
@@ -312,12 +341,17 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context) error {
 		return err
 	}
 
+	var smeta schemaMeta
 	if sp.client != nil {
-		if serr := sp.client.EnsureSchema(ctx, cfg.Dimensions); serr != nil {
+		var serr error
+		smeta, serr = sp.client.EnsureSchema(ctx, cfg)
+		if serr != nil {
 			sp.Stop(false)
 			m.mu.Lock()
 			m.state = "error"
-			m.dimMismatch = errors.Is(serr, errDimensionMismatch)
+			m.indexMismatch = errors.Is(serr, ErrIndexMismatch) || smeta.Mismatch
+			m.indexMismatchReason = smeta.MismatchReason
+			m.indexedEmbedSpec = smeta.IndexedSpec
 			m.lastErr = serr.Error()
 			m.mu.Unlock()
 			return serr
@@ -375,8 +409,11 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context) error {
 	m.mcpErr = mcpErrText
 	m.cache = newAnalyticsCache(storePath)
 	m.state = "ready"
+	m.indexMismatch = smeta.Mismatch
+	m.indexMismatchReason = smeta.MismatchReason
+	m.indexedEmbedSpec = smeta.IndexedSpec
 	m.lastErr = ""
-	shouldAutoSync := !m.disableAutoSync && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0
+	shouldAutoSync := allowAutoSync && !m.disableAutoSync && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 && !smeta.Mismatch
 	m.mu.Unlock()
 	if shouldAutoSync {
 		m.startAutoSyncLoop()
@@ -459,7 +496,7 @@ func (m *Manager) startAutoSyncLoop() {
 
 func (m *Manager) tryAutoSync() {
 	m.mu.Lock()
-	ready := m.state == "ready" && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0
+	ready := m.state == "ready" && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 && !m.indexMismatch
 	m.mu.Unlock()
 	if !ready {
 		return
@@ -533,9 +570,12 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 		AnydocVersion:   m.anydocVer,
 		PDFRenderer:     m.pdfRenderer.Kind,
 		StorePath:       m.storePath,
-		MCPReadOnly:     true,
-		MCPError:        m.mcpErr,
-		LastError:       m.lastErr,
+		MCPReadOnly:         true,
+		MCPError:            m.mcpErr,
+		IndexMismatch:       m.indexMismatch,
+		IndexMismatchReason: m.indexMismatchReason,
+		IndexedEmbedSpec:    m.indexedEmbedSpec,
+		LastError:           m.lastErr,
 	}
 	if !m.nextAutoSyncAt.IsZero() && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 {
 		st.NextAutoSyncText = FormatUnixBeijing(m.nextAutoSyncAt.Unix())
@@ -652,6 +692,73 @@ func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBy
 	return c
 }
 
+// wipeStoreLocked stops all background loops/processes, clears all in-memory & on-disk graph,
+// vector, analytics, and anchor caches for the active profile, and deletes storePath completely.
+// Caller must hold m.lifeMu.
+func (m *Manager) wipeStoreLocked() (string, error) {
+	m.mu.Lock()
+	if m.storePath == "" && m.baseDir != "" {
+		sub := m.profileHash
+		if sub == "" {
+			sub = "default"
+		}
+		m.storePath = filepath.Join(m.baseDir, "live", sub)
+	}
+	storePath := m.storePath
+	m.mu.Unlock()
+
+	m.stopAutoSyncLoop()
+	m.CancelSyncAndWait()
+	m.stopProcs(false)
+
+	m.anchorMu.Lock()
+	m.anchorKey = ""
+	m.anchorVecs = nil
+	m.visAnchorKey = ""
+	m.visAnchors = nil
+	m.anchorMu.Unlock()
+
+	m.mu.Lock()
+	m.cache = nil
+	m.indexMismatch = false
+	m.indexMismatchReason = ""
+	m.indexedEmbedSpec = ""
+	m.lastErr = ""
+	m.mcpErr = ""
+	if m.cfg.Enabled {
+		m.state = "empty"
+	} else {
+		m.state = "disabled"
+	}
+	m.mu.Unlock()
+
+	if storePath != "" {
+		if err := os.RemoveAll(storePath); err != nil {
+			return storePath, fmt.Errorf("清理旧图谱目录失败: %w", err)
+		}
+	}
+
+	m.syncMu.Lock()
+	m.syncState = SyncProgress{Stage: "idle"}
+	m.syncMu.Unlock()
+	m.emitSync(SyncProgress{Stage: "idle"})
+	return storePath, nil
+}
+
+// ClearStore deletes the active profile's RelateDB graph, HNSW vector indexes, analytics cache,
+// and anchor caches completely (0 B on disk, no RelateDB process running). A fresh store is
+// created on demand when the user next starts a sync or full rebuild.
+func (m *Manager) ClearStore(ctx context.Context) error {
+	if m == nil {
+		return errors.New("知识图谱管理器未初始化")
+	}
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
+
+	_, err := m.wipeStoreLocked()
+	return err
+}
+
 // StartSync launches an asynchronous, cancellable incremental (or full) KG & multimodal vector sync.
 func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 	if m == nil {
@@ -664,35 +771,26 @@ func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 	if !m.cfg.Enabled {
 		m.cfg.Enabled = true
 	}
-	storePath := m.storePath
-	needWipe := fullRebuild && storePath != ""
+	if !fullRebuild && m.indexMismatch {
+		reason := m.indexMismatchReason
+		m.mu.Unlock()
+		if reason == "" {
+			reason = "当前图谱向量索引与新模型或维度不兼容，请执行「清空并全量重建」"
+		}
+		return fmt.Errorf("%w: %s", ErrIndexMismatch, reason)
+	}
 	needStart := m.proc == nil || m.state != "ready"
 	m.mu.Unlock()
 
-	if needWipe {
-		m.stopAutoSyncLoop()
-		m.CancelSyncAndWait()
-		m.stopProcs(false)
-		m.mu.Lock()
-		m.dimMismatch = false
-		m.state = "starting"
-		m.mu.Unlock()
-		if err := os.RemoveAll(storePath); err != nil {
-			return fmt.Errorf("清理旧图谱目录失败: %w", err)
+	if fullRebuild {
+		if _, err := m.wipeStoreLocked(); err != nil {
+			return err
 		}
-		if err := os.MkdirAll(storePath, 0o700); err != nil {
-			return fmt.Errorf("重建图谱目录失败: %w", err)
-		}
-		m.syncMu.Lock()
-		m.syncState.LastSyncedID = 0
-		m.syncState.LastSyncUnix = 0
-		m.syncState.LastSyncText = ""
-		m.syncMu.Unlock()
 		needStart = true
 	}
 
 	if needStart {
-		if err := m.startActiveStoreLocked(ctx); err != nil {
+		if err := m.startActiveStoreLocked(ctx, true); err != nil {
 			return err
 		}
 	}
@@ -729,10 +827,14 @@ func (m *Manager) launchSync(
 	prevState := m.syncState
 	var initProg SyncProgress
 	if !isAuto {
+		stageLabel := "开始增量同步"
+		if fullRebuild {
+			stageLabel = "清空旧库并全量重建"
+		}
 		initProg = SyncProgress{
 			Running:      true,
 			Stage:        "scan",
-			StageLabel:   "开始增量同步",
+			StageLabel:   stageLabel,
 			Percent:      1,
 			LastSyncUnix: m.syncState.LastSyncUnix,
 			LastSyncText: m.syncState.LastSyncText,
@@ -1271,7 +1373,7 @@ func (m *Manager) resolveArchetypeAnchors(ctx context.Context, emb *embedClient,
 	for i, spec := range enterpriseArchetypes {
 		prompts[i] = spec.Prompt
 	}
-	cacheKey := anchorPromptKey("arch", cfg.Model, cfg.Dimensions, prompts)
+	cacheKey := anchorPromptKey("arch", cfg, prompts)
 	m.anchorMu.Lock()
 	if m.anchorKey == cacheKey && len(m.anchorVecs) == len(enterpriseArchetypes) {
 		cached := m.anchorVecs
@@ -1316,7 +1418,7 @@ func (m *Manager) resolveVisualAnchors(ctx context.Context, emb *embedClient, cf
 	for i, spec := range visualTaxonomySpecs {
 		prompts[i] = spec.Prompt
 	}
-	cacheKey := anchorPromptKey("vis", cfg.Model, cfg.Dimensions, prompts)
+	cacheKey := anchorPromptKey("vis", cfg, prompts)
 	m.anchorMu.Lock()
 	if m.visAnchorKey == cacheKey && len(m.visAnchors) == len(visualTaxonomySpecs) {
 		cached := m.visAnchors

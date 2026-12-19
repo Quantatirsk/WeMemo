@@ -124,8 +124,12 @@ func runIncrementalSync(
 	if !isAuto {
 		emit("scan", "准备图谱结构与增量水位", 2, 0, 0, "检查 RelateDB 索引与同步水位")
 	}
-	if err := client.EnsureSchema(ctx, cfg.Dimensions); err != nil {
+	smeta, err := client.EnsureSchema(ctx, cfg)
+	if err != nil {
 		return SyncProgress{}, false, err
+	}
+	if !fullRebuild && smeta.Mismatch {
+		return SyncProgress{}, false, fmt.Errorf("%w: %s", ErrIndexMismatch, smeta.MismatchReason)
 	}
 	if fullRebuild {
 		// Reset retry flags so previously skipped/failed docs & assets get a fresh pass on full rebuild.

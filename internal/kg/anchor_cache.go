@@ -22,14 +22,15 @@ type persistedAnchorStore struct {
 
 var anchorDiskMu sync.Mutex
 
-func anchorPromptKey(kind, model string, dim int, prompts []string) string {
+func anchorPromptKey(kind string, cfg Config, prompts []string) string {
+	mode, model, dim, _ := effectiveEmbedIdentity(cfg)
 	h := sha256.New()
 	for _, p := range prompts {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
 	sum := hex.EncodeToString(h.Sum(nil))[:16]
-	return kind + "|" + strings.TrimSpace(model) + "|" + strconv.Itoa(dim) + "|" + sum
+	return kind + "|" + mode + ":" + strings.TrimSpace(model) + "|" + strconv.Itoa(dim) + "|" + sum
 }
 
 func loadPersistedAnchors(storePath, key string, expectedKeys int) (map[string][]float64, bool) {

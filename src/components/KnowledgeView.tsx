@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+	AlertTriangle,
 	Loader2,
 	Network,
 	RefreshCw,
@@ -7,6 +8,7 @@ import {
 	Settings2,
 	Sparkles,
 	Square,
+	Trash2,
 	X,
 } from "lucide-react";
 
@@ -41,6 +43,7 @@ export function KnowledgeView({
 	const [status, setStatus] = useState<KGStatus | null>(null);
 	const [loadingStatus, setLoadingStatus] = useState(true);
 	const [savingCfg, setSavingCfg] = useState(false);
+	const [clearingStore, setClearingStore] = useState(false);
 	const [cfgDraft, setCfgDraft] = useState<KGConfig | null>(null);
 	const [notice, setNotice] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
@@ -173,14 +176,25 @@ export function KnowledgeView({
 			if (seq !== statusSeqRef.current) return;
 			setStatus(next);
 			setCfgDraft(next.config);
-			setNotice({
-				tone: "ok",
-				text: next.config.enabled
-					? next.endpointHealthy
-						? `配置已保存 · RelateDB 已就绪 · WeMM-Omni 在线 (${next.endpointLatencyMs ?? 0}ms)`
-						: "配置已保存 · RelateDB 已就绪（向量服务暂不可达，已启用全文降级）"
-					: "已关闭本地知识图谱（已释放内存）",
-			});
+			if (next.indexMismatch) {
+				setNotice({
+					tone: "err",
+					text: next.indexMismatchReason || "配置已保存，但现有图谱向量索引与新模型/维度不兼容，请清空并全量重建",
+				});
+			} else {
+				setNotice({
+					tone: "ok",
+					text: next.config.enabled
+						? next.state === "empty"
+							? next.endpointHealthy
+								? `配置已保存 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms) · 图谱当前为空，点击「增量同步」即可按新配置新建`
+								: "配置已保存 · 图谱当前为空（点击「增量同步」即可按新配置新建）"
+							: next.endpointHealthy
+								? `配置已保存 · RelateDB 已就绪 · 向量服务在线 (${next.endpointLatencyMs ?? 0}ms)`
+								: "配置已保存 · RelateDB 已就绪（向量服务暂不可达，已启用全文降级）"
+						: "已关闭本地知识图谱（已释放内存）",
+				});
+			}
 		} catch (e) {
 			setNotice({ tone: "err", text: `保存配置失败: ${String(e)}` });
 		} finally {
@@ -214,11 +228,43 @@ export function KnowledgeView({
 	};
 
 	const handleStartSync = async (fullRebuild = false) => {
-		setNotice({ tone: "info", text: fullRebuild ? "正在启动全量重建图谱与向量索引…" : "正在启动增量图谱与多模态同步…" });
+		setNotice({ tone: "info", text: fullRebuild ? "正在清空旧图谱与向量并启动全量重建…" : "正在启动增量图谱与多模态同步…" });
 		try {
+			if (fullRebuild) {
+				if (cfgDraft) {
+					const saved = await NativeService.saveKGConfig({ ...cfgDraft, enabled: true });
+					setStatus(saved);
+					setCfgDraft(saved.config);
+				}
+				setIntel(null);
+				intelLoadedKeyRef.current = "";
+			}
 			await NativeService.startKGSync(fullRebuild);
+			if (fullRebuild) {
+				void loadStatus(false);
+			}
 		} catch (e) {
-			setNotice({ tone: "err", text: `启动同步失败: ${String(e)}` });
+			setNotice({ tone: "err", text: `${fullRebuild ? "全量重建" : "启动同步"}失败: ${String(e)}` });
+		}
+	};
+
+	const handleClearStore = async () => {
+		setClearingStore(true);
+		setNotice({ tone: "info", text: "正在停止图谱引擎并清空图数据、向量索引与洞察缓存…" });
+		try {
+			const next = await NativeService.clearKGStore();
+			setStatus(next);
+			setCfgDraft(next.config);
+			setIntel(null);
+			intelLoadedKeyRef.current = "";
+			setNotice({
+				tone: "ok",
+				text: "已彻底清空图谱数据、向量索引与衍生洞察缓存（本地 AI 模型与企微原文已保留），可随时重新同步构建",
+			});
+		} catch (e) {
+			setNotice({ tone: "err", text: `清空图谱失败: ${String(e)}` });
+		} finally {
+			setClearingStore(false);
 		}
 	};
 
@@ -258,7 +304,15 @@ export function KnowledgeView({
 										isReady ? "bg-[#10b981]" : status?.state === "error" ? "bg-[#ef4444]" : "bg-[#9ca3af]"
 									}`}
 								/>
-								{isReady ? "RelateDB 就绪" : status?.state === "starting" ? "启动中" : status?.state === "error" ? "异常" : "未启用"}
+								{isReady
+									? "RelateDB 就绪"
+									: status?.state === "starting"
+										? "启动中"
+										: status?.state === "empty"
+											? "已清空（待同步）"
+											: status?.state === "error"
+												? "异常"
+												: "未启用"}
 							</span>
 							{status?.endpointHealthy && (
 								<span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[#eff6ff] text-[#2563eb]">
@@ -313,11 +367,22 @@ export function KnowledgeView({
 							<Square className="w-3 h-3 fill-current" />
 							停止 ({status?.sync.percent ?? 0}%)
 						</button>
+					) : status?.indexMismatch ? (
+						<button
+							type="button"
+							disabled={clearingStore}
+							onClick={() => void handleStartSync(true)}
+							className="h-8 px-3 rounded-lg bg-[#d97706] hover:bg-[#b45309] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+						>
+							<RefreshCw className="w-3.5 h-3.5" />
+							清空并重建
+						</button>
 					) : (
 						<button
 							type="button"
+							disabled={clearingStore}
 							onClick={() => void handleStartSync(false)}
-							className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+							className="h-8 px-3 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[12px] font-medium flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
 						>
 							<RefreshCw className="w-3.5 h-3.5" />
 							增量同步
@@ -342,6 +407,44 @@ export function KnowledgeView({
 						{status.sync.total > 0 ? `${status.sync.done}/${status.sync.total} · ` : ""}
 						{status.sync.percent}%
 					</span>
+				</div>
+			)}
+
+			{/* Vector Index Mismatch Banner */}
+			{status?.indexMismatch && !isSyncing && (
+				<div className="px-5 py-2.5 bg-[#fffbeb] border-b border-[#fde68a] flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#92400e]">
+					<div className="flex items-start gap-2 min-w-0 flex-1">
+						<AlertTriangle className="w-4 h-4 text-[#d97706] shrink-0 mt-0.5" />
+						<div className="space-y-0.5 min-w-0">
+							<div className="font-medium text-[#78350f]">
+								现有图谱向量索引与当前模型/维度不兼容，需清空后重建
+							</div>
+							<div className="text-[11.5px] text-[#92400e]">
+								{status.indexMismatchReason}
+								{status.indexedEmbedSpec ? `（当前库：${status.indexedEmbedSpec}）` : ""}
+							</div>
+						</div>
+					</div>
+					<div className="flex items-center gap-2 shrink-0">
+						<button
+							type="button"
+							disabled={clearingStore}
+							onClick={() => void handleClearStore()}
+							className="h-7 px-2.5 rounded-md border border-[#f59e0b] bg-white hover:bg-[#fef3c7] disabled:opacity-50 text-[#92400e] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+						>
+							{clearingStore ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+							仅清空图谱与向量
+						</button>
+						<button
+							type="button"
+							disabled={clearingStore}
+							onClick={() => void handleStartSync(true)}
+							className="h-7 px-3 rounded-md bg-[#d97706] hover:bg-[#b45309] disabled:opacity-50 text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+						>
+							<RefreshCw className="w-3 h-3" />
+							清空并全量重建
+						</button>
+					</div>
 				</div>
 			)}
 
@@ -399,8 +502,10 @@ export function KnowledgeView({
 						status={status}
 						cfgDraft={cfgDraft}
 						savingCfg={savingCfg}
+						clearingStore={clearingStore}
 						onChangeDraft={setCfgDraft}
 						onSaveConfig={(ov) => void handleSaveConfig(ov)}
+						onClearStore={() => void handleClearStore()}
 						onFullRebuild={() => void handleStartSync(true)}
 						onRotateMCPToken={() => void handleRotateMCPToken()}
 						onRefreshStatus={() => void loadStatus(false)}

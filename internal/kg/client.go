@@ -135,20 +135,98 @@ func (c *relateClient) Checkpoint(ctx context.Context) error {
 	return err
 }
 
-// errDimensionMismatch signals that the existing RelateDB vector indexes were created with a different dimension.
-var errDimensionMismatch = errors.New("vector dimension mismatch")
+// ErrIndexMismatch signals that the existing RelateDB vector indexes were created with a different dimension or embedding model.
+var ErrIndexMismatch = errors.New("vector index mismatch")
 
-// EnsureSchema installs idempotent v2 constraints, range indexes, fulltext indexes,
-// and FLOAT16 cosine vector indexes (with pre-filter WITH properties) for WeMemo.
-func (c *relateClient) EnsureSchema(ctx context.Context, dim int) error {
+type schemaMeta struct {
+	IndexedSpec    string
+	Mismatch       bool
+	MismatchReason string
+}
+
+// effectiveEmbedIdentity returns the canonical embedding space identifier (mode, model, dim, spec).
+// Keeping local mode decoupled from cfg.Model prevents remote model names from leaking into local caches or schema checks.
+func effectiveEmbedIdentity(cfg Config) (mode, model string, dim int, spec string) {
+	mode = strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
+	if mode != "local" {
+		mode = "remote"
+	}
+	dim = cfg.Dimensions
 	if dim <= 0 {
 		dim = 512
 	}
-	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'schema'}) RETURN m.dimensions AS dim", nil); err == nil && len(qr.Rows) > 0 {
-		if prevDim := asInt(qr.Rows[0]["dim"]); prevDim > 0 && prevDim != dim {
-			return fmt.Errorf("%w: 图谱已使用 %d 维向量索引，当前配置为 %d 维；请改回 %d 维或执行「全量重建」", errDimensionMismatch, prevDim, dim, prevDim)
+	if mode == "local" {
+		model = "WeMM-Embedding-Omni-0.9B-GGUF"
+	} else {
+		model = strings.TrimSpace(cfg.Model)
+		if model == "" {
+			model = "WeMM-Embedding-Omni-3B"
 		}
 	}
+	spec = fmt.Sprintf("%s:%s:%d", mode, model, dim)
+	return mode, model, dim, spec
+}
+
+// EnsureSchema installs idempotent v2 constraints, range indexes, fulltext indexes,
+// and FLOAT16 cosine vector indexes (with pre-filter WITH properties) for WeMemo,
+// and verifies vector dimension + embedding-model compatibility against any existing data.
+func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta, error) {
+	curMode, curModel, dim, curSpec := effectiveEmbedIdentity(cfg)
+
+	var (
+		prevDim   int
+		prevSpec  string
+		prevMode  string
+		prevModel string
+		hasData   bool
+	)
+	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'schema'}) RETURN m.dimensions AS dim, COALESCE(m.embed_mode, '') AS mode, COALESCE(m.embed_model, '') AS model, COALESCE(m.embed_spec, '') AS spec", nil); err == nil && len(qr.Rows) > 0 {
+		prevDim = asInt(qr.Rows[0]["dim"])
+		prevMode = strings.TrimSpace(asString(qr.Rows[0]["mode"]))
+		prevModel = strings.TrimSpace(asString(qr.Rows[0]["model"]))
+		prevSpec = strings.TrimSpace(asString(qr.Rows[0]["spec"]))
+	}
+	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN COALESCE(m.last_lid, 0) AS lid", nil); err == nil && len(qr.Rows) > 0 {
+		hasData = asInt64(qr.Rows[0]["lid"]) > 0
+	}
+
+	if prevDim > 0 && prevDim != dim {
+		if prevSpec == "" {
+			if prevMode != "" && prevModel != "" {
+				prevSpec = fmt.Sprintf("%s:%s:%d", prevMode, prevModel, prevDim)
+			} else {
+				prevSpec = fmt.Sprintf("旧版索引:%d维", prevDim)
+			}
+		}
+		reason := fmt.Sprintf("当前图谱向量索引为 %s（%d 维），与新配置 %s（%d 维）不兼容；请先清空图谱与向量后重建", prevSpec, prevDim, curSpec, dim)
+		return schemaMeta{
+			IndexedSpec:    prevSpec,
+			Mismatch:       true,
+			MismatchReason: reason,
+		}, fmt.Errorf("%w: %s", ErrIndexMismatch, reason)
+	}
+
+	// Same dimension, but check if existing data was embedded by a different model/mode.
+	if prevDim == dim && hasData {
+		if prevSpec != "" && prevSpec != curSpec {
+			reason := fmt.Sprintf("当前图谱已有向量由 %s 生成，与当前配置 %s 向量空间不兼容；已暂停增量混合写入，请清空并全量重建", prevSpec, curSpec)
+			return schemaMeta{
+				IndexedSpec:    prevSpec,
+				Mismatch:       true,
+				MismatchReason: reason,
+			}, nil
+		}
+		if prevSpec == "" && curMode == "local" {
+			legacySpec := fmt.Sprintf("remote(旧版):%d维", prevDim)
+			reason := fmt.Sprintf("当前图谱已有向量由旧版云端服务（%d 维）生成，与本地 0.9B 向量空间不兼容；已暂停增量混合写入，请清空并全量重建", prevDim)
+			return schemaMeta{
+				IndexedSpec:    legacySpec,
+				Mismatch:       true,
+				MismatchReason: reason,
+			}, nil
+		}
+	}
+
 	ddls := []string{
 		"CREATE CONSTRAINT dept_id_uniq IF NOT EXISTS FOR (d:Department) REQUIRE d.dept_id IS UNIQUE",
 		"CREATE CONSTRAINT person_uid_uniq IF NOT EXISTS FOR (p:Person) REQUIRE p.uid IS UNIQUE",
@@ -182,14 +260,17 @@ func (c *relateClient) EnsureSchema(ctx context.Context, dim int) error {
 	}
 	for _, ddl := range ddls {
 		if _, err := c.Query(ctx, ddl, nil); err != nil {
-			return fmt.Errorf("KG schema DDL 失败 (%s): %w", ddl, err)
+			return schemaMeta{}, fmt.Errorf("KG schema DDL 失败 (%s): %w", ddl, err)
 		}
 	}
-	_, _ = c.Query(ctx, "MERGE (m:SyncMeta {key: 'schema'}) SET m.dimensions = $dim, m.schema_version = $ver", map[string]any{
-		"dim": dim,
-		"ver": kgSchemaVersion,
+	_, _ = c.Query(ctx, "MERGE (m:SyncMeta {key: 'schema'}) SET m.dimensions = $dim, m.schema_version = $ver, m.embed_mode = $mode, m.embed_model = $model, m.embed_spec = $spec", map[string]any{
+		"dim":   dim,
+		"ver":   kgSchemaVersion,
+		"mode":  curMode,
+		"model": curModel,
+		"spec":  curSpec,
 	})
-	return nil
+	return schemaMeta{IndexedSpec: curSpec}, nil
 }
 
 // RelateDB follows Neo4j's vector similarity convention: `score = (1 + cos) / 2` in [0, 1].

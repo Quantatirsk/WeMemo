@@ -37,8 +37,10 @@ export interface SettingsMCPPanelProps {
   status: KGStatus | null;
   cfgDraft: KGConfig | null;
   savingCfg: boolean;
+  clearingStore?: boolean;
   onChangeDraft: (next: KGConfig) => void;
   onSaveConfig: (override?: KGConfig) => void;
+  onClearStore: () => void;
   onFullRebuild: () => void;
   onRotateMCPToken: () => void;
   onRefreshStatus?: () => void;
@@ -49,8 +51,10 @@ export function SettingsMCPPanel({
   status,
   cfgDraft,
   savingCfg,
+  clearingStore = false,
   onChangeDraft,
   onSaveConfig,
+  onClearStore,
   onFullRebuild,
   onRotateMCPToken,
   onRefreshStatus,
@@ -58,6 +62,7 @@ export function SettingsMCPPanel({
 }: SettingsMCPPanelProps) {
   const [mcpClientTab, setMcpClientTab] = useState<MCPClientKind>("metaagent");
   const [copiedId, setCopiedId] = useState<string>("");
+  const [confirmStoreAction, setConfirmStoreAction] = useState<null | "clear" | "rebuild">(null);
   const [showAPIKey, setShowAPIKey] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [testingMCP, setTestingMCP] = useState(false);
@@ -556,6 +561,103 @@ export function SettingsMCPPanel({
           </label>
         </div>
 
+        {/* Graph & Vector Store Maintenance */}
+        <div className="rounded-lg border border-[#e5e7eb] bg-[#f9fafb] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5 text-[11.5px] text-[#4b5563]">
+              <div className="text-[12.5px] font-medium text-[#111827] flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-[#2683f5]" />
+                图谱与向量数据管理
+                {status?.indexedEmbedSpec && (
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-[#e5e7eb] font-mono text-[10.5px] text-[#4b5563]">
+                    {status.indexedEmbedSpec}
+                  </span>
+                )}
+              </div>
+              <div>
+                当前存储：{formatBytes(status?.counts.storeBytes ?? 0)}
+                {status?.counts
+                  ? ` · 人物 ${status.counts.persons} · 对话段 ${status.counts.episodes} (${status.counts.embeddedEpisodes} 向量) · 媒体向量 ${
+                      status.counts.embeddedImages + status.counts.embeddedAudios + status.counts.embeddedVideos
+                    } · 文档切片 ${status.counts.docUnits}`
+                  : ""}
+              </div>
+              <div className="text-[#6b7280]">
+                清空或重建仅移除 RelateDB 图数据、向量索引与衍生洞察缓存，不删除企微聊天记录原文与已下载的本地 AI 模型。
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {confirmStoreAction === "clear" ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={clearingStore || Boolean(status?.sync?.running)}
+                    onClick={() => {
+                      setConfirmStoreAction(null);
+                      onClearStore();
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[#dc2626] hover:bg-[#b91c1c] disabled:opacity-50 text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {clearingStore && <Loader2 className="w-3 h-3 animate-spin" />}
+                    确认仅清空
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmStoreAction(null)}
+                    className="h-7 px-2 rounded-md border border-[#d1d5db] bg-white hover:bg-[#f3f4f6] text-[#4b5563] text-[11.5px] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                </>
+              ) : confirmStoreAction === "rebuild" ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={clearingStore || Boolean(status?.sync?.running)}
+                    onClick={() => {
+                      setConfirmStoreAction(null);
+                      onFullRebuild();
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[#d97706] hover:bg-[#b45309] disabled:opacity-50 text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    确认清空并全量重建
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmStoreAction(null)}
+                    className="h-7 px-2 rounded-md border border-[#d1d5db] bg-white hover:bg-[#f3f4f6] text-[#4b5563] text-[11.5px] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={clearingStore || Boolean(status?.sync?.running)}
+                    onClick={() => setConfirmStoreAction("clear")}
+                    className="h-8 px-3 rounded-lg border border-[#fecaca] bg-white hover:bg-[#fef2f2] disabled:opacity-50 text-[#b91c1c] text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {clearingStore ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    仅清空图谱与向量
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingStore || Boolean(status?.sync?.running)}
+                    onClick={() => setConfirmStoreAction("rebuild")}
+                    className="h-8 px-3 rounded-lg border border-[#fcd34d] bg-white hover:bg-[#fffbeb] disabled:opacity-50 text-[#b45309] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    清空并全量重建
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
         <div className="pt-2 flex items-center justify-between gap-2 border-t border-[#f3f4f6]">
           <div className="text-[11.5px] text-[#6b7280] space-y-0.5">
             <div>
@@ -570,7 +672,7 @@ export function SettingsMCPPanel({
                   ? ` · PDF 视觉渲染 (${status.pdfRenderer})`
                   : " · 未检测到内置渲染器"}
             </div>
-            {status?.config?.enabled && (status.config.autoSyncMinutes ?? 30) > 0 && (
+            {status?.config?.enabled && (status.config.autoSyncMinutes ?? 30) > 0 && !status?.indexMismatch && (
               <div className="text-[#2563eb]">
                 定时自动增量：每 {status.config.autoSyncMinutes} 分钟检查新消息与新缓存文件
                 {status.nextAutoSyncText ? ` · 下次检查 ${status.nextAutoSyncText}` : ""}
@@ -586,13 +688,6 @@ export function SettingsMCPPanel({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onFullRebuild}
-              className="h-8 px-3 rounded-lg border border-[#e5e7eb] text-[12px] text-[#4b5563] hover:bg-[#f3f4f6] cursor-pointer"
-            >
-              全量重建
-            </button>
             <button
               type="button"
               disabled={savingCfg}
