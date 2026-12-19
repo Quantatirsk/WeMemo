@@ -1076,12 +1076,19 @@ func embedPendingEpisodes(
 		`)
 	}
 
-	for start := 0; start < len(textItems); start += embedTextBatch {
+	textBatch := embedTextBatch
+	imgWorkers := embedWorkers
+	if embedder.IsManagedLocal() {
+		textBatch = 8
+		imgWorkers = 2
+	}
+
+	for start := 0; start < len(textItems); start += textBatch {
 		if ctx.Err() != nil {
 			_ = flushEpisodeVecs()
 			return "", ctx.Err()
 		}
-		end := min(start+embedTextBatch, len(textItems))
+		end := min(start+textBatch, len(textItems))
 		batch := textItems[start:end]
 		texts := make([]string, len(batch))
 		for i, b := range batch {
@@ -1117,7 +1124,7 @@ func embedPendingEpisodes(
 				break
 			}
 			chunkEnd := min(chunkStart+embedFlushChunk, len(mixedItems))
-			sem := make(chan struct{}, embedWorkers)
+			sem := make(chan struct{}, imgWorkers)
 			var wg sync.WaitGroup
 			for _, item := range mixedItems[chunkStart:chunkEnd] {
 				if ctx.Err() != nil {
@@ -1163,6 +1170,27 @@ func embedPendingAssets(
 	emit progressEmitter,
 ) error {
 	allowedMods := allowedAssetModalities(cfg)
+	isLocal := embedder.IsManagedLocal()
+	isLlama := embedder.IsLlamaProto(ctx)
+	if isLlama {
+		filtered := make([]string, 0, len(allowedMods))
+		for _, m := range allowedMods {
+			if m == "audio" || m == "video" {
+				continue
+			}
+			filtered = append(filtered, m)
+		}
+		allowedMods = filtered
+	}
+
+	var minImgTS int64
+	if isLocal && cfg.LocalRecentDays >= 0 {
+		days := cfg.LocalRecentDays
+		if days == 0 {
+			days = 365
+		}
+		minImgTS = time.Now().AddDate(0, 0, -days).Unix()
+	}
 
 	pendingAssetsRes, err := client.Query(ctx, `
 		MATCH (a:Asset)
@@ -1171,12 +1199,14 @@ func embedPendingAssets(
 		  AND a.modality IN $mods
 		  AND (a.modality = 'file'
 		       OR (a.modality = 'audio' AND COALESCE(a.audio_wav_path, '') <> '')
-		       OR (a.modality IN ['image', 'video'] AND COALESCE(a.local_path, '') <> ''))
+		       OR (a.modality = 'video' AND COALESCE(a.local_path, '') <> '')
+		       OR (a.modality = 'image' AND COALESCE(a.local_path, '') <> ''
+		           AND ($min_img_ts = 0 OR COALESCE(a.send_time, 0) >= $min_img_ts OR COALESCE(a.is_favorited, false) = true)))
 		RETURN a.asset_id AS asset_id, a.modality AS modality, a.local_path AS local_path,
 		       a.audio_wav_path AS audio_wav_path, a.file_name AS file_name,
 		       a.context_text AS context_text, a.conv_title AS conv_title
 		ORDER BY a.send_time DESC
-	`, map[string]any{"mods": allowedMods})
+	`, map[string]any{"mods": allowedMods, "min_img_ts": minImgTS})
 	if err != nil {
 		return fmt.Errorf("查询待编码媒体资产失败: %w", err)
 	}
@@ -1203,9 +1233,13 @@ func embedPendingAssets(
 			assetVecRows = make([]map[string]any, 0, len(chunkRows))
 			failedIDs    = make([]map[string]any, 0, 8)
 			aMu          sync.Mutex
-			sem          = make(chan struct{}, embedWorkers)
+			assetWorkers = embedWorkers
 			wg           sync.WaitGroup
 		)
+		if isLocal {
+			assetWorkers = 2
+		}
+		sem := make(chan struct{}, assetWorkers)
 
 		for _, row := range chunkRows {
 			if ctx.Err() != nil {
@@ -1235,7 +1269,11 @@ func embedPendingAssets(
 					if localPath == "" {
 						permanent = true
 					} else {
-						vec, eerr = embedder.EmbedImageFile(ctx, localPath, "")
+						fused := ""
+						if isLlama {
+							fused = truncateRunes(strings.TrimSpace(convTitle+" "+ctxText), 160)
+						}
+						vec, eerr = embedder.EmbedImageFile(ctx, localPath, fused)
 					}
 				case "audio":
 					if wavPath == "" {

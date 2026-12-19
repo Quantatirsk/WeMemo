@@ -24,9 +24,10 @@ type Manager struct {
 	mu     sync.Mutex // guards state fields and active process pointers
 
 	baseDir     string
-	ds          DataSource
-	onProgress  func(SyncProgress)
-	cfg         Config
+	ds             DataSource
+	onProgress     func(SyncProgress)
+	onLocalInstall func(LocalAIInstallProgress)
+	cfg            Config
 	relateBin   string
 	relateVer   string
 	anydocBin   string
@@ -39,11 +40,16 @@ type Manager struct {
 	lastErr     string
 	mcpErr      string
 
-	proc     *serveProcess
-	mcpProc  *serveProcess // private ephemeral --read-only[=live] --safe follower with RELATE_AUTH
-	mcpGate  *mcpProxy     // hardened loopback proxy enforcing Host, no-Origin, and Bearer token
-	embedder *embedClient
-	cache    *analyticsCache
+	proc        *serveProcess
+	mcpProc     *serveProcess // private ephemeral --read-only[=live] --safe follower with RELATE_AUTH
+	mcpGate     *mcpProxy     // hardened loopback proxy enforcing Host, no-Origin, and Bearer token
+	embedder    *embedClient
+	localRunner *localEmbedRunner
+	cache       *analyticsCache
+
+	localInstallMu     sync.Mutex
+	localInstall       LocalAIInstallProgress
+	localInstallCancel context.CancelFunc
 
 	anchorMu     sync.Mutex
 	anchorKey    string
@@ -79,6 +85,7 @@ type ManagerOptions struct {
 	DataSource               DataSource
 	InitialConfig            Config
 	OnSyncProgress           func(SyncProgress)
+	OnLocalInstallProgress   func(LocalAIInstallProgress)
 	DisableAutoSync          bool
 	AutoSyncInitialDelay     time.Duration
 	AutoSyncIntervalOverride time.Duration
@@ -104,10 +111,11 @@ func NewManager(opts ManagerOptions) *Manager {
 		anydocVer = docindex.ProbeAnydocVersion(context.Background(), anydocBin)
 	}
 	pdfRend := docindex.DetectPDFRenderer()
-	return &Manager{
+	m := &Manager{
 		baseDir:          baseDir,
 		ds:               opts.DataSource,
 		onProgress:       opts.OnSyncProgress,
+		onLocalInstall:   opts.OnLocalInstallProgress,
 		cfg:              cfg,
 		relateBin:        bin,
 		relateVer:        ver,
@@ -115,12 +123,62 @@ func NewManager(opts ManagerOptions) *Manager {
 		anydocVer:        anydocVer,
 		pdfRenderer:      pdfRend,
 		state:            "disabled",
-		embedder:         newEmbedClient(cfg),
+		localRunner:      newLocalEmbedRunner(platform.LocalAIDir(), cfg.LocalModelDir),
 		syncState:        SyncProgress{Stage: "idle", StageLabel: "未开始同步"},
+		localInstall:     LocalAIInstallProgress{Stage: "idle", StageLabel: "未开始下载"},
 		disableAutoSync:  opts.DisableAutoSync,
 		autoInitialDelay: opts.AutoSyncInitialDelay,
 		autoIntervalTest: opts.AutoSyncIntervalOverride,
 	}
+	m.embedder = m.buildEmbedClient(cfg)
+	return m
+}
+
+func (m *Manager) buildEmbedClient(cfg Config) *embedClient {
+	if cfg.EmbedMode == platform.KGEmbedModeLocal && m.localRunner != nil {
+		m.localRunner.SetCustomModelDir(cfg.LocalModelDir)
+		dim := cfg.Dimensions
+		if dim <= 0 || dim > 1024 {
+			dim = 512
+		}
+		ec := newEmbedClient(Config{
+			Model:      "WeMM-Embedding-Omni-0.9B-GGUF",
+			Dimensions: dim,
+		})
+		ec.forceLlama = true
+		ec.wakeFn = m.localRunner.EnsureRunning
+		ec.probeFn = func(ctx context.Context, wake bool) probeResult {
+			st := m.localRunner.Status(m.localInstallSnapshot())
+			if !st.Supported {
+				return probeResult{Error: st.UnsupportedNote}
+			}
+			if !st.Ready {
+				return probeResult{Error: "尚未下载本地引擎或 0.9B 模型，请先点击一键安装"}
+			}
+			if !wake {
+				return probeResult{
+					Healthy:   true,
+					ModelName: fmt.Sprintf("WeMM-0.9B-Q6_K (%s)", st.AccelMode),
+					LatencyMs: 0,
+				}
+			}
+			t0 := time.Now()
+			if _, _, err := m.localRunner.EnsureRunning(ctx); err != nil {
+				return probeResult{LatencyMs: time.Since(t0).Milliseconds(), Error: err.Error()}
+			}
+			if _, err := ec.EmbedText(ctx, "ping"); err != nil {
+				return probeResult{LatencyMs: time.Since(t0).Milliseconds(), Error: err.Error()}
+			}
+			after := m.localRunner.Status(m.localInstallSnapshot())
+			return probeResult{
+				Healthy:   true,
+				ModelName: fmt.Sprintf("WeMM-0.9B-Q6_K (%s)", after.AccelMode),
+				LatencyMs: time.Since(t0).Milliseconds(),
+			}
+		}
+		return ec
+	}
+	return newEmbedClient(cfg)
 }
 
 // OpenLive attaches the KG Manager to a live WeCom profile. If cfg.Enabled is false, it stays dormant (0 MiB RAM).
@@ -171,7 +229,8 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) error {
 
 	m.mu.Lock()
 	m.cfg = norm
-	m.embedder = newEmbedClient(norm)
+	m.embedder = m.buildEmbedClient(norm)
+	m.InvalidateProbeCache()
 	if !norm.Enabled {
 		m.state = "disabled"
 		m.lastErr = ""
@@ -434,6 +493,9 @@ func (m *Manager) stopProcs(checkpoint bool) {
 	if proc != nil {
 		proc.Stop(checkpoint)
 	}
+	if m.localRunner != nil {
+		m.localRunner.Stop()
+	}
 }
 
 // Close cancels any active sync, checkpoints the live store, and terminates child processes cleanly.
@@ -441,6 +503,7 @@ func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
+	_ = m.CancelLocalAIInstall()
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 
@@ -493,6 +556,11 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 	m.syncMu.Lock()
 	st.Sync = m.syncState
 	m.syncMu.Unlock()
+
+	if m.localRunner != nil {
+		loc := m.localRunner.Status(m.localInstallSnapshot())
+		st.LocalAI = &loc
+	}
 
 	if st.StorePath != "" {
 		st.Counts.StoreBytes = dirOrFileSize(st.StorePath)
@@ -1171,6 +1239,9 @@ func (m *Manager) ProbeEmbeddingFast(ctx context.Context) (kgState string, embed
 	state := m.state
 	emb := m.embedder
 	endpoint := m.cfg.Endpoint
+	if m.cfg.EmbedMode == platform.KGEmbedModeLocal {
+		endpoint = "local://" + m.cfg.LocalModelDir
+	}
 	m.mu.Unlock()
 	if state != "ready" || emb == nil {
 		return state, false
@@ -1304,6 +1375,127 @@ func (m *Manager) TestMCP(ctx context.Context) MCPProbeResp {
 		return MCPProbeResp{ReadOnly: true, Tools: []MCPToolInfo{}, Error: mcpErr}
 	}
 	return probeMCPServer(ctx, mcpURL, mcpToken)
+}
+
+func (m *Manager) localInstallSnapshot() LocalAIInstallProgress {
+	m.localInstallMu.Lock()
+	defer m.localInstallMu.Unlock()
+	return m.localInstall
+}
+
+func (m *Manager) emitLocalInstall(p LocalAIInstallProgress) {
+	m.localInstallMu.Lock()
+	m.localInstall = p
+	cb := m.onLocalInstall
+	m.localInstallMu.Unlock()
+	if cb != nil {
+		cb(p)
+	}
+}
+
+// StartLocalAIInstall downloads the pinned llama-server runtime (Cloudflare R2) and
+// WeMM-Embedding-Omni-0.9B-GGUF (Q6_K + mmproj.gguf from ModelScope) with resumable progress.
+func (m *Manager) StartLocalAIInstall(_ context.Context) error {
+	if m == nil {
+		return errors.New("知识图谱未初始化")
+	}
+	m.localInstallMu.Lock()
+	if m.localInstall.Running {
+		m.localInstallMu.Unlock()
+		return errors.New("本地多模态引擎正在下载中，请稍候")
+	}
+	dlCtx, cancel := context.WithCancel(context.Background())
+	m.localInstallCancel = cancel
+	initProg := LocalAIInstallProgress{
+		Running:    true,
+		Stage:      "runtime",
+		StageLabel: "准备下载本地推理引擎与 WeMM-0.9B 模型",
+		Percent:    1,
+	}
+	m.localInstall = initProg
+	cb := m.onLocalInstall
+	m.localInstallMu.Unlock()
+	if cb != nil {
+		cb(initProg)
+	}
+
+	m.mu.Lock()
+	customDir := m.cfg.LocalModelDir
+	localRoot := platform.LocalAIDir()
+	if m.localRunner != nil && m.localRunner.localRoot != "" {
+		localRoot = m.localRunner.localRoot
+	}
+	m.mu.Unlock()
+
+	go func() {
+		defer func() {
+			m.localInstallMu.Lock()
+			m.localInstallCancel = nil
+			m.localInstallMu.Unlock()
+			cancel()
+		}()
+		err := installLocalAI(dlCtx, localRoot, customDir, func(p LocalAIInstallProgress) {
+			m.emitLocalInstall(p)
+		})
+		if err != nil {
+			stage := "error"
+			label := "下载失败"
+			if errors.Is(err, context.Canceled) {
+				stage = "canceled"
+				label = "已暂停下载（保留断点续传进度）"
+			}
+			m.emitLocalInstall(LocalAIInstallProgress{
+				Running:    false,
+				Stage:      stage,
+				StageLabel: label,
+				Error:      err.Error(),
+			})
+			return
+		}
+		m.InvalidateProbeCache()
+	}()
+	return nil
+}
+
+// CancelLocalAIInstall cancels an in-progress local AI download while preserving `.wememo.part` files for resume.
+func (m *Manager) CancelLocalAIInstall() error {
+	if m == nil {
+		return nil
+	}
+	m.localInstallMu.Lock()
+	cancel := m.localInstallCancel
+	m.localInstallMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// ClearLocalAI stops the managed llama-server, removes WeMemo's private runtime (~25 MB),
+// and optionally removes only the WeMM-0.9B-GGUF weights from the active/shared model cache.
+func (m *Manager) ClearLocalAI(deleteModel bool) error {
+	if m == nil {
+		return nil
+	}
+	_ = m.CancelLocalAIInstall()
+	m.CancelSyncAndWait()
+	if m.localRunner != nil {
+		m.localRunner.Stop()
+	}
+	m.mu.Lock()
+	customDir := m.cfg.LocalModelDir
+	localRoot := platform.LocalAIDir()
+	if m.localRunner != nil && m.localRunner.localRoot != "" {
+		localRoot = m.localRunner.localRoot
+	}
+	m.mu.Unlock()
+
+	if err := DeleteLocalAI(localRoot, customDir, deleteModel); err != nil {
+		return err
+	}
+	m.emitLocalInstall(LocalAIInstallProgress{Stage: "idle", StageLabel: "未开始下载"})
+	m.InvalidateProbeCache()
+	return nil
 }
 
 func dirOrFileSize(path string) int64 {

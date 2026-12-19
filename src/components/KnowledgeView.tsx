@@ -15,6 +15,7 @@ import {
 	NativeService,
 	type IntelligenceResp,
 	type KGConfig,
+	type LocalAIInstallProgress,
 	type Status as KGStatus,
 	type SyncProgress,
 } from "../mygo";
@@ -102,8 +103,27 @@ export function KnowledgeView({
 				void loadStatus(false);
 			}
 		});
+		const unsubLocal = events.kgLocalInstall.on((prog: LocalAIInstallProgress) => {
+			setStatus((prev) =>
+				prev && prev.localAi
+					? { ...prev, localAi: { ...prev.localAi, install: prog } }
+					: prev,
+			);
+			if (prog.running) return;
+			if (prog.stage === "done") {
+				setNotice({ tone: "ok", text: prog.stageLabel || "本地多模态引擎已安装就绪，可断网运行" });
+				void loadStatus(true);
+			} else if (prog.stage === "error") {
+				setNotice({ tone: "err", text: prog.error || "本地引擎下载失败" });
+				void loadStatus(false);
+			} else if (prog.stage === "canceled") {
+				setNotice({ tone: "info", text: "已暂停本地引擎下载，下次可断点续传" });
+				void loadStatus(false);
+			}
+		});
 		return () => {
 			unsub();
+			unsubLocal();
 		};
 	}, [loadStatus]);
 
@@ -383,6 +403,8 @@ export function KnowledgeView({
 						onSaveConfig={(ov) => void handleSaveConfig(ov)}
 						onFullRebuild={() => void handleStartSync(true)}
 						onRotateMCPToken={() => void handleRotateMCPToken()}
+						onRefreshStatus={() => void loadStatus(false)}
+						onNotice={setNotice}
 					/>
 				)}
 			</div>

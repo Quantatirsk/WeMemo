@@ -92,3 +92,61 @@ func (c *Controller) StartKGSync(ctx context.Context, fullRebuild bool) error {
 	}
 	return c.kgMgr.StartSync(ctx, fullRebuild)
 }
+
+// StartKGLocalInstall downloads the pinned llama-server runtime (Cloudflare R2) and
+// WeMM-Embedding-Omni-0.9B-GGUF (ModelScope) with resumable progress events.
+func (c *Controller) StartKGLocalInstall(ctx context.Context) error {
+	if c.kgMgr == nil {
+		return errors.New("知识图谱管理器未初始化")
+	}
+	return c.kgMgr.StartLocalAIInstall(ctx)
+}
+
+// CancelKGLocalInstall aborts an in-progress local AI runtime/model download (partial files stay resumable).
+func (c *Controller) CancelKGLocalInstall() error {
+	if c.kgMgr == nil {
+		return nil
+	}
+	return c.kgMgr.CancelLocalAIInstall()
+}
+
+// ImportKGLocalModelDir validates a user-chosen offline directory containing WeMM-0.9B GGUF weights,
+// persists EmbedMode="local" + LocalModelDir, and reloads the KG runtime.
+func (c *Controller) ImportKGLocalModelDir(ctx context.Context, dir string) (kg.Status, error) {
+	if c.kgMgr == nil {
+		return kg.Status{}, errors.New("知识图谱管理器未初始化")
+	}
+	if _, _, _, err := kg.ValidateLocalModelDir(dir); err != nil {
+		return c.kgMgr.Status(ctx, false), err
+	}
+	var updated kg.Config
+	if err := c.updateAppConfig(func(appCfg *platform.AppConfig) {
+		kcfg := appCfg.EffectiveKG()
+		kcfg.EmbedMode = platform.KGEmbedModeLocal
+		kcfg.LocalModelDir = dir
+		kcfg.Enabled = true
+		if kcfg.Dimensions <= 0 || kcfg.Dimensions > 1024 {
+			kcfg.Dimensions = platform.DefaultKGDimensions
+		}
+		appCfg.KG = &kcfg
+		updated = kcfg
+	}); err != nil {
+		return kg.Status{}, err
+	}
+	if err := c.kgMgr.Configure(ctx, updated); err != nil {
+		return c.kgMgr.Status(ctx, false), err
+	}
+	return c.kgMgr.Status(ctx, false), nil
+}
+
+// ClearKGLocalAI stops the local llama-server, deletes WeMemo's private runtime (~25 MB),
+// and optionally deletes the WeMM-0.9B-GGUF weights from the shared cache.
+func (c *Controller) ClearKGLocalAI(ctx context.Context, deleteModel bool) (kg.Status, error) {
+	if c.kgMgr == nil {
+		return kg.Status{}, errors.New("知识图谱管理器未初始化")
+	}
+	if err := c.kgMgr.ClearLocalAI(deleteModel); err != nil {
+		return c.kgMgr.Status(ctx, false), err
+	}
+	return c.kgMgr.Status(ctx, false), nil
+}

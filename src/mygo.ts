@@ -837,6 +837,9 @@ export interface JumpTarget {
 
 export interface KGConfig {
   enabled: boolean;
+  embedMode?: string;
+  localModelDir?: string;
+  localRecentDays?: number;
   endpoint: string;
   model: string;
   dimensions: number;
@@ -909,6 +912,37 @@ export interface LiveUpdate {
   lastRefreshUnix: number;
   lastRefreshText: string;
   counts: EngineCounts;
+}
+
+export interface LocalAIInstallProgress {
+  running: boolean;
+  stage: string;
+  stageLabel: string;
+  fileName?: string;
+  percent: number;
+  bytesDone: number;
+  bytesTotal: number;
+  speedBps: number;
+  detail?: string;
+  error?: string;
+}
+
+export interface LocalAIStatus {
+  supported: boolean;
+  unsupportedNote?: string;
+  runtimeInstalled: boolean;
+  runtimeVersion: string;
+  runtimePath?: string;
+  modelInstalled: boolean;
+  visionInstalled: boolean;
+  modelDir?: string;
+  modelFile?: string;
+  modelBytes: number;
+  ready: boolean;
+  running: boolean;
+  accelMode: string;
+  idleSleepMin: number;
+  install: LocalAIInstallProgress;
 }
 
 export interface LocationMeta {
@@ -1520,6 +1554,7 @@ export interface Status {
   endpointModel?: string;
   endpointLatencyMs?: number;
   endpointError?: string;
+  localAi?: LocalAIStatus;
   counts: Counts;
   sync: SyncProgress;
   nextAutoSyncText?: string;
@@ -1787,10 +1822,14 @@ export interface ZipListing {
 
 /** NativeService is the MyGo RPC and native-window adapter backed by session.Controller. */
 export const NativeService = {
+  /** CancelKGLocalInstall cancels an in-progress local AI download while preserving resumable `.part` files. */
+  cancelKGLocalInstall: bind<[], void>("NativeService.CancelKGLocalInstall", () => []),
   /** CancelKGSync cancels an active background KG sync job if running. */
   cancelKGSync: bind<[], void>("NativeService.CancelKGSync", () => []),
   /** CancelOpenExport cancels an active background open data export if running. */
   cancelOpenExport: bind<[], void>("NativeService.CancelOpenExport", () => []),
+  /** ClearKGLocalAI stops llama-server, deletes WeMemo's private runtime, and optionally deletes the shared WeMM-0.9B-GGUF weights. */
+  clearKGLocalAI: bind<[boolean], Status>("NativeService.ClearKGLocalAI", (deleteModel: boolean) => [deleteModel]),
   /** ClosePermissionGuide dismisses any active macOS floating permission guide panel. */
   closePermissionGuide: bind<[], void>("NativeService.ClosePermissionGuide", () => []),
   /**
@@ -1853,6 +1892,8 @@ export const NativeService = {
    * draggable app companion panel beside System Settings so users can drag 企微拾光.app directly into the list.
    */
   guideFullDiskAccess: bind<[], void>("NativeService.GuideFullDiskAccess", () => []),
+  /** ImportKGLocalModelDir validates and activates an offline local WeMM-0.9B-GGUF model directory. */
+  importKGLocalModelDir: bind<[string], Status>("NativeService.ImportKGLocalModelDir", (dir: string) => [dir]),
   /** InspectZip inspects a ZIP archive's Central Directory after validating localPath strictly inside the WeCom container. */
   inspectZip: bind<[string], ZipListing>("NativeService.InspectZip", (localPath: string) => [localPath]),
   /** JumpToChatWindow broadcasts a nav:jump event and focuses the main desktop window. */
@@ -1875,6 +1916,8 @@ export const NativeService = {
   openLocalFile: bind<[string], void>("NativeService.OpenLocalFile", (localPath: string) => [localPath]),
   /** OpenWeComContainerDir reveals the read-only WeCom container root directory in Finder / File Explorer. */
   openWeComContainerDir: bind<[], void>("NativeService.OpenWeComContainerDir", () => []),
+  /** PickKGLocalModelDir opens a native OS folder picker for selecting an offline WeMM-0.9B-GGUF model directory. */
+  pickKGLocalModelDir: bind<[], string>("NativeService.PickKGLocalModelDir", () => []),
   /** PickOpenExportDirectory opens a native OS folder picker for choosing an open data export output directory. */
   pickOpenExportDirectory: bind<[], string>("NativeService.PickOpenExportDirectory", () => []),
   /** QueryKGTopicDossier builds an on-demand cross-modal dossier (timeline, docs, images, media, experts) for any topic. */
@@ -1900,6 +1943,8 @@ export const NativeService = {
   searchKG: bind<[SearchReq], SearchResult>("NativeService.SearchKG", (req: SearchReq) => [req]),
   /** SearchMessages performs fast archive-wide message search across VMCONTENT_content and MESSAGE. */
   searchMessages: bind<[GlobalSearchReq], SearchHit[]>("NativeService.SearchMessages", (req: GlobalSearchReq) => [req]),
+  /** StartKGLocalInstall downloads the pinned llama-server runtime (Cloudflare R2) and WeMM-0.9B-GGUF model (ModelScope). */
+  startKGLocalInstall: bind<[], void>("NativeService.StartKGLocalInstall", () => []),
   /** StartKGSync begins an incremental (or full rebuild) graph & 5-modality vector synchronization job. */
   startKGSync: bind<[boolean], void>("NativeService.StartKGSync", (fullRebuild: boolean) => [fullRebuild]),
   /** StartOpenExport launches an asynchronous, cancellable open data export (JSONL / CSV / SQLite / viewer.html / media). */
@@ -1917,5 +1962,6 @@ export const events = {
   openexportProgress: event<OpenExportProgress>("openexport:progress"),
   permissionsChanged: event<MacPermissionsStatus>("permissions:changed"),
   kgProgress: event<SyncProgress>("kg:progress"),
+  kgLocalInstall: event<LocalAIInstallProgress>("kg:local-install"),
   glimmerEnriched: event<Archive>("glimmer:enriched"),
 } as const;

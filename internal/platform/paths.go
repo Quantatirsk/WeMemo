@@ -123,6 +123,12 @@ func KGDataDir() string {
 	return filepath.Join(appSupportDirFor(primarySupportDirName), "kg")
 }
 
+// LocalAIDir returns the persistent directory holding on-demand downloaded local
+// inference binaries (llama-server) and GGUF model weights (WeMM-Embedding-Omni-0.9B).
+func LocalAIDir() string {
+	return filepath.Join(appSupportDirFor(primarySupportDirName), "local-ai")
+}
+
 // DefaultExportRootDir returns the default cross-platform parent directory for HTML & open data exports.
 func DefaultExportRootDir() string {
 	if runtime.GOOS == "windows" {

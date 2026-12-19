@@ -3,6 +3,8 @@ package kg
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -1083,4 +1085,234 @@ func TestTopicDossierCypherEgoFilterAndOfflineAnchors(t *testing.T) {
 	if err != nil || len(loaded) != len(enterpriseArchetypes) {
 		t.Fatalf("offline resolveArchetypeAnchors failed: err=%v len=%d", err, len(loaded))
 	}
+}
+
+func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
+	// 1. Mock llama-server / Unsloth Desktop server exposing /props + /v1/embeddings
+	const marker = "<__media_test_123__>"
+	var gotTextPrompt string
+	var gotImgPrompt string
+	var gotImgDataLen int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/props":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"media_marker": marker,
+				"build_info":   "unsloth-studio/1.0",
+				"modalities":   map[string]any{"vision": true, "audio": false},
+			})
+		case "/v1/embeddings":
+			var body struct {
+				Input []any `json:"input"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if len(body.Input) == 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch v := body.Input[0].(type) {
+			case string:
+				gotTextPrompt = v
+			case map[string]any:
+				gotImgPrompt, _ = v["prompt_string"].(string)
+				if arr, ok := v["multimodal_data"].([]any); ok {
+					gotImgDataLen = len(arr)
+				}
+			}
+			vec := make([]float64, 1024)
+			vec[0] = 3.0
+			vec[1] = 4.0
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"index": 0, "embedding": vec}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ec := newEmbedClient(Config{Endpoint: srv.URL, Dimensions: 512})
+	if !ec.IsLlamaProto(context.Background()) {
+		t.Fatal("expected /props media_marker to auto-detect llama-server protocol")
+	}
+	if ec.SupportsAudio(context.Background()) {
+		t.Fatal("expected audio to be reported unsupported when modalities.audio=false")
+	}
+
+	tVec, err := ec.EmbedText(context.Background(), "审计整改清单")
+	if err != nil || len(tVec) != 512 {
+		t.Fatalf("EmbedText failed: err=%v len=%d", err, len(tVec))
+	}
+	if gotTextPrompt != "<|im_start|>user\n审计整改清单<|im_end|>" {
+		t.Fatalf("unexpected wrapped text prompt: %q", gotTextPrompt)
+	}
+
+	// Build minimal valid 2x2 PNG bytes in memory
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+	iVec, err := ec.EmbedImageBytes(context.Background(), pngBuf.Bytes(), "报销审批单")
+	if err != nil || len(iVec) != 512 {
+		t.Fatalf("EmbedImageBytes failed: err=%v len=%d", err, len(iVec))
+	}
+	wantImgPrompt := "<|im_start|>user\n<|vision_start|>" + marker + "<|vision_end|>\n报销审批单<|im_end|>"
+	if gotImgPrompt != wantImgPrompt || gotImgDataLen != 1 {
+		t.Fatalf("unexpected multimodal payload: prompt=%q dataLen=%d", gotImgPrompt, gotImgDataLen)
+	}
+
+	// 2. HTTP Range 206 resumable download + SHA-256 verification
+	payload := bytes.Repeat([]byte("wememo-r2-test-chunk-"), 2048)
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "test.bin", time.Now(), bytes.NewReader(payload))
+	}))
+	defer dlSrv.Close()
+
+	tmpDir := t.TempDir()
+	dest := filepath.Join(tmpDir, "test.bin")
+	// Pre-seed partial first half to verify Range 206 resume.
+	if err := os.WriteFile(dest+".wememo.part", payload[:len(payload)/2], 0o644); err != nil {
+		t.Fatalf("seed .wememo.part: %v", err)
+	}
+	if err := downloadWithResume(context.Background(), dlSrv.Client(), []string{dlSrv.URL + "/test.bin"}, dest, wantSHA, nil); err != nil {
+		t.Fatalf("downloadWithResume failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("resumed file mismatch: err=%v len=%d want=%d", err, len(gotBytes), len(payload))
+	}
+
+	// Verify DeleteLocalAI deletes only WeMM-0.9B files and preserves unrelated files in shared cache.
+	fakeRoot := t.TempDir()
+	fakeRT := filepath.Join(fakeRoot, "runtime", pinnedLlamaVersion)
+	fakeModelDir := filepath.Join(fakeRoot, "custom-models")
+	_ = os.MkdirAll(fakeRT, 0o755)
+	_ = os.MkdirAll(fakeModelDir, 0o755)
+	_ = os.WriteFile(filepath.Join(fakeRT, "llama-server"), []byte("bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(fakeModelDir, localWeMMLangFile), []byte("gguf"), 0o644)
+	_ = os.WriteFile(filepath.Join(fakeModelDir, "other-model.gguf"), []byte("keep"), 0o644)
+	if err := DeleteLocalAI(fakeRoot, fakeModelDir, true); err != nil {
+		t.Fatalf("DeleteLocalAI: %v", err)
+	}
+	if _, err := os.Stat(fakeRT); !os.IsNotExist(err) {
+		t.Fatal("expected private runtime dir to be removed")
+	}
+	if _, err := os.Stat(filepath.Join(fakeModelDir, "other-model.gguf")); err != nil {
+		t.Fatal("DeleteLocalAI must not delete unrelated models")
+	}
+
+	// 3. Verify all 5 desktop runtime specs & lean runtime file filter
+	for _, pair := range [][2]string{
+		{"darwin", "arm64"},
+		{"windows", "amd64"},
+		{"windows", "arm64"},
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+	} {
+		spec, ok := localRuntimeSpecFor(pair[0], pair[1])
+		if !ok || spec.ArchiveName == "" || len(spec.SHA256) != 64 {
+			t.Fatalf("invalid runtime spec for %v: ok=%v spec=%+v", pair, ok, spec)
+		}
+	}
+	if !shouldKeepLlamaRuntimeFile("llama-server.exe") || !shouldKeepLlamaRuntimeFile("ggml-vulkan.dll") || shouldKeepLlamaRuntimeFile("llama-cli.exe") {
+		t.Fatal("shouldKeepLlamaRuntimeFile filter mismatch")
+	}
+
+	// 4. Verify CPU fallback explicitly passes --device none so broken GPU/Vulkan drivers are bypassed.
+	cpuArgs, cpuMode := buildLocalLlamaArgs("/tmp/model.gguf", "/tmp/mmproj.gguf", 18080, false)
+	foundDevNone := false
+	for i := 0; i+1 < len(cpuArgs); i++ {
+		if cpuArgs[i] == "--device" && cpuArgs[i+1] == "none" {
+			foundDevNone = true
+			break
+		}
+	}
+	if cpuMode != "cpu" || !foundDevNone {
+		t.Fatalf("expected CPU fallback args (mode=cpu) to include --device none, got mode=%q args=%v", cpuMode, cpuArgs)
+	}
+
+	// 5. Concurrent SetCustomModelDir + Status race test (catches unlocked r.customDir access).
+	runner := newLocalEmbedRunner(t.TempDir(), "")
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(2)
+		dir := filepath.Join(tmpDir, "dir-"+string(rune('a'+i)))
+		go func(d string) {
+			defer wg.Done()
+			runner.SetCustomModelDir(d)
+		}(dir)
+		go func() {
+			defer wg.Done()
+			_ = runner.Status(LocalAIInstallProgress{})
+		}()
+	}
+	wg.Wait()
+
+	// 6. Transient network error in detectProtocol must NOT poison protoChecked cache.
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := deadSrv.URL
+	deadSrv.Close() // immediately unreachable
+	ecRetry := newEmbedClient(Config{Endpoint: deadURL, Model: "WeMM-0.9B", Dimensions: 512})
+	if isLlama, _, _, _ := ecRetry.detectProtocol(context.Background(), deadURL, ""); isLlama {
+		t.Fatal("expected dead server not to report llama protocol")
+	}
+	ecRetry.protoMu.Lock()
+	poisoned := ecRetry.protoChecked
+	ecRetry.protoMu.Unlock()
+	if poisoned {
+		t.Fatal("detectProtocol must not cache protoChecked=true after a network failure")
+	}
+}
+
+func TestLiveLocalAIInstallAndEmbed(t *testing.T) {
+	if os.Getenv("WEMEMO_LIVE_LOCAL_AI") != "1" {
+		t.Skip("set WEMEMO_LIVE_LOCAL_AI=1 to run live R2 + llama-server + WeMM-0.9B smoke test")
+	}
+	root := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	// Reuses existing HF cache model if present; downloads llama-server from live R2 CDN.
+	if err := installLocalAI(ctx, root, "", nil); err != nil {
+		t.Fatalf("installLocalAI: %v", err)
+	}
+	runner := newLocalEmbedRunner(root, "")
+	defer runner.Stop()
+
+	st := runner.Status(LocalAIInstallProgress{Stage: "done"})
+	if !st.Ready || !st.RuntimeInstalled || !st.ModelInstalled || !st.VisionInstalled {
+		t.Fatalf("expected Ready local AI status, got %+v", st)
+	}
+
+	ec := newEmbedClient(Config{Model: "WeMM-Embedding-Omni-0.9B-GGUF", Dimensions: 512})
+	ec.forceLlama = true
+	ec.wakeFn = runner.EnsureRunning
+
+	tv, err := ec.EmbedText(ctx, "年度审计整改清单与财务复核报告")
+	if err != nil || len(tv) != 512 {
+		t.Fatalf("live local EmbedText failed: err=%v len=%d", err, len(tv))
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 4), G: uint8(y * 4), B: 180, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+	iv, err := ec.EmbedImageBytes(ctx, pngBuf.Bytes(), "测试图片")
+	if err != nil || len(iv) != 512 {
+		t.Fatalf("live local EmbedImageBytes failed: err=%v len=%d", err, len(iv))
+	}
+	after := runner.Status(LocalAIInstallProgress{Stage: "done"})
+	t.Logf("LIVE LOCAL AI OK: runtime=%s model=%s accel=%s text_dim=%d img_dim=%d",
+		after.RuntimeVersion, after.ModelFile, after.AccelMode, len(tv), len(iv))
 }

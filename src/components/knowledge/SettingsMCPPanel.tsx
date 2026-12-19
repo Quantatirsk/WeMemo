@@ -2,16 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
+  Cpu,
   Database,
+  Download,
   Eye,
   EyeOff,
+  FolderOpen,
   KeyRound,
   Loader2,
+  Pause,
   PlugZap,
   RefreshCw,
   ShieldCheck,
   Terminal,
+  Trash2,
   XCircle,
 } from "lucide-react";
 
@@ -35,6 +41,8 @@ export interface SettingsMCPPanelProps {
   onSaveConfig: (override?: KGConfig) => void;
   onFullRebuild: () => void;
   onRotateMCPToken: () => void;
+  onRefreshStatus?: () => void;
+  onNotice?: (n: { tone: "ok" | "err" | "info"; text: string } | null) => void;
 }
 
 export function SettingsMCPPanel({
@@ -45,6 +53,8 @@ export function SettingsMCPPanel({
   onSaveConfig,
   onFullRebuild,
   onRotateMCPToken,
+  onRefreshStatus,
+  onNotice,
 }: SettingsMCPPanelProps) {
   const [mcpClientTab, setMcpClientTab] = useState<MCPClientKind>("metaagent");
   const [copiedId, setCopiedId] = useState<string>("");
@@ -52,6 +62,9 @@ export function SettingsMCPPanel({
   const [showToken, setShowToken] = useState(false);
   const [testingMCP, setTestingMCP] = useState(false);
   const [mcpProbe, setMcpProbe] = useState<MCPProbeResp | null>(null);
+  const [startingLocalDL, setStartingLocalDL] = useState(false);
+  const [importingLocalDir, setImportingLocalDir] = useState(false);
+  const [clearingLocal, setClearingLocal] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -100,16 +113,85 @@ export function SettingsMCPPanel({
 
   if (!cfgDraft) return null;
 
+  const isLocalMode = (cfgDraft.embedMode || "remote") === "local";
+  const localAI = status?.localAi ?? null;
+  const localInstall = localAI?.install ?? null;
+
+  const handleStartLocalInstall = async () => {
+    setStartingLocalDL(true);
+    try {
+      const next: KGConfig = {
+        ...cfgDraft,
+        embedMode: "local",
+        enabled: true,
+        dimensions: cfgDraft.dimensions > 1024 ? 512 : cfgDraft.dimensions || 512,
+      };
+      const saved = await NativeService.saveKGConfig(next);
+      onChangeDraft(saved.config);
+      await NativeService.startKGLocalInstall();
+      onRefreshStatus?.();
+      onNotice?.({ tone: "info", text: "已启用本地模式，正在从 R2 / ModelScope 断点续传下载引擎与 0.9B 模型…" });
+    } catch (e) {
+      onNotice?.({ tone: "err", text: `启动下载失败: ${String(e)}` });
+    } finally {
+      setStartingLocalDL(false);
+    }
+  };
+
+  const handleCancelLocalInstall = async () => {
+    try {
+      await NativeService.cancelKGLocalInstall();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleImportLocalDir = async () => {
+    setImportingLocalDir(true);
+    try {
+      const picked = await NativeService.pickKGLocalModelDir();
+      if (!picked) return;
+      const updated = await NativeService.importKGLocalModelDir(picked);
+      onChangeDraft(updated.config);
+      onRefreshStatus?.();
+      onNotice?.({ tone: "ok", text: `已导入离线模型目录：${picked}` });
+    } catch (e) {
+      onNotice?.({ tone: "err", text: `导入离线模型失败: ${String(e)}` });
+    } finally {
+      setImportingLocalDir(false);
+    }
+  };
+
+  const handleClearLocalAI = async (deleteModel: boolean) => {
+    const msg = deleteModel
+      ? "确定停止并删除本地 llama-server 引擎以及 WeMM-0.9B-GGUF 模型文件（约 1.35 GB）吗？其他共享缓存中的无关模型不会被删除。"
+      : "确定停止并删除企微拾光私有的 llama-server 运行时（约 25 MB）吗？共享缓存中的 1.32 GB 模型文件将被保留。";
+    if (!window.confirm(msg)) return;
+    setClearingLocal(true);
+    try {
+      await NativeService.clearKGLocalAI(deleteModel);
+      onRefreshStatus?.();
+      onNotice?.({
+        tone: "ok",
+        text: deleteModel ? "已清理本地推理引擎与 WeMM-0.9B 模型文件" : "已清理本地推理引擎（模型权重已保留在共享缓存）",
+      });
+    } catch (e) {
+      onNotice?.({ tone: "err", text: `清理失败: ${String(e)}` });
+    } finally {
+      setClearingLocal(false);
+    }
+  };
+
   return (
     <div className="max-w-3xl mx-auto px-6 py-5 space-y-4">
       <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div>
             <div className="text-[14px] font-semibold text-[#111827]">
-              WeMM-Embedding-Omni-3B 与 RelateDB 引擎配置
+              多模态向量引擎与 RelateDB 图谱配置
             </div>
             <div className="text-[11.5px] text-[#6b7280]">
-              默认端口 18004 · 512 维原生 MRL FLOAT16 · 零 CGO 内置官方 RelateDB v1.7.0
+              支持一键本地离线 0.9B 多模态引擎（CPU/核显/Metal 通用，闲置自动释放内存）或连接远程 / Unsloth 服务
             </div>
           </div>
           <label className="flex items-center gap-2 text-[12.5px] font-medium text-[#111827] cursor-pointer">
@@ -123,46 +205,256 @@ export function SettingsMCPPanel({
           </label>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
-          <label className="space-y-1 block md:col-span-2">
-            <span className="text-[#4b5563] font-medium">多模态向量服务地址（OpenAI 兼容，支持带或不带 /v1）</span>
-            <input
-              type="text"
-              value={cfgDraft.endpoint}
-              onChange={(e) => onChangeDraft({ ...cfgDraft, endpoint: e.target.value })}
-              placeholder="https://api.example.com/v1 或 http://127.0.0.1:18004"
-              className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
-            />
-          </label>
-          <label className="space-y-1 block">
-            <span className="text-[#4b5563] font-medium">模型名称</span>
-            <input
-              type="text"
-              value={cfgDraft.model}
-              onChange={(e) => onChangeDraft({ ...cfgDraft, model: e.target.value })}
-              className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
-            />
-          </label>
-          <label className="space-y-1 block">
-            <span className="text-[#4b5563] font-medium">API Key（Bearer 鉴权；内网免鉴权可留空）</span>
-            <div className="relative flex items-center">
-              <input
-                type={showAPIKey ? "text" : "password"}
-                value={cfgDraft.apiKey ?? ""}
-                onChange={(e) => onChangeDraft({ ...cfgDraft, apiKey: e.target.value })}
-                placeholder="sk-...（保存并测试连接时自动验证 Key）"
-                className="w-full h-9 pl-3 pr-9 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
-              />
-              <button
-                type="button"
-                onClick={() => setShowAPIKey((v) => !v)}
-                title={showAPIKey ? "隐藏 API Key" : "显示 API Key"}
-                className="absolute right-2.5 text-[#6b7280] hover:text-[#111827] cursor-pointer"
-              >
-                {showAPIKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
+        {/* Mode selector cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              onChangeDraft({
+                ...cfgDraft,
+                embedMode: "local",
+                dimensions: cfgDraft.dimensions > 1024 ? 512 : cfgDraft.dimensions || 512,
+              })
+            }
+            className={`text-left rounded-xl border p-3.5 transition cursor-pointer ${
+              isLocalMode
+                ? "border-[#2683f5] bg-[#f4f8ff] ring-1 ring-[#2683f5]/20"
+                : "border-[#e5e7eb] bg-[#fafafa] hover:border-[#cbd5e1]"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
+                <Cpu className="w-4 h-4 text-[#2683f5]" />
+                本地离线引擎（推荐）
+              </span>
+              {localAI?.ready ? (
+                <span className="px-2 py-0.5 rounded-full bg-[#ecfdf5] text-[#059669] text-[10.5px] font-medium">
+                  已就绪
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full bg-[#eff6ff] text-[#2563eb] text-[10.5px] font-medium">
+                  免配置 · 1.35 GB
+                </span>
+              )}
             </div>
-          </label>
+            <p className="mt-1 text-[11.5px] text-[#6b7280] leading-relaxed">
+              一键下载 WeMM-0.9B 多模态模型与 llama-server，安装后可完全断网/内网使用（文本 + 图片 + PDF），闲置 5 分钟自动休眠释放内存。
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeDraft({ ...cfgDraft, embedMode: "remote" })}
+            className={`text-left rounded-xl border p-3.5 transition cursor-pointer ${
+              !isLocalMode
+                ? "border-[#2683f5] bg-[#f4f8ff] ring-1 ring-[#2683f5]/20"
+                : "border-[#e5e7eb] bg-[#fafafa] hover:border-[#cbd5e1]"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#111827]">
+                <Cloud className="w-4 h-4 text-[#6366f1]" />
+                远程 API / 本机已有服务
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[#f3f4f6] text-[#4b5563] text-[10.5px] font-medium">
+                WeMM-3B / Unsloth
+              </span>
+            </div>
+            <p className="mt-1 text-[11.5px] text-[#6b7280] leading-relaxed">
+              连接企业内网/云端 OpenAI 兼容向量服务（支持语音与视频），或直接接入本机已运行的 Unsloth Desktop / llama-server。
+            </p>
+          </button>
+        </div>
+
+        {isLocalMode ? (
+          <div className="rounded-xl border border-[#dbeafe] bg-[#f8fbff] p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 text-[12px]">
+                <div className="font-semibold text-[#111827] flex items-center gap-2">
+                  <span>WeMM-Embedding-Omni-0.9B（文本 + 视觉完整包）</span>
+                  {localAI?.running ? (
+                    <span className="px-2 py-0.5 rounded-full bg-[#ecfdf5] text-[#059669] text-[10.5px] font-mono">
+                      运行中 · {localAI.accelMode}
+                    </span>
+                  ) : localAI?.ready ? (
+                    <span className="px-2 py-0.5 rounded-full bg-[#f1f5f9] text-[#475569] text-[10.5px]">
+                      闲置休眠 · 0 MB 内存
+                    </span>
+                  ) : null}
+                </div>
+                <div className="text-[11.5px] text-[#4b5563]">
+                  推理引擎：{localAI?.runtimeInstalled ? `llama-server ${localAI.runtimeVersion}（已安装）` : "未下载（R2 国内加速 · 约 17~30 MB）"}
+                  {" · "}
+                  模型权重：
+                  {localAI?.modelInstalled
+                    ? `${localAI.modelFile}${localAI.visionInstalled ? " + mmproj.gguf" : "（仅文本）"} (${formatBytes(localAI.modelBytes)})`
+                    : "未下载（ModelScope 国内直连 · 1.32 GB）"}
+                </div>
+                {localAI?.modelDir && (
+                  <div className="text-[11px] font-mono text-[#6b7280] break-all">
+                    共享模型目录（兼容 Unsloth / HF / ModelScope）：{localAI.modelDir}
+                  </div>
+                )}
+                {!localAI?.modelDir && (
+                  <div className="text-[11px] text-[#6b7280]">
+                    模型将默认下载至标准共享缓存 <code className="font-mono">~/.cache/huggingface/hub/</code>（与 Unsloth 等工具共享，卸载企微拾光时不误删共享模型，可随时在此手动清理）
+                  </div>
+                )}
+                {localAI && !localAI.supported && (
+                  <div className="text-[11.5px] text-[#b91c1c]">{localAI.unsupportedNote}</div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {localInstall?.running ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelLocalInstall()}
+                    className="h-8 px-3 rounded-lg border border-[#d1d5db] bg-white hover:bg-[#f9fafb] text-[12px] text-[#374151] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Pause className="w-3.5 h-3.5" />
+                    暂停下载
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={importingLocalDir}
+                      onClick={() => void handleImportLocalDir()}
+                      className="h-8 px-3 rounded-lg border border-[#d1d5db] bg-white hover:bg-[#f9fafb] disabled:opacity-50 text-[12px] text-[#374151] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      导入离线目录
+                    </button>
+                    {(!localAI?.ready || !localAI?.visionInstalled) && localAI?.supported !== false && (
+                      <button
+                        type="button"
+                        disabled={startingLocalDL}
+                        onClick={() => void handleStartLocalInstall()}
+                        className="h-8 px-3.5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] disabled:opacity-50 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {startingLocalDL ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {localAI?.modelInstalled && !localAI?.runtimeInstalled
+                          ? "仅下载推理引擎 (~25 MB)"
+                          : "一键下载并启用 (1.35 GB)"}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {localInstall?.running && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[11.5px] text-[#1f2937]">
+                  <span className="font-medium">{localInstall.stageLabel}</span>
+                  <span className="font-mono text-[#2563eb] tabular-nums">
+                    {localInstall.percent}%
+                    {localInstall.bytesTotal > 0
+                      ? ` · ${formatBytes(localInstall.bytesDone)} / ${formatBytes(localInstall.bytesTotal)}`
+                      : ""}
+                    {localInstall.speedBps > 0 ? ` · ${formatBytes(localInstall.speedBps)}/s` : ""}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-[#dbeafe] overflow-hidden">
+                  <div
+                    className="h-full bg-[#2683f5] transition-all duration-300"
+                    style={{ width: `${Math.max(2, Math.min(100, localInstall.percent))}%` }}
+                  />
+                </div>
+                {localInstall.detail && (
+                  <div className="text-[11px] text-[#6b7280]">{localInstall.detail}</div>
+                )}
+              </div>
+            )}
+
+            {!localInstall?.running && localInstall?.error && (
+              <div className="text-[11.5px] text-[#b91c1c] bg-[#fef2f2] border border-[#fecaca] rounded-lg px-3 py-2">
+                {localInstall.stageLabel}：{localInstall.error}
+              </div>
+            )}
+
+            {!localInstall?.running && (localAI?.runtimeInstalled || localAI?.modelInstalled) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#dbeafe]/80 text-[11.5px] text-[#6b7280]">
+                <span>卸载软件时仅自动清理私有引擎（~25 MB），共享模型缓存默认保留以防误删其他 AI 工具依赖。</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {localAI?.runtimeInstalled && (
+                    <button
+                      type="button"
+                      disabled={clearingLocal}
+                      onClick={() => void handleClearLocalAI(false)}
+                      className="text-[#4b5563] hover:text-[#111827] underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                    >
+                      仅删引擎
+                    </button>
+                  )}
+                  {localAI?.modelInstalled && (
+                    <button
+                      type="button"
+                      disabled={clearingLocal}
+                      onClick={() => void handleClearLocalAI(true)}
+                      className="inline-flex items-center gap-1 text-[#b91c1c] hover:text-[#991b1b] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      清理引擎与 0.9B 模型
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
+          {!isLocalMode && (
+            <>
+              <label className="space-y-1 block md:col-span-2">
+                <span className="text-[#4b5563] font-medium">
+                  多模态向量服务地址（OpenAI 兼容，支持云端 API / Unsloth Desktop `http://127.0.0.1:8888` / llama-server）
+                </span>
+                <input
+                  type="text"
+                  value={cfgDraft.endpoint}
+                  onChange={(e) => onChangeDraft({ ...cfgDraft, endpoint: e.target.value })}
+                  placeholder="https://api.example.com/v1 或 http://127.0.0.1:8888"
+                  className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[#4b5563] font-medium">模型名称</span>
+                <input
+                  type="text"
+                  value={cfgDraft.model}
+                  onChange={(e) => onChangeDraft({ ...cfgDraft, model: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[#4b5563] font-medium">API Key（Bearer 鉴权；内网免鉴权可留空）</span>
+                <div className="relative flex items-center">
+                  <input
+                    type={showAPIKey ? "text" : "password"}
+                    value={cfgDraft.apiKey ?? ""}
+                    onChange={(e) => onChangeDraft({ ...cfgDraft, apiKey: e.target.value })}
+                    placeholder="sk-...（保存并测试连接时自动验证 Key）"
+                    className="w-full h-9 pl-3 pr-9 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAPIKey((v) => !v)}
+                    title={showAPIKey ? "隐藏 API Key" : "显示 API Key"}
+                    className="absolute right-2.5 text-[#6b7280] hover:text-[#111827] cursor-pointer"
+                  >
+                    {showAPIKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </label>
+            </>
+          )}
           <label className="space-y-1 block">
             <span className="text-[#4b5563] font-medium">向量维度（原生 MRL）</span>
             <select
@@ -170,9 +462,9 @@ export function SettingsMCPPanel({
               onChange={(e) => onChangeDraft({ ...cfgDraft, dimensions: Number(e.target.value) })}
               className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] bg-white text-[12.5px] focus:outline-none focus:border-[#2683f5]"
             >
-              <option value={512}>512 维（推荐 · 精度 99.99% 且体积减半）</option>
+              <option value={512}>512 维（推荐 · 精度一致且体积减半）</option>
               <option value={1024}>1024 维</option>
-              <option value={2048}>2048 维（原始全维）</option>
+              {!isLocalMode && <option value={2048}>2048 维（仅 3B/9B 云端全维）</option>}
             </select>
           </label>
           <label className="space-y-1 block">
@@ -192,6 +484,20 @@ export function SettingsMCPPanel({
               className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] text-[12.5px] focus:outline-none focus:border-[#2683f5]"
             />
           </label>
+          {isLocalMode && (
+            <label className="space-y-1 block md:col-span-2">
+              <span className="text-[#4b5563] font-medium">本地模式图片索引范围（保护纯 CPU 办公本体验）</span>
+              <select
+                value={cfgDraft.localRecentDays ?? 0}
+                onChange={(e) => onChangeDraft({ ...cfgDraft, localRecentDays: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-lg border border-[#d1d5db] bg-white text-[12.5px] focus:outline-none focus:border-[#2683f5]"
+              >
+                <option value={0}>最近 1 年 + 全部收藏图片（推荐 · 兼顾速度与视觉洞察）</option>
+                <option value={90}>仅最近 90 天 + 全部收藏图片（轻薄本最省时）</option>
+                <option value={-1}>全部历史图片（图片较多时首次建库耗时较长）</option>
+              </select>
+            </label>
+          )}
           <label className="space-y-1 block md:col-span-2">
             <span className="text-[#4b5563] font-medium">定时自动增量同步与新缓存补算</span>
             <select
@@ -217,24 +523,28 @@ export function SettingsMCPPanel({
             />
             索引图片（零 OCR）
           </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={cfgDraft.indexAudio}
-              onChange={(e) => onChangeDraft({ ...cfgDraft, indexAudio: e.target.checked })}
-              className="accent-[#2683f5]"
-            />
-            索引语音（零 ASR 直传 WAV）
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={cfgDraft.indexVideo}
-              onChange={(e) => onChangeDraft({ ...cfgDraft, indexVideo: e.target.checked })}
-              className="accent-[#2683f5]"
-            />
-            索引视频（音视频联合）
-          </label>
+          {!isLocalMode && (
+            <>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cfgDraft.indexAudio}
+                  onChange={(e) => onChangeDraft({ ...cfgDraft, indexAudio: e.target.checked })}
+                  className="accent-[#2683f5]"
+                />
+                索引语音（零 ASR 直传 WAV）
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cfgDraft.indexVideo}
+                  onChange={(e) => onChangeDraft({ ...cfgDraft, indexVideo: e.target.checked })}
+                  className="accent-[#2683f5]"
+                />
+                索引视频（音视频联合）
+              </label>
+            </>
+          )}
           <label className="flex items-center gap-1.5 cursor-pointer">
             <input
               type="checkbox"

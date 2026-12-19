@@ -16,11 +16,17 @@ const (
 	DefaultKGMCPPort           = 17475
 	DefaultKGMaxDocVisualPages = 8
 	DefaultKGAutoSyncMinutes   = 30
+
+	KGEmbedModeRemote = "remote"
+	KGEmbedModeLocal  = "local"
 )
 
 // KGConfig stores persistent Knowledge Graph & Multimodal Vector settings.
 type KGConfig struct {
 	Enabled           bool   `json:"enabled"`
+	EmbedMode         string `json:"embedMode,omitempty"`       // "local" (managed llama-server + 0.9B GGUF) | "remote" (OpenAI/Unsloth/vLLM endpoint)
+	LocalModelDir     string `json:"localModelDir,omitempty"`   // optional custom offline folder holding language-Q6_K.gguf + mmproj.gguf
+	LocalRecentDays   int    `json:"localRecentDays,omitempty"` // local CPU image recency cap: 0=365d default, -1=all history, >0=days
 	Endpoint          string `json:"endpoint"`
 	Model             string `json:"model"`
 	Dimensions        int    `json:"dimensions"`
@@ -57,12 +63,27 @@ func DefaultKGConfig() KGConfig {
 // NormalizeKGConfig fills missing defaults and bounds numeric values cleanly.
 // Endpoint is intentionally preserved as "" when unset so private data is never sent to an external server by default.
 func NormalizeKGConfig(cfg KGConfig) KGConfig {
+	cfg.EmbedMode = strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
+	if cfg.EmbedMode != KGEmbedModeLocal {
+		cfg.EmbedMode = KGEmbedModeRemote
+	}
+	cfg.LocalModelDir = strings.TrimSpace(cfg.LocalModelDir)
+	if cfg.LocalRecentDays < 0 {
+		cfg.LocalRecentDays = -1
+	} else if cfg.LocalRecentDays > 3650 {
+		cfg.LocalRecentDays = 3650
+	}
 	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	if cfg.Model == "" {
 		cfg.Model = DefaultKGModel
 	}
-	if cfg.Dimensions <= 0 || cfg.Dimensions > 2048 {
+	if cfg.EmbedMode == KGEmbedModeLocal {
+		// 0.9B GGUF supports MRL dims 64..1024 (default 512).
+		if cfg.Dimensions <= 0 || cfg.Dimensions > 1024 {
+			cfg.Dimensions = DefaultKGDimensions
+		}
+	} else if cfg.Dimensions <= 0 || cfg.Dimensions > 2048 {
 		cfg.Dimensions = DefaultKGDimensions
 	}
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)

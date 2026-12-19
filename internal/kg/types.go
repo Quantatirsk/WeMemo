@@ -49,29 +49,64 @@ type SyncProgress struct {
 	LastError    string `json:"lastError,omitempty"`
 }
 
+// LocalAIStatus describes the installation & runtime state of WeMemo's built-in
+// zero-config local multimodal engine (llama-server + WeMM-Embedding-Omni-0.9B-GGUF).
+type LocalAIStatus struct {
+	Supported        bool                   `json:"supported"`
+	UnsupportedNote  string                 `json:"unsupportedNote,omitempty"`
+	RuntimeInstalled bool                   `json:"runtimeInstalled"`
+	RuntimeVersion   string                 `json:"runtimeVersion"`
+	RuntimePath      string                 `json:"runtimePath,omitempty"`
+	ModelInstalled   bool                   `json:"modelInstalled"`
+	VisionInstalled  bool                   `json:"visionInstalled"`
+	ModelDir         string                 `json:"modelDir,omitempty"`
+	ModelFile        string                 `json:"modelFile,omitempty"`
+	ModelBytes       int64                  `json:"modelBytes"`
+	Ready            bool                   `json:"ready"`      // both runtime and model installed
+	Running          bool                   `json:"running"`    // sidecar currently awake
+	AccelMode        string                 `json:"accelMode"`  // "metal"|"vulkan"|"cpu"|"sleeping"
+	IdleSleepMin     int                    `json:"idleSleepMin"`
+	Install          LocalAIInstallProgress `json:"install"`
+}
+
+// LocalAIInstallProgress tracks live resumable download & extraction progress for local AI setup.
+type LocalAIInstallProgress struct {
+	Running    bool   `json:"running"`
+	Stage      string `json:"stage"` // "idle"|"runtime"|"model"|"mmproj"|"extract"|"done"|"canceled"|"error"
+	StageLabel string `json:"stageLabel"`
+	FileName   string `json:"fileName,omitempty"`
+	Percent    int    `json:"percent"`
+	BytesDone  int64  `json:"bytesDone"`
+	BytesTotal int64  `json:"bytesTotal"`
+	SpeedBps   int64  `json:"speedBps"`
+	Detail     string `json:"detail,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
 // Status is the complete runtime status snapshot exposed to the desktop UI.
 type Status struct {
-	State            string       `json:"state"` // "disabled"|"starting"|"ready"|"error"
-	Config           Config       `json:"config"`
-	RelateBin        string       `json:"relateBin,omitempty"`
-	RelateAvailable  bool         `json:"relateAvailable"`
-	RelateVersion    string       `json:"relateVersion,omitempty"`
-	AnydocAvailable  bool         `json:"anydocAvailable"`
-	AnydocVersion    string       `json:"anydocVersion,omitempty"`
-	PDFRenderer      string       `json:"pdfRenderer,omitempty"`
-	StorePath        string       `json:"storePath,omitempty"`
-	MCPURL           string       `json:"mcpUrl,omitempty"`
-	MCPToken         string       `json:"mcpToken,omitempty"`
-	MCPReadOnly      bool         `json:"mcpReadOnly"`
-	MCPError         string       `json:"mcpError,omitempty"`
-	EndpointHealthy  bool         `json:"endpointHealthy"`
-	EndpointModel    string       `json:"endpointModel,omitempty"`
-	EndpointLatency  int64        `json:"endpointLatencyMs,omitempty"`
-	EndpointError    string       `json:"endpointError,omitempty"`
-	Counts           Counts       `json:"counts"`
-	Sync             SyncProgress `json:"sync"`
-	NextAutoSyncText string       `json:"nextAutoSyncText,omitempty"`
-	LastError        string       `json:"lastError,omitempty"`
+	State            string         `json:"state"` // "disabled"|"starting"|"ready"|"error"
+	Config           Config         `json:"config"`
+	RelateBin        string         `json:"relateBin,omitempty"`
+	RelateAvailable  bool           `json:"relateAvailable"`
+	RelateVersion    string         `json:"relateVersion,omitempty"`
+	AnydocAvailable  bool           `json:"anydocAvailable"`
+	AnydocVersion    string         `json:"anydocVersion,omitempty"`
+	PDFRenderer      string         `json:"pdfRenderer,omitempty"`
+	StorePath        string         `json:"storePath,omitempty"`
+	MCPURL           string         `json:"mcpUrl,omitempty"`
+	MCPToken         string         `json:"mcpToken,omitempty"`
+	MCPReadOnly      bool           `json:"mcpReadOnly"`
+	MCPError         string         `json:"mcpError,omitempty"`
+	EndpointHealthy  bool           `json:"endpointHealthy"`
+	EndpointModel    string         `json:"endpointModel,omitempty"`
+	EndpointLatency  int64          `json:"endpointLatencyMs,omitempty"`
+	EndpointError    string         `json:"endpointError,omitempty"`
+	LocalAI          *LocalAIStatus `json:"localAi,omitempty"`
+	Counts           Counts         `json:"counts"`
+	Sync             SyncProgress   `json:"sync"`
+	NextAutoSyncText string         `json:"nextAutoSyncText,omitempty"`
+	LastError        string         `json:"lastError,omitempty"`
 }
 
 // SearchReq configures a unified multimodal / graph-constrained hybrid WRRF query.

@@ -40,8 +40,9 @@ var (
 	JumpRequested      = mygo.NewEvent[JumpTarget]("nav:jump")
 	OpenExportProgress = mygo.NewEvent[openexport.OpenExportProgress]("openexport:progress")
 	PermissionsChanged = mygo.NewEvent[MacPermissionsStatus]("permissions:changed")
-	KGSyncProgress     = mygo.NewEvent[kg.SyncProgress]("kg:progress")
-	GlimmerEnriched    = mygo.NewEvent[glimmer.Archive]("glimmer:enriched")
+	KGSyncProgress         = mygo.NewEvent[kg.SyncProgress]("kg:progress")
+	KGLocalInstallProgress = mygo.NewEvent[kg.LocalAIInstallProgress]("kg:local-install")
+	GlimmerEnriched        = mygo.NewEvent[glimmer.Archive]("glimmer:enriched")
 )
 
 type nativeServiceConfig struct {
@@ -84,6 +85,9 @@ func newNativeService(cfg nativeServiceConfig) *NativeService {
 		},
 		OnKGSyncProgress: func(p kg.SyncProgress) {
 			_ = KGSyncProgress.Broadcast(p)
+		},
+		OnKGLocalInstallProgress: func(p kg.LocalAIInstallProgress) {
+			_ = KGLocalInstallProgress.Broadcast(p)
 		},
 		OnGlimmerEnriched: func(arc glimmer.Archive) {
 			_ = GlimmerEnriched.Broadcast(arc)
@@ -453,6 +457,43 @@ func (s *NativeService) TestKGMCP(ctx context.Context) kg.MCPProbeResp {
 // RotateKGMCPToken mints a fresh 256-bit persistent MCP Bearer token, saves it to config.json, and restarts the MCP gateway.
 func (s *NativeService) RotateKGMCPToken(ctx context.Context) (kg.Status, error) {
 	return s.ctrl.RotateKGMCPToken(ctx)
+}
+
+// StartKGLocalInstall downloads the pinned llama-server runtime (Cloudflare R2) and WeMM-0.9B-GGUF model (ModelScope).
+func (s *NativeService) StartKGLocalInstall(ctx context.Context) error {
+	return s.ctrl.StartKGLocalInstall(ctx)
+}
+
+// CancelKGLocalInstall cancels an in-progress local AI download while preserving resumable `.part` files.
+func (s *NativeService) CancelKGLocalInstall() error {
+	return s.ctrl.CancelKGLocalInstall()
+}
+
+// PickKGLocalModelDir opens a native OS folder picker for selecting an offline WeMM-0.9B-GGUF model directory.
+func (s *NativeService) PickKGLocalModelDir(_ context.Context) (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:      s.mainWindow(),
+		Title:       "选择离线 WeMM-0.9B-GGUF 模型目录",
+		DefaultPath: platform.LocalAIDir(),
+		Directory:   true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return strings.TrimSpace(paths[0]), nil
+}
+
+// ImportKGLocalModelDir validates and activates an offline local WeMM-0.9B-GGUF model directory.
+func (s *NativeService) ImportKGLocalModelDir(ctx context.Context, dir string) (kg.Status, error) {
+	return s.ctrl.ImportKGLocalModelDir(ctx, dir)
+}
+
+// ClearKGLocalAI stops llama-server, deletes WeMemo's private runtime, and optionally deletes the shared WeMM-0.9B-GGUF weights.
+func (s *NativeService) ClearKGLocalAI(ctx context.Context, deleteModel bool) (kg.Status, error) {
+	return s.ctrl.ClearKGLocalAI(ctx, deleteModel)
 }
 
 // GetOpenExportDefaultDir returns a fresh timestamped default output directory for open data export.

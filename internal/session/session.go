@@ -78,8 +78,9 @@ type Options struct {
 	RevealPath           func(string) error
 	OnLiveUpdate         func(LiveUpdate)
 	OnOpenExportProgress func(openexport.OpenExportProgress)
-	OnKGSyncProgress     func(kg.SyncProgress)
-	OnGlimmerEnriched    func(glimmer.Archive)
+	OnKGSyncProgress         func(kg.SyncProgress)
+	OnKGLocalInstallProgress func(kg.LocalAIInstallProgress)
+	OnGlimmerEnriched        func(glimmer.Archive)
 }
 
 // Controller is the single deep runtime session module owning live mirror lifecycle,
@@ -138,10 +139,11 @@ func New(opts Options) *Controller {
 		_ = platform.SaveAppConfigTo(cfgPath, initialCfg)
 	}
 	kgMgr := kg.NewManager(kg.ManagerOptions{
-		DataSource:      eng,
-		InitialConfig:   initialKG,
-		OnSyncProgress:  opts.OnKGSyncProgress,
-		DisableAutoSync: opts.DisableWatch,
+		DataSource:             eng,
+		InitialConfig:          initialKG,
+		OnSyncProgress:         opts.OnKGSyncProgress,
+		OnLocalInstallProgress: opts.OnKGLocalInstallProgress,
+		DisableAutoSync:        opts.DisableWatch,
 	})
 	return &Controller{
 		mgr:                  mgr,
