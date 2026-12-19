@@ -264,10 +264,14 @@ func scanMachMemory(task uint32, wanted map[string][]byte, check func() error) (
 }
 
 // RunDoctor performs a non-invasive macOS environment, signature, DB-header, and key-cache check.
-func RunDoctor(dbPaths []string) DoctorReport {
+// Pass targetPID=0 for automatic client discovery.
+func RunDoctor(dbPaths []string, targetPID int) DoctorReport {
 	isRoot := os.Geteuid() == 0
 	isSSH := os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != ""
 	pid, exe := findMacOSClient()
+	if targetPID > 0 {
+		pid = targetPID
+	}
 	sig := detectSignatureKind(exe)
 	sipStatus, sipDebugRestricted := DetectSIPStatus()
 	cached := LoadMatchingContexts(dbPaths)
@@ -327,7 +331,7 @@ func RunDoctor(dbPaths []string) DoctorReport {
 }
 
 // LocalSession resolves decryption keys from local verified cache first, then optional root Mach VM scan.
-func LocalSession(dbPaths []string, check func() error) (map[string]DBKey, string) {
+func LocalSession(dbPaths []string, targetPID int, check func() error) (map[string]DBKey, string) {
 	found := LoadMatchingContexts(dbPaths)
 	var remaining []string
 	for _, p := range dbPaths {
@@ -343,6 +347,9 @@ func LocalSession(dbPaths []string, check func() error) (map[string]DBKey, strin
 	}
 
 	pid, exe := findMacOSClient()
+	if targetPID > 0 {
+		pid = targetPID
+	}
 	if pid == 0 {
 		return found, "N0　未找到正在运行的三峡行云（UniWeCom），请先打开并登录客户端。"
 	}

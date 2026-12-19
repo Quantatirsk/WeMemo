@@ -33,7 +33,7 @@ func relaunchCurrentApp() error {
 }
 
 func extractKeysPrivileged(_ context.Context, sourceRoot string) (KeyExtractActionResult, error) {
-	res := session.ExtractKeys(sourceRoot, "", nil)
+	res := session.ExtractKeys(sourceRoot, "", 0, nil)
 	return KeyExtractActionResult{
 		OK:      res.OK,
 		Matched: res.Matched,

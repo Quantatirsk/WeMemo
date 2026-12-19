@@ -26,9 +26,9 @@ type EnvInspection struct {
 
 // InspectEnvironment discovers local WeCom databases, checks key cache coverage, and runs
 // platform/process doctor diagnostics in one place for desktop, CLI, and fallback web adapters.
-func InspectEnvironment(sourceRoot string) EnvInspection {
+func InspectEnvironment(sourceRoot string, targetPID int) EnvInspection {
 	layout, all, encrypted, err := DiscoverLayoutDBs(sourceRoot)
-	rep := crypto.RunDoctor(all)
+	rep := crypto.RunDoctor(all, targetPID)
 	cached := crypto.LoadMatchingContexts(encrypted)
 
 	needsSudo := len(encrypted) > 0 &&
@@ -95,7 +95,7 @@ type ExtractKeysResult struct {
 // ExtractKeys extracts and caches decryption keys for all encrypted WeCom databases in sourceRoot,
 // including sibling candidate profiles when multiple message directories exist under the same root,
 // optionally exporting a portable keys.json copy to keysOut.
-func ExtractKeys(sourceRoot, keysOut string, checkCancel func() error) ExtractKeysResult {
+func ExtractKeys(sourceRoot, keysOut string, targetPID int, checkCancel func() error) ExtractKeysResult {
 	layout, all, encrypted, err := DiscoverLayoutDBs(sourceRoot)
 	if err != nil {
 		return ExtractKeysResult{
@@ -120,7 +120,7 @@ func ExtractKeys(sourceRoot, keysOut string, checkCancel func() error) ExtractKe
 			Message:      "全部数据库为明文 SQLite，无需提取密钥。",
 		}
 	}
-	found, msg := crypto.LocalSession(scanTargets, checkCancel)
+	found, msg := crypto.LocalSession(scanTargets, targetPID, checkCancel)
 	res := ExtractKeysResult{
 		OK:           len(found) > 0,
 		Matched:      len(found),

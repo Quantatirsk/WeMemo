@@ -441,10 +441,23 @@ func scanWindowsProcessMemory(
 	return scanned, candidates, "", nil
 }
 
+func filterWinProcsByPID(procs []winMatchedProc, targetPID int) []winMatchedProc {
+	if targetPID <= 0 {
+		return procs
+	}
+	for _, p := range procs {
+		if int(p.pid) == targetPID {
+			return []winMatchedProc{p}
+		}
+	}
+	return []winMatchedProc{{pid: uint32(targetPID), status: "V1", signature: "explicit_pid", primary: true}}
+}
+
 // RunDoctor performs a non-invasive Windows environment, client signature, DB-header, and key-cache check.
-func RunDoctor(dbPaths []string) DoctorReport {
+func RunDoctor(dbPaths []string, targetPID int) DoctorReport {
 	elevated := isWindowsElevated()
 	procs, diag := matchWindowsClients(true)
+	procs = filterWinProcsByPID(procs, targetPID)
 	cached := LoadMatchingContexts(dbPaths)
 	checks := buildDBChecks(dbPaths, cached)
 
@@ -493,12 +506,12 @@ func RunDoctor(dbPaths []string) DoctorReport {
 
 // LocalSession resolves decryption keys on Windows: verified local key cache first,
 // then unprivileged read-only memory inspection of the current user's running WXWorkLocal.exe.
-func LocalSession(dbPaths []string, check func() error) (map[string]DBKey, string) {
-	return LocalSessionWindows(dbPaths, check, true)
+func LocalSession(dbPaths []string, targetPID int, check func() error) (map[string]DBKey, string) {
+	return LocalSessionWindows(dbPaths, targetPID, check, true)
 }
 
 // LocalSessionWindows resolves Windows decryption contexts with configurable non-pinned build compatibility.
-func LocalSessionWindows(dbPaths []string, check func() error, allowV1 bool) (map[string]DBKey, string) {
+func LocalSessionWindows(dbPaths []string, targetPID int, check func() error, allowV1 bool) (map[string]DBKey, string) {
 	found := LoadMatchingContexts(dbPaths)
 	var remaining []string
 	for _, p := range dbPaths {
@@ -511,6 +524,7 @@ func LocalSessionWindows(dbPaths []string, check func() error, allowV1 bool) (ma
 	}
 
 	procs, diag := matchWindowsClients(allowV1)
+	procs = filterWinProcsByPID(procs, targetPID)
 	if len(procs) == 0 {
 		return found, diag
 	}

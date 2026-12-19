@@ -408,17 +408,18 @@ func (s *NativeService) GetKGStatus(ctx context.Context, probeEndpoint bool) kg.
 
 // SaveKGConfig persists KG & multimodal vector configuration and applies it immediately to the runtime engine.
 func (s *NativeService) SaveKGConfig(ctx context.Context, cfg kg.Config) (kg.Status, error) {
-	return s.ctrl.SaveKGConfig(ctx, cfg)
+	return s.ctrl.KG().SaveConfig(ctx, cfg)
 }
 
 // StartKGSync begins an incremental (or full rebuild) graph & 5-modality vector synchronization job.
 func (s *NativeService) StartKGSync(ctx context.Context, fullRebuild bool) error {
-	return s.ctrl.StartKGSync(ctx, fullRebuild)
+	return s.ctrl.KG().StartSync(ctx, fullRebuild)
 }
 
 // ClearKGStore wipes the active profile's RelateDB graph, vector indexes, and derived caches without auto-rebuilding.
 func (s *NativeService) ClearKGStore(ctx context.Context) (kg.Status, error) {
-	return s.ctrl.ClearKGStore(ctx)
+	err := s.ctrl.KG().ClearStore(ctx)
+	return s.ctrl.KG().Status(ctx, false), err
 }
 
 // CancelKGSync cancels an active background KG sync job if running.
@@ -461,17 +462,17 @@ func (s *NativeService) TestKGMCP(ctx context.Context) kg.MCPProbeResp {
 
 // RotateKGMCPToken mints a fresh 256-bit persistent MCP Bearer token, saves it to config.json, and restarts the MCP gateway.
 func (s *NativeService) RotateKGMCPToken(ctx context.Context) (kg.Status, error) {
-	return s.ctrl.RotateKGMCPToken(ctx)
+	return s.ctrl.KG().RotateMCPToken(ctx)
 }
 
 // StartKGLocalInstall downloads the pinned llama-server runtime (Cloudflare R2) and WeMM-0.9B-GGUF model (ModelScope).
 func (s *NativeService) StartKGLocalInstall(ctx context.Context) error {
-	return s.ctrl.StartKGLocalInstall(ctx)
+	return s.ctrl.KG().StartLocalAIInstall(ctx)
 }
 
 // CancelKGLocalInstall cancels an in-progress local AI download while preserving resumable `.part` files.
 func (s *NativeService) CancelKGLocalInstall() error {
-	return s.ctrl.CancelKGLocalInstall()
+	return s.ctrl.KG().CancelLocalAIInstall()
 }
 
 // PickKGLocalModelDir opens a native OS folder picker for selecting an offline WeMM-0.9B-GGUF model directory.
@@ -493,12 +494,13 @@ func (s *NativeService) PickKGLocalModelDir(_ context.Context) (string, error) {
 
 // ImportKGLocalModelDir validates and activates an offline local WeMM-0.9B-GGUF model directory.
 func (s *NativeService) ImportKGLocalModelDir(ctx context.Context, dir string) (kg.Status, error) {
-	return s.ctrl.ImportKGLocalModelDir(ctx, dir)
+	return s.ctrl.KG().ImportLocalModelDir(ctx, dir)
 }
 
 // ClearKGLocalAI stops llama-server, deletes WeMemo's private runtime, and optionally deletes the shared WeMM-0.9B-GGUF weights.
 func (s *NativeService) ClearKGLocalAI(ctx context.Context, deleteModel bool) (kg.Status, error) {
-	return s.ctrl.ClearKGLocalAI(ctx, deleteModel)
+	err := s.ctrl.KG().ClearLocalAI(deleteModel)
+	return s.ctrl.KG().Status(ctx, false), err
 }
 
 // GetOpenExportDefaultDir returns a fresh timestamped default output directory for open data export.

@@ -8,8 +8,8 @@ import (
 	"wememo/internal/platform"
 )
 
-// RunDoctor summarizes database format and cached key status on Linux/other POSIX systems.
-func RunDoctor(dbPaths []string) DoctorReport {
+// RunDoctor summarizes database format and cached key status on POSIX systems without a native client.
+func RunDoctor(dbPaths []string, _ int) DoctorReport {
 	cached := LoadMatchingContexts(dbPaths)
 	checks := buildDBChecks(dbPaths, cached)
 	return DoctorReport{
@@ -22,7 +22,7 @@ func RunDoctor(dbPaths []string) DoctorReport {
 }
 
 // LocalSession resolves verified cached keys on platforms without a native Xingyun desktop client.
-func LocalSession(dbPaths []string, _ func() error) (map[string]DBKey, string) {
+func LocalSession(dbPaths []string, _ int, _ func() error) (map[string]DBKey, string) {
 	found := LoadMatchingContexts(dbPaths)
 	if len(found) == len(dbPaths) {
 		return found, ""

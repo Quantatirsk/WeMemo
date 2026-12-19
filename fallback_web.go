@@ -50,6 +50,7 @@ type fallbackWebServer struct {
 	reason        string
 	initialSource string
 	initialTarget string
+	initialPID    int
 	shutdownCh    chan struct{}
 	shutdownOnce  sync.Once
 	exporter      *session.OpenExportRunner
@@ -69,6 +70,7 @@ func newFallbackWebServer(reason string, req session.HeadlessExportRequest) (*fa
 		reason:        reason,
 		initialSource: req.SourceRoot,
 		initialTarget: target,
+		initialPID:    req.TargetPID,
 		shutdownCh:    make(chan struct{}),
 		exporter:      session.NewOpenExportRunner(),
 	}, nil
@@ -97,12 +99,15 @@ func (s *fallbackWebServer) validToken(r *http.Request) bool {
 	return s.tokenMatches(r.URL.Query().Get("token"))
 }
 
-func (s *fallbackWebServer) buildStatus(sourceRoot string) fallbackStatusResp {
+func (s *fallbackWebServer) buildStatus(sourceRoot string, targetPID int) fallbackStatusResp {
 	exePath, _ := os.Executable()
 	if exePath == "" {
 		exePath = "./wememo"
 	}
-	env := session.InspectEnvironment(sourceRoot)
+	if targetPID <= 0 {
+		targetPID = s.initialPID
+	}
+	env := session.InspectEnvironment(sourceRoot, targetPID)
 
 	resp := fallbackStatusResp{
 		AppName:        platform.AppName,
@@ -187,7 +192,7 @@ func (s *fallbackWebServer) handler() http.Handler {
 		if src == "" {
 			src = s.initialSource
 		}
-		writeJSON(w, s.buildStatus(src))
+		writeJSON(w, s.buildStatus(src, s.initialPID))
 	})
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -209,10 +214,11 @@ func (s *fallbackWebServer) handler() http.Handler {
 			KeysOut string `json:"keysOut"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.PID > 0 {
-			crypto.SetTargetPID(req.PID)
+		pid := req.PID
+		if pid <= 0 {
+			pid = s.initialPID
 		}
-		res := session.ExtractKeys(req.Source, req.KeysOut, nil)
+		res := session.ExtractKeys(req.Source, req.KeysOut, pid, nil)
 		writeJSON(w, map[string]any{
 			"ok":           res.OK,
 			"matched":      res.Matched,
@@ -240,8 +246,9 @@ func (s *fallbackWebServer) handler() http.Handler {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		if req.PID > 0 {
-			crypto.SetTargetPID(req.PID)
+		pid := req.PID
+		if pid <= 0 {
+			pid = s.initialPID
 		}
 		targetDir := strings.TrimSpace(req.TargetDir)
 		if targetDir == "" {
@@ -262,6 +269,7 @@ func (s *fallbackWebServer) handler() http.Handler {
 				return session.RunHeadlessHTMLExport(exportCtx, session.HeadlessExportRequest{
 					SourceRoot:    req.Source,
 					TargetDir:     targetDir,
+					TargetPID:     pid,
 					MediaMode:     req.MediaMode,
 					IncludeCSV:    req.IncludeCSV,
 					IncludeSQLite: req.IncludeSQLite,

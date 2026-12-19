@@ -197,9 +197,9 @@ func TestMCPTokenPersistenceAndRotation(t *testing.T) {
 		t.Fatalf("expected second controller to keep persisted token %q, got %q", firstToken, got)
 	}
 
-	st, err := ctrl2.RotateKGMCPToken(context.Background())
+	st, err := ctrl2.KG().RotateMCPToken(context.Background())
 	if err != nil {
-		t.Fatalf("RotateKGMCPToken: %v", err)
+		t.Fatalf("RotateMCPToken: %v", err)
 	}
 	if len(st.MCPToken) != 64 || st.MCPToken == firstToken {
 		t.Fatalf("expected new 64-char rotated token != %q, got %q", firstToken, st.MCPToken)

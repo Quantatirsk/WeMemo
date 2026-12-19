@@ -80,6 +80,7 @@ type MirrorStatus struct {
 type Options struct {
 	Layout                *platform.WeComLayout
 	CustomRoot            string
+	TargetPID             int
 	CacheDir              string
 	KeyStore              *crypto.KeyStore
 	GracePeriod           time.Duration
@@ -847,7 +848,10 @@ func (m *Manager) tryAutoExtractKeys(ctx context.Context, paths []string) int {
 		if !crypto.SupportsUnprivilegedKeyExtract() {
 			return 0
 		}
-		extractor = crypto.LocalSession
+		targetPID := m.opts.TargetPID
+		extractor = func(dbPaths []string, check func() error) (map[string]crypto.DBKey, string) {
+			return crypto.LocalSession(dbPaths, targetPID, check)
+		}
 	}
 
 	seen := make(map[string]struct{}, len(paths))

@@ -14,7 +14,7 @@ import (
 )
 
 func probeMacPermissions(_ bool) MacPermissionsStatus {
-	rep := crypto.RunDoctor(nil)
+	rep := crypto.RunDoctor(nil, 0)
 	return MacPermissionsStatus{
 		PlatformOS:         "windows",
 		Supported:          false,
@@ -58,7 +58,7 @@ func extractKeysPrivileged(ctx context.Context, sourceRoot string) (KeyExtractAc
 	}
 
 	// Step 1: On Windows, same-user OpenProcess usually succeeds directly without UAC.
-	res := session.ExtractKeys(sourceRoot, "", nil)
+	res := session.ExtractKeys(sourceRoot, "", 0, nil)
 	if res.OK {
 		return KeyExtractActionResult{
 			OK:      true,
@@ -73,7 +73,7 @@ func extractKeysPrivileged(ctx context.Context, sourceRoot string) (KeyExtractAc
 	accessDenied := strings.Contains(res.Message, "P1") ||
 		strings.Contains(strings.ToLower(res.Message), "access") ||
 		strings.Contains(res.Message, "拒绝")
-	rep := crypto.RunDoctor(encrypted)
+	rep := crypto.RunDoctor(encrypted, 0)
 	if accessDenied && !rep.IsRoot {
 		exePath, err := os.Executable()
 		if err == nil && strings.TrimSpace(exePath) != "" {

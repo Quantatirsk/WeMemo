@@ -104,6 +104,7 @@ type Controller struct {
 	doctorCacheReport    crypto.DoctorReport
 	doctorCacheAt        time.Time
 	customSourceRoot     string
+	targetPID            int
 	clientProbe          func() platform.ClientStatus
 	openPathFn           func(string) error
 	revealPathFn         func(string) error
@@ -133,27 +134,15 @@ func New(opts Options) *Controller {
 	}
 	initialCfg := platform.LoadAppConfigFrom(cfgPath)
 	initialKG := initialCfg.EffectiveKG()
-	if initialKG.EnableMCP && initialKG.MCPToken == "" {
-		initialKG.MCPToken = kg.GenerateMCPToken()
-		initialCfg.KG = &initialKG
-		_ = platform.SaveAppConfigTo(cfgPath, initialCfg)
-	}
-	kgMgr := kg.NewManager(kg.ManagerOptions{
-		DataSource:             eng,
-		InitialConfig:          initialKG,
-		OnSyncProgress:         opts.OnKGSyncProgress,
-		OnLocalInstallProgress: opts.OnKGLocalInstallProgress,
-		DisableAutoSync:        opts.DisableWatch,
-	})
-	return &Controller{
+	ctrl := &Controller{
 		mgr:                  mgr,
 		eng:                  eng,
-		kgMgr:                kgMgr,
 		openExporter:         NewOpenExportRunner(),
 		disableWatch:         opts.DisableWatch,
 		watchPeriod:          period,
 		configPath:           cfgPath,
 		customSourceRoot:     strings.TrimSpace(opts.MirrorOpts.CustomRoot),
+		targetPID:            opts.MirrorOpts.TargetPID,
 		clientProbe:          opts.ClientProbe,
 		openPathFn:           opts.OpenPath,
 		revealPathFn:         opts.RevealPath,
@@ -161,11 +150,41 @@ func New(opts Options) *Controller {
 		onOpenExportProgress: opts.OnOpenExportProgress,
 		onGlimmerEnriched:    opts.OnGlimmerEnriched,
 	}
+	ctrl.kgMgr = kg.NewManager(kg.ManagerOptions{
+		DataSource:    eng,
+		InitialConfig: initialKG,
+		PersistConfig: func(next kg.Config) error {
+			return ctrl.updateAppConfig(func(appCfg *platform.AppConfig) {
+				cp := next
+				appCfg.KG = &cp
+			})
+		},
+		OnSyncProgress:         opts.OnKGSyncProgress,
+		OnLocalInstallProgress: opts.OnKGLocalInstallProgress,
+		DisableAutoSync:        opts.DisableWatch,
+	})
+	return ctrl
 }
 
 // Engine returns the underlying query Engine for read-only data RPCs.
 func (c *Controller) Engine() *engine.Engine {
 	return c.eng
+}
+
+// KG returns the underlying Knowledge Graph Manager (nil-safe on read/query methods).
+func (c *Controller) KG() *kg.Manager {
+	if c == nil {
+		return nil
+	}
+	return c.kgMgr
+}
+
+func (c *Controller) updateAppConfig(fn func(*platform.AppConfig)) error {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	cfg := c.loadAppConfig()
+	fn(&cfg)
+	return c.saveAppConfig(cfg)
 }
 
 // CustomSourceRoot returns the custom source root configured via --source (if any).
@@ -330,7 +349,7 @@ func (c *Controller) GetAppStatus() AppStatus {
 				st.SIPStatus = cachedRep.SIPStatus
 				st.SIPBlocking = cachedRep.SIPBlocking
 			} else {
-				rep := crypto.RunDoctor(lockedPaths)
+				rep := crypto.RunDoctor(lockedPaths, c.targetPID)
 				c.mu.Lock()
 				c.doctorCacheKey = cacheKey
 				c.doctorCacheReport = rep

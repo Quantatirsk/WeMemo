@@ -15,8 +15,8 @@ import (
 	"wememo/internal/session"
 )
 
-func runCLIDoctor(sourceRoot string) int {
-	env := session.InspectEnvironment(sourceRoot)
+func runCLIDoctor(sourceRoot string, targetPID int) int {
+	env := session.InspectEnvironment(sourceRoot, targetPID)
 	if env.DiscoverErr != nil {
 		fmt.Printf("数据目录检测：未发现（%v）\n", env.DiscoverErr)
 	} else {
@@ -31,8 +31,8 @@ func runCLIDoctor(sourceRoot string) int {
 	return 0
 }
 
-func runCLIKeyStatus(sourceRoot string) int {
-	env := session.InspectEnvironment(sourceRoot)
+func runCLIKeyStatus(sourceRoot string, targetPID int) int {
+	env := session.InspectEnvironment(sourceRoot, targetPID)
 	if env.DiscoverErr != nil {
 		fmt.Fprintf(os.Stderr, "未检测到三峡行云数据目录：%v\n", env.DiscoverErr)
 		return 1
@@ -54,8 +54,8 @@ func runCLIKeyStatus(sourceRoot string) int {
 	return 0
 }
 
-func runCLIKeyExtract(sourceRoot, keysOut string) int {
-	res := session.ExtractKeys(sourceRoot, keysOut, nil)
+func runCLIKeyExtract(sourceRoot, keysOut string, targetPID int) int {
+	res := session.ExtractKeys(sourceRoot, keysOut, targetPID, nil)
 	if res.Layout == nil {
 		fmt.Fprintf(os.Stderr, "未检测到三峡行云数据目录：%v\n", res.Err)
 		return 1
@@ -125,7 +125,7 @@ func runInteractiveCLIFallback(ctx context.Context, reason string, req session.H
 		fmt.Printf("已自动切换至离线 HTML 查看器导出模式，导出后可直接在本机浏览器中离线浏览全部聊天记录。\n\n")
 	}
 
-	env := session.InspectEnvironment(req.SourceRoot)
+	env := session.InspectEnvironment(req.SourceRoot, req.TargetPID)
 	if env.DiscoverErr != nil {
 		fmt.Printf("数据目录：未自动检测到（%v）\n", env.DiscoverErr)
 	} else {

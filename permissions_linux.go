@@ -92,7 +92,7 @@ func extractKeysPrivileged(ctx context.Context, sourceRoot string) (KeyExtractAc
 	}
 
 	// Step 1: Try in-process first (succeeds immediately when root or ptrace_scope == 0).
-	res := session.ExtractKeys(sourceRoot, "", nil)
+	res := session.ExtractKeys(sourceRoot, "", 0, nil)
 	if res.OK {
 		return KeyExtractActionResult{
 			OK:      true,

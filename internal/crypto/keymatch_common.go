@@ -5,24 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"sync/atomic"
 )
-
-var explicitTargetPID atomic.Int64
-
-// SetTargetPID sets an optional explicit client PID override (0 clears it).
-// Used primarily by the headless collector CLI on Linux/UOS when a client uses a custom process name.
-func SetTargetPID(pid int) {
-	if pid < 0 {
-		pid = 0
-	}
-	explicitTargetPID.Store(int64(pid))
-}
-
-// TargetPID returns the currently configured explicit client PID override, or 0 for auto-discovery.
-func TargetPID() int {
-	return int(explicitTargetPID.Load())
-}
 
 // DBFormatCheck describes one inspected database file.
 type DBFormatCheck struct {

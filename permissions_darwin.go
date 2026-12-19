@@ -48,7 +48,7 @@ func probeMacPermissions(guideActive bool) MacPermissionsStatus {
 	sipStatus, sipDebugRestricted := crypto.DetectSIPStatus()
 	sipBlocking := false
 	if sipDebugRestricted {
-		rep := crypto.RunDoctor(nil)
+		rep := crypto.RunDoctor(nil, 0)
 		if rep.Signature == "hardened_runtime" || rep.Signature == "" || rep.ClientPID == 0 {
 			sipBlocking = true
 		}
@@ -170,7 +170,7 @@ func extractKeysPrivileged(ctx context.Context, sourceRoot string) (KeyExtractAc
 		}, nil
 	}
 
-	rep := crypto.RunDoctor(encrypted)
+	rep := crypto.RunDoctor(encrypted, 0)
 	if rep.ClientPID == 0 {
 		return KeyExtractActionResult{
 			OK:      false,
@@ -192,7 +192,7 @@ func extractKeysPrivileged(ctx context.Context, sourceRoot string) (KeyExtractAc
 
 	// If already running as root, extract directly in-process without osascript.
 	if os.Geteuid() == 0 {
-		res := session.ExtractKeys(sourceRoot, "", nil)
+		res := session.ExtractKeys(sourceRoot, "", 0, nil)
 		return KeyExtractActionResult{
 			OK:      res.OK,
 			Matched: res.Matched,

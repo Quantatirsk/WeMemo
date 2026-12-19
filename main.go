@@ -56,23 +56,19 @@ func main() {
 	)
 	flag.Parse()
 
-	if *flagPID > 0 {
-		crypto.SetTargetPID(*flagPID)
-	}
-
 	if *flagVersion {
 		fmt.Printf("%s (%s) %s (MyGo · %s)\n", platform.AppName, platform.AppNameEn, platform.AppVersion, platform.PlatformLabel())
 		fmt.Printf("Author: %s <%s> | %s | %s\n", platform.AppAuthor, platform.AppAuthorEmail, platform.AppRepoURL, platform.AppDisclaimer)
 		return
 	}
 	if *flagDoctor {
-		os.Exit(runCLIDoctor(*flagSource))
+		os.Exit(runCLIDoctor(*flagSource, *flagPID))
 	}
 	if *flagKeyStatus {
-		os.Exit(runCLIKeyStatus(*flagSource))
+		os.Exit(runCLIKeyStatus(*flagSource, *flagPID))
 	}
 	if *flagKeyExtract {
-		os.Exit(runCLIKeyExtract(*flagSource, *flagKeysOut))
+		os.Exit(runCLIKeyExtract(*flagSource, *flagKeysOut, *flagPID))
 	}
 	if *flagKeyClear {
 		if crypto.ClearKeyStore() {
@@ -86,6 +82,7 @@ func main() {
 	exportReq := session.HeadlessExportRequest{
 		SourceRoot:    *flagSource,
 		TargetDir:     *flagExportHTML,
+		TargetPID:     *flagPID,
 		KeysOut:       *flagKeysOut,
 		MediaMode:     *flagMediaMode,
 		IncludeCSV:    *flagIncludeCSV,
@@ -108,7 +105,7 @@ func main() {
 
 	// Preserve `MYGO_GENERATE=src/mygo.ts go run .` code generation path unconditionally.
 	if os.Getenv("MYGO_GENERATE") != "" {
-		if err := runDesktopApp(*flagSource, *flagGlimmer); err != nil {
+		if err := runDesktopApp(*flagSource, *flagPID, *flagGlimmer); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -119,7 +116,7 @@ func main() {
 		os.Exit(runUnsupportedGUIFallback(ctx, reason, exportReq))
 	}
 
-	if err := runDesktopApp(*flagSource, *flagGlimmer); err != nil {
+	if err := runDesktopApp(*flagSource, *flagPID, *flagGlimmer); err != nil {
 		if runtime.GOOS == "linux" && isDesktopGUIUnsupportedErr(err) {
 			os.Exit(runUnsupportedGUIFallback(ctx, err.Error(), exportReq))
 		}
@@ -140,7 +137,7 @@ func preflightDesktopGUISupport() string {
 	return ""
 }
 
-func runDesktopApp(sourceRoot string, openGlimmerOnly bool) error {
+func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error {
 	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 	if web, err := fs.Sub(distFS, "dist"); err == nil {
@@ -153,6 +150,7 @@ func runDesktopApp(sourceRoot string, openGlimmerOnly bool) error {
 	svc := newNativeService(nativeServiceConfig{
 		mirrorOpts: mirror.Options{
 			CustomRoot: sourceRoot,
+			TargetPID:  targetPID,
 		},
 	})
 	mygo.Bind(svc)

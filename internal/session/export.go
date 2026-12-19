@@ -21,6 +21,7 @@ import (
 type HeadlessExportRequest struct {
 	SourceRoot    string
 	TargetDir     string
+	TargetPID     int
 	KeysOut       string
 	MediaMode     string // "none" | "light" | "full" (default "light")
 	IncludeCSV    bool
@@ -80,7 +81,7 @@ func RunHeadlessHTMLExport(
 				return nil, targetDir, fmt.Errorf("已有密钥仅匹配 %d / %d 个加密库，且已指定 --no-key-extract", len(cached), len(encrypted))
 			}
 			emit("key_extract", "提取解密密钥", 5, "正在只读扫描运行中的三峡行云进程内存…")
-			found, msg := crypto.LocalSession(scanTargets, func() error { return ctx.Err() })
+			found, msg := crypto.LocalSession(scanTargets, req.TargetPID, func() error { return ctx.Err() })
 			cached = found
 			if msg != "" {
 				emit("key_extract", "提取解密密钥", 9, msg)
@@ -109,6 +110,7 @@ func RunHeadlessHTMLExport(
 
 	mgr := mirror.NewManager(mirror.Options{
 		CustomRoot: req.SourceRoot,
+		TargetPID:  req.TargetPID,
 		CacheDir:   filepath.Join(tmpCache, "mirror"),
 	})
 	defer mgr.Close()
