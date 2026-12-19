@@ -14,12 +14,9 @@ import {
   Trash2,
 } from "lucide-react";
 
-import {
-  NativeService,
-  type KGConfig,
-  type Status as KGStatus,
-} from "../../mygo";
+import type { Config as KGConfig, Status as KGStatus } from "../../mygo";
 import { formatBytes } from "../../lib/format";
+import { kgIndexStore } from "../../lib/kgStatusCache";
 
 export interface SettingsPanelProps {
   status: KGStatus | null;
@@ -76,9 +73,8 @@ export function SettingsPanel({
         enabled: true,
         dimensions: cfgDraft.dimensions > 1024 ? 512 : cfgDraft.dimensions || 512,
       };
-      const saved = await NativeService.saveKGConfig(next);
-      onChangeDraft(saved.config);
-      await NativeService.startKGLocalInstall();
+      const saved = await kgIndexStore.startLocalAIInstall(next);
+      if (saved) onChangeDraft(saved.config);
       onRefreshStatus?.();
       onNotice?.({ tone: "info", text: "正在下载本地模型，支持断点续传…" });
     } catch (e) {
@@ -89,17 +85,13 @@ export function SettingsPanel({
   };
 
   const handleCancelLocalInstall = async () => {
-    try {
-      await NativeService.cancelKGLocalInstall();
-    } catch {
-      // ignore
-    }
+    await kgIndexStore.cancelLocalAIInstall();
   };
 
   const handleClearLocalAI = async (deleteModel: boolean) => {
     setClearingLocal(true);
     try {
-      await NativeService.clearKGLocalAI(deleteModel);
+      await kgIndexStore.clearLocalAI(deleteModel);
       onRefreshStatus?.();
       onNotice?.({
         tone: "ok",

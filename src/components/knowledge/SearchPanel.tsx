@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 
 import {
-  NativeService,
+  SessionService,
+  KnowledgeService,
   type Hit as KGSearchHit,
   type SearchResult,
   type Status as KGStatus,
 } from "../../mygo";
+import { deriveKGIndexState } from "../../lib/kgStatusCache";
 import { useLatestSeq } from "../../lib/latestSeq";
 import {
   dispatchMediaOpen,
@@ -31,6 +33,7 @@ import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
 import { DialogueSnippet } from "../DialogueSnippet";
 import { VideoPlayer } from "../VideoPlayer";
 import { MODALITY_OPTIONS, modalityLabel, type ModalityFilter, type SearchMode } from "./helpers";
+import { KGIndexGate } from "./KGIndexGate";
 
 export interface SearchPanelProps {
   status: KGStatus | null;
@@ -74,24 +77,7 @@ export function SearchPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [videoModal]);
 
-  const isHydrating = status === null;
-  const isReady = status?.state === "ready";
-  const isSyncing = Boolean(status?.sync?.running);
-  const isPaused = !isSyncing && status?.sync?.stage === "paused";
-  const hasIndexed = isReady && (status?.counts.episodes ?? 0) > 0;
-  const isModelConfigured = Boolean(
-    status?.config?.enabled &&
-      ((status.config.embedMode || "local") === "local"
-        ? status.localAi?.ready
-        : Boolean(status.config.endpoint)),
-  );
-  const hasVectors =
-    (status?.counts.embeddedEpisodes ?? 0) +
-      (status?.counts.embeddedImages ?? 0) +
-      (status?.counts.embeddedAudios ?? 0) +
-      (status?.counts.embeddedVideos ?? 0) +
-      (status?.counts.docUnits ?? 0) >
-    0;
+  const { isHydrating, hasIndexed, hasVectors } = deriveKGIndexState(status);
 
   const yearOptions = useMemo(() => {
     const set = new Set<string>();
@@ -131,7 +117,7 @@ export function SearchPanel({
     const effYear = (overrides?.year ?? yearFilter).trim();
     const effEgo = overrides?.egoOnly ?? egoOnly;
     try {
-      const res = await NativeService.searchKG({
+      const res = await KnowledgeService.search({
         query: q,
         modality: effModality,
         mode: effMode,
@@ -170,86 +156,19 @@ export function SearchPanel({
   return (
     <div className="max-w-5xl mx-auto px-6 py-5 space-y-4">
       {!isHydrating && !hasIndexed ? (
-        isSyncing ? (
-          <div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-4 max-w-xl mx-auto mt-6">
-            <div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
-              <Loader2 className="w-5 h-5 animate-spin" />
-            </div>
-            <div className="space-y-1">
-              <div className="text-[15px] font-semibold text-[#111827]">正在构建搜索索引…</div>
-              <p className="text-[12.5px] text-[#6b7280]">
-                {status?.sync.stageLabel || "正在构建索引"}
-                {status?.sync.detail ? ` · ${status.sync.detail}` : ""}
-              </p>
-            </div>
-            <div className="max-w-xs mx-auto space-y-1.5">
-              <div className="h-2 rounded-full bg-[#e5e7eb] overflow-hidden">
-                <div
-                  className="h-full bg-[#2683f5] transition-all duration-300"
-                  style={{ width: `${Math.max(4, Math.min(100, status?.sync.percent ?? 0))}%` }}
-                />
-              </div>
-              <div className="text-[11.5px] text-[#6b7280] tabular-nums">
-                {status?.sync.total ? `${status.sync.done} / ${status.sync.total} · ` : ""}
-                {status?.sync.percent ?? 0}%
-                {status?.sync.etaText ? ` · ${status.sync.etaText}` : ""}
-              </div>
-            </div>
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={onCancelSync}
-                className="h-8 px-4 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#4b5563] text-[12.5px] cursor-pointer"
-              >
-                暂停构建
-              </button>
-            </div>
-          </div>
-        ) : (
-        <div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-3.5 max-w-xl mx-auto mt-6">
-          <div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
-            <Search className="w-5 h-5" />
-          </div>
-          <div className="text-[15px] font-semibold text-[#111827]">
-            {!isModelConfigured ? "先完成配置，开启智能搜索" : isPaused ? "索引构建已暂停" : "尚未构建搜索索引"}
-          </div>
-          <p className="text-[12.5px] text-[#6b7280] max-w-sm mx-auto leading-relaxed">
-            {!isModelConfigured
-              ? "默认支持本地离线模型，配置完成后即可搜索聊天记录、截图和文档。"
-              : isPaused
-                ? "当前进度已保存，点击继续构建即可从上次断点恢复。"
-                : "配置已就绪，开始构建后即可按语义快速找到历史聊天、图片和文件。"}
-          </p>
-          <div className="flex items-center justify-center gap-2.5 pt-1">
-            {!isModelConfigured ? (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
-              >
-                前往配置
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={onStartSync}
-                  className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
-                >
-                  {isPaused ? "继续构建" : "开始构建"}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="h-9 px-4 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#374151] text-[13px] cursor-pointer"
-                >
-                  前往配置
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-        )
+        <KGIndexGate
+          status={status}
+          icon={Search}
+          syncingTitle="正在构建搜索索引…"
+          unconfiguredTitle="先完成配置，开启智能搜索"
+          unconfiguredDesc="默认支持本地离线模型，配置完成后即可搜索聊天记录、截图和文档。"
+          pausedTitle="索引构建已暂停"
+          unbuiltTitle="尚未构建搜索索引"
+          unbuiltDesc="配置已就绪，开始构建后即可按语义快速找到历史聊天、图片和文件。"
+          onOpenSettings={onOpenSettings}
+          onStartSync={onStartSync}
+          onCancelSync={onCancelSync}
+        />
       ) : (
         <>
           <div className="rounded-xl border border-[#e5e7eb] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
@@ -558,7 +477,7 @@ export function SearchPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      void NativeService.openLocalFile(videoModal.localPath!).catch((e) => {
+                      void SessionService.openLocalFile(videoModal.localPath!).catch((e) => {
                         onNotice({ tone: "err", text: `打开视频失败: ${String(e)}` });
                       });
                     }}

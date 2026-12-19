@@ -24,14 +24,17 @@ import {
 } from "lucide-react";
 
 import {
-	NativeService,
-	type IntelligenceResp,
-	type Status as KGStatus,
-	type TopicDossierResp,
+  KnowledgeService,
+  type ContextBinding,
+  type IntelligenceResp,
+  type Status as KGStatus,
+  type TopicDossierResp,
 } from "../../mygo";
+import { deriveKGIndexState } from "../../lib/kgStatusCache";
 import { useLatestSeq } from "../../lib/latestSeq";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
 import { DialogueSnippet } from "../DialogueSnippet";
+import { KGIndexGate } from "./KGIndexGate";
 import { PersonCollabDrawer } from "./PersonCollabDrawer";
 
 type InsightSubTab = "sna" | "assets" | "dossiers";
@@ -53,6 +56,7 @@ export interface GraphInsightsPanelProps {
 	onPreviewFile?: (target: PreviewTarget) => void;
 	onOpenLightbox?: (target: LightboxTarget) => void;
 	onSelectUser?: (uid: string) => void;
+	onAskAssistant?: (binding: ContextBinding, prompt?: string) => void;
 	onNotice: (notice: { tone: "ok" | "err" | "info"; text: string } | null) => void;
 }
 
@@ -88,6 +92,7 @@ export function GraphInsightsPanel({
 	onPreviewFile,
 	onOpenLightbox,
 	onSelectUser,
+	onAskAssistant,
 	onNotice,
 }: GraphInsightsPanelProps) {
 	const [subTab, setSubTab] = useState<InsightSubTab>("sna");
@@ -108,7 +113,7 @@ export function GraphInsightsPanel({
 		const ticket = dossierSeq.next();
 		setLoadingDossier(true);
 		try {
-			const res = await NativeService.queryKGTopicDossier({
+			const res = await KnowledgeService.queryTopicDossier({
 				query: q,
 				year: year || undefined,
 				scope,
@@ -187,15 +192,7 @@ export function GraphInsightsPanel({
 
 	const years = intel?.availableYears ?? [];
 	const propChains = propMode === "cascades" ? (intel?.assets?.cascades ?? []) : (intel?.assets?.broadcasts ?? []);
-	const isModelConfigured = Boolean(
-		status?.config?.enabled &&
-			((status.config.embedMode || "local") === "local"
-				? status.localAi?.ready
-				: Boolean(status.config.endpoint)),
-	);
-	const hasIndexed = status?.state === "ready" && (status?.counts.episodes ?? 0) > 0;
-	const isSyncing = Boolean(status?.sync?.running);
-	const isPaused = !isSyncing && status?.sync?.stage === "paused";
+	const { hasIndexed } = deriveKGIndexState(status);
 
 	if (status === null) {
 		return (
@@ -209,86 +206,19 @@ export function GraphInsightsPanel({
 	if (!hasIndexed) {
 		return (
 			<div className="max-w-5xl mx-auto px-6 py-5">
-				{isSyncing ? (
-					<div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-4 max-w-xl mx-auto mt-6">
-						<div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
-							<Loader2 className="w-5 h-5 animate-spin" />
-						</div>
-						<div className="space-y-1">
-							<div className="text-[15px] font-semibold text-[#111827]">正在构建洞察数据…</div>
-							<p className="text-[12.5px] text-[#6b7280]">
-								{status?.sync.stageLabel || "正在构建索引"}
-								{status?.sync.detail ? ` · ${status.sync.detail}` : ""}
-							</p>
-						</div>
-						<div className="max-w-xs mx-auto space-y-1.5">
-							<div className="h-2 rounded-full bg-[#e5e7eb] overflow-hidden">
-								<div
-									className="h-full bg-[#2683f5] transition-all duration-300"
-									style={{ width: `${Math.max(4, Math.min(100, status?.sync.percent ?? 0))}%` }}
-								/>
-							</div>
-							<div className="text-[11.5px] text-[#6b7280] tabular-nums">
-								{status?.sync.total ? `${status.sync.done} / ${status.sync.total} · ` : ""}
-								{status?.sync.percent ?? 0}%
-								{status?.sync.etaText ? ` · ${status.sync.etaText}` : ""}
-							</div>
-						</div>
-						<div className="pt-1">
-							<button
-								type="button"
-								onClick={onCancelSync}
-								className="h-8 px-4 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#4b5563] text-[12.5px] cursor-pointer"
-							>
-								暂停构建
-							</button>
-						</div>
-					</div>
-				) : (
-				<div className="rounded-xl border border-[#e5e7eb] bg-white px-8 py-14 text-center space-y-3.5 max-w-xl mx-auto mt-6">
-					<div className="w-11 h-11 mx-auto rounded-full bg-[#eff6ff] text-[#2683f5] flex items-center justify-center">
-						<Network className="w-5 h-5" />
-					</div>
-					<div className="text-[15px] font-semibold text-[#111827]">
-						{!isModelConfigured ? "先完成配置，解锁对话洞察" : isPaused ? "洞察构建已暂停" : "尚未构建洞察数据"}
-					</div>
-					<p className="text-[12.5px] text-[#6b7280] max-w-sm mx-auto leading-relaxed">
-						{!isModelConfigured
-							? "默认支持本地离线模型，配置完成后即可自动整理热门主题、图片文档与协作关系。"
-							: isPaused
-								? "当前进度已保存，点击继续构建即可从上次断点恢复。"
-								: "配置已就绪，开始构建后即可查看你的主题脉络、文件汇总与协作网络。"}
-					</p>
-					<div className="flex items-center justify-center gap-2.5 pt-1">
-						{!isModelConfigured ? (
-							<button
-								type="button"
-								onClick={onOpenSettings}
-								className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
-							>
-								前往配置
-							</button>
-						) : (
-							<>
-								<button
-									type="button"
-									onClick={onStartSync}
-									className="h-9 px-5 rounded-lg bg-[#2683f5] hover:bg-[#1a73e8] text-white text-[13px] font-medium cursor-pointer"
-								>
-									{isPaused ? "继续构建" : "开始构建"}
-								</button>
-								<button
-									type="button"
-									onClick={onOpenSettings}
-									className="h-9 px-4 rounded-lg border border-[#e5e7eb] bg-white hover:bg-[#f3f4f6] text-[#374151] text-[13px] cursor-pointer"
-								>
-									前往配置
-								</button>
-							</>
-						)}
-					</div>
-				</div>
-				)}
+				<KGIndexGate
+					status={status}
+					icon={Network}
+					syncingTitle="正在构建洞察数据…"
+					unconfiguredTitle="先完成配置，解锁对话洞察"
+					unconfiguredDesc="默认支持本地离线模型，配置完成后即可自动整理热门主题、图片文档与协作关系。"
+					pausedTitle="洞察构建已暂停"
+					unbuiltTitle="尚未构建洞察数据"
+					unbuiltDesc="配置已就绪，开始构建后即可查看你的主题脉络、文件汇总与协作网络。"
+					onOpenSettings={onOpenSettings}
+					onStartSync={onStartSync}
+					onCancelSync={onCancelSync}
+				/>
 			</div>
 		);
 	}
@@ -741,16 +671,33 @@ export function GraphInsightsPanel({
 																	))
 																)}
 															</div>
-															{t.sampleConvLid && t.sampleMsgLid && (
-																<button
-																	type="button"
-																	onClick={() => onJumpToMessage(t.sampleConvLid!, t.sampleMsgLid!)}
-																	className="text-[11.5px] text-[#2683f5] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-																>
-																	定位代表原话
-																	<ArrowUpRight className="w-3.5 h-3.5" />
-																</button>
-															)}
+															<div className="flex items-center gap-2.5 shrink-0">
+																{onAskAssistant && (
+																	<button
+																		type="button"
+																		onClick={() =>
+																			onAskAssistant(
+																				{ kind: "topic", id: String(t.id), label: t.label },
+																				`围绕「${t.label}」生成完整的专题复盘，包括关键进展时间线、核心参与同事、重点文档结论和未闭环事项`,
+																			)
+																		}
+																		className="px-2.5 py-1 rounded-lg border border-[#bfdbfe] bg-[#eff6ff] hover:bg-[#2683f5] text-[#2563eb] hover:text-white text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer"
+																	>
+																		<Sparkles className="w-3 h-3" />
+																		生成专题复盘
+																	</button>
+																)}
+																{t.sampleConvLid && t.sampleMsgLid && (
+																	<button
+																		type="button"
+																		onClick={() => onJumpToMessage(t.sampleConvLid!, t.sampleMsgLid!)}
+																		className="text-[11.5px] text-[#2683f5] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+																	>
+																		定位代表原话
+																		<ArrowUpRight className="w-3.5 h-3.5" />
+																	</button>
+																)}
+															</div>
 														</div>
 
 														{t.sampleSnippet && (
@@ -1056,6 +1003,28 @@ export function GraphInsightsPanel({
 																			className="text-[#059669] hover:underline cursor-pointer"
 																		>
 																			打开原文档
+																		</button>
+																	)}
+																	{onAskAssistant && (
+																		<button
+																			type="button"
+																			onClick={() =>
+																				onAskAssistant(
+																					{
+																						kind: "doc",
+																						id: doc.msgLid || doc.assetId,
+																						convLid: doc.convLid,
+																						msgLid: doc.msgLid,
+																						label: doc.fileName,
+																						meta: doc.convTitle,
+																					},
+																					`完整阅读《${doc.fileName}》并总结核心内容，同时梳理大家在群里对它的讨论结论`,
+																				)
+																			}
+																			className="inline-flex items-center gap-1 text-[#2563eb] hover:underline font-medium cursor-pointer"
+																		>
+																			<Sparkles className="w-3 h-3" />
+																			追问此文档
 																		</button>
 																	)}
 																	<button
@@ -1462,6 +1431,7 @@ export function GraphInsightsPanel({
 				onOpenUserProfile={onSelectUser}
 				onPreviewFile={onPreviewFile}
 				onOpenLightbox={onOpenLightbox}
+				onAskAssistant={onAskAssistant}
 			/>
 		</div>
 	);

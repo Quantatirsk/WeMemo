@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 
-import { NativeService, type PersonCollabResp, type PersonLife } from "../../mygo";
+import { KnowledgeService, type ContextBinding, type PersonCollabResp, type PersonLife } from "../../mygo";
 import type { LightboxTarget, PreviewTarget } from "../../lib/previewTypes";
 import { DialogueSnippet } from "../DialogueSnippet";
 
@@ -35,6 +35,7 @@ export interface PersonCollabDrawerProps {
   onOpenUserProfile?: (uid: string) => void;
   onPreviewFile?: (target: PreviewTarget) => void;
   onOpenLightbox?: (target: LightboxTarget) => void;
+  onAskAssistant?: (binding: ContextBinding, prompt?: string) => void;
 }
 
 function formatSecShort(sec?: number): string {
@@ -55,6 +56,7 @@ export function PersonCollabDrawer({
 	onOpenUserProfile,
 	onPreviewFile,
 	onOpenLightbox,
+	onAskAssistant,
 }: PersonCollabDrawerProps) {
 	const [data, setData] = useState<PersonCollabResp | null>(null);
 	const [loading, setLoading] = useState(false);
@@ -76,7 +78,7 @@ export function PersonCollabDrawer({
 		let active = true;
 		setLoading(true);
 		setError("");
-		void NativeService.getKGPersonCollab(uid, year)
+		void KnowledgeService.personCollab(uid, year)
 			.then((res) => {
 				if (active) setData(res);
 			})
@@ -161,6 +163,28 @@ export function PersonCollabDrawer({
 							</div>
 
 							<div className="flex items-center gap-1.5 shrink-0">
+								{onAskAssistant && uid && (
+									<button
+										type="button"
+										onClick={() => {
+											const personName = data?.name || fallbackPerson?.name || "该同事";
+											onClose();
+											onAskAssistant(
+												{
+													kind: "person",
+													id: uid,
+													label: personName,
+													meta: data?.l2Dept || data?.dept || fallbackPerson?.dept || "",
+												},
+												`帮我梳理我和${personName}${year ? `在 ${year} 年` : ""}共同推进了哪些重点事项，以及互传过哪些关键文档？`,
+											);
+										}}
+										className="h-7 px-2.5 rounded-lg border border-[#bfdbfe] bg-[#eff6ff] hover:bg-[#2683f5] text-[11.5px] font-medium text-[#2563eb] hover:text-white inline-flex items-center gap-1 transition cursor-pointer"
+									>
+										<Sparkles className="w-3 h-3" />
+										问助手
+									</button>
+								)}
 								{onOpenUserProfile && uid && (
 									<button
 										type="button"

@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
-import type { Status as KGStatus } from "../mygo";
+import type {
+  Config as KGConfig,
+  LocalAIInstallProgress,
+  Status as KGStatus,
+  SyncProgress,
+} from "../mygo";
 import {
+  createKGIndexStore,
+  deriveKGIndexState,
   getCachedKGStatus,
   resetKGStatusCacheForTest,
   setActiveKGProfile,
   setCachedKGStatus,
+  type KGIndexPort,
 } from "./kgStatusCache";
 
 function makeMemoryStorage(): Storage {
@@ -160,5 +168,170 @@ describe("kgStatusCache", () => {
     // Switching to another profile must not leak prof_a's indexed status
     setActiveKGProfile("prof_b");
     expect(getCachedKGStatus()).toBe(null);
+  });
+
+  test("deriveKGIndexState detects cold-restart paused state and model readiness consistently", () => {
+    const base = makeSampleStatus();
+    const coldPaused = makeSampleStatus({
+      sync: { ...base.sync, running: false, stage: "idle", lastSyncUnix: 0 },
+      counts: { ...base.counts, embeddedEpisodes: 40, pendingEpisodes: 60 },
+    });
+    const d = deriveKGIndexState(coldPaused);
+    expect(d.isSyncing).toBe(false);
+    expect(d.isPaused).toBe(true);
+    expect(d.initialBuildDone).toBe(false);
+    expect(d.isModelConfigured).toBe(true);
+
+    const remoteMissingModel = makeSampleStatus({
+      config: { ...base.config, embedMode: "remote", endpoint: "https://api.x/v1", model: "" },
+    });
+    expect(deriveKGIndexState(remoteMissingModel).isEmbedModelReady).toBe(false);
+    expect(deriveKGIndexState(remoteMissingModel).isModelConfigured).toBe(false);
+  });
+
+  test("reactive KGIndexStore preserves probed endpoint health and handles canceled/paused/done sync transitions", async () => {
+    const storage = makeMemoryStorage();
+    const handlers: {
+      progress: ((p: SyncProgress) => void) | null;
+      install: ((p: LocalAIInstallProgress) => void) | null;
+    } = { progress: null, install: null };
+    let statusCalls = 0;
+
+    let remoteStatus = makeSampleStatus({
+      config: {
+        ...makeSampleStatus().config,
+        embedMode: "remote",
+        endpoint: "https://embed.internal/v1",
+        model: "bge-m3",
+      },
+      endpointHealthy: true,
+      endpointModel: "bge-m3",
+      endpointLatencyMs: 38,
+      sync: { ...makeSampleStatus().sync, running: false, stage: "done" },
+    });
+
+    const port: KGIndexPort = {
+      async status(probe) {
+        statusCalls += 1;
+        if (probe) return remoteStatus;
+        // Non-probe status omits probed latency/health details on remote endpoints.
+        return {
+          ...remoteStatus,
+          endpointHealthy: false,
+          endpointModel: "",
+          endpointLatencyMs: 0,
+          endpointError: "",
+        };
+      },
+      async saveConfig(cfg: KGConfig) {
+        remoteStatus = { ...remoteStatus, config: cfg };
+        return remoteStatus;
+      },
+      async startSync() {},
+      async cancelSync() {},
+      async clearStore() {
+        remoteStatus = {
+          ...remoteStatus,
+          state: "empty",
+          counts: { ...remoteStatus.counts, episodes: 0, embeddedEpisodes: 0 },
+        };
+        return remoteStatus;
+      },
+      async rotateMCPToken() {
+        return {
+          ...remoteStatus,
+          mcpToken: "new-token",
+          endpointHealthy: false,
+          endpointLatencyMs: 0,
+        };
+      },
+      async startLocalAIInstall() {},
+      async cancelLocalAIInstall() {},
+      async clearLocalAI() {
+        return remoteStatus;
+      },
+      onProgress(cb) {
+        handlers.progress = cb;
+        return () => {
+          if (handlers.progress === cb) handlers.progress = null;
+        };
+      },
+      onLocalInstall(cb) {
+        handlers.install = cb;
+        return () => {
+          if (handlers.install === cb) handlers.install = null;
+        };
+      },
+    };
+
+    const store = createKGIndexStore(port, () => storage);
+    const unsub = store.subscribe(() => {});
+
+    // 1. Probed refresh sets endpoint health; subsequent non-probe refresh preserves it.
+    await store.refresh(true);
+    expect(store.getSnapshot().status?.endpointHealthy).toBe(true);
+    expect(store.getSnapshot().status?.endpointLatencyMs).toBe(38);
+
+    await store.refresh(false);
+    expect(store.getSnapshot().status?.endpointHealthy).toBe(true);
+    expect(store.getSnapshot().status?.endpointLatencyMs).toBe(38);
+
+    // 2. rotateMCPToken also preserves probed endpoint health.
+    const rotated = await store.rotateMCPToken();
+    expect(rotated.mcpToken).toBe("new-token");
+    expect(rotated.endpointHealthy).toBe(true);
+    expect(rotated.endpointLatencyMs).toBe(38);
+
+    // 3. Sync canceled event updates notice and triggers status refresh.
+    const callsBeforeCancel = statusCalls;
+    handlers.progress?.({
+      ...remoteStatus.sync,
+      running: false,
+      stage: "canceled",
+      stageLabel: "已暂停",
+    });
+    await Promise.resolve();
+    expect(store.getSnapshot().lastNotice?.text).toBe("已暂停");
+    expect(statusCalls).toBe(callsBeforeCancel + 1);
+
+    // 4. Sync done with real new data increments dataVersion; "索引已是最新" does not.
+    const v0 = store.getSnapshot().dataVersion;
+    handlers.progress?.({
+      ...remoteStatus.sync,
+      running: false,
+      stage: "done",
+      stageLabel: "索引已是最新",
+    });
+    expect(store.getSnapshot().dataVersion).toBe(v0);
+
+    handlers.progress?.({
+      ...remoteStatus.sync,
+      running: false,
+      stage: "done",
+      stageLabel: "同步完成",
+      detail: "新增 5 段对话",
+    });
+    expect(store.getSnapshot().dataVersion).toBe(v0 + 1);
+    expect(store.getSnapshot().lastNotice?.tone).toBe("ok");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 5. Local AI install done refreshes store status and emits ok notice.
+    const callsBeforeInstall = statusCalls;
+    handlers.install?.({
+      running: false,
+      stage: "done",
+      stageLabel: "已完成",
+      percent: 100,
+      bytesDone: 100,
+      bytesTotal: 100,
+      speedBps: 0,
+    });
+    await Promise.resolve();
+    expect(store.getSnapshot().lastNotice?.text).toBe("本地模型已就绪");
+    expect(statusCalls).toBe(callsBeforeInstall + 1);
+
+    unsub();
+    store.dispose();
   });
 });

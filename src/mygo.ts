@@ -186,6 +186,40 @@ export interface Assets {
   images: number;
 }
 
+export interface AssistantConfig {
+  mode?: string;
+  localModelTier?: string;
+  localModelDir?: string;
+  cloudProtocol?: string;
+  cloudBaseUrl?: string;
+  cloudApiKey?: string;
+  cloudModel?: string;
+}
+
+export interface AssistantProbeResp {
+  ok: boolean;
+  model?: string;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface AssistantStatus {
+  ready: boolean;
+  mode: string;
+  activeModelLabel: string;
+  config: AssistantConfig;
+  sidecarReady: boolean;
+  localSupported: boolean;
+  runtimeInstalled: boolean;
+  localRunning: boolean;
+  localAccelMode?: string;
+  systemMemoryBytes?: number;
+  lowMemoryWarning?: boolean;
+  localModels: LocalModelOption[];
+  install: ModelInstallProgress;
+  hint?: string;
+}
+
 export interface AxisDef {
   key: string;
   label: string;
@@ -198,6 +232,18 @@ export interface Broker {
   dept?: string;
   score: number;
   bridged: string[];
+}
+
+export interface CachedDocumentItem {
+  msgLid: string;
+  convLid: string;
+  convTitle: string;
+  senderName?: string;
+  fileName: string;
+  fileExt?: string;
+  fileSize?: number;
+  sendTime: number;
+  timeText: string;
 }
 
 export interface Capability {
@@ -279,6 +325,18 @@ export interface ChronoYear {
   peakHour: number;
 }
 
+export interface Citation {
+  index: number;
+  kind: string;
+  convLid: string;
+  msgLid: string;
+  convTitle: string;
+  senderName?: string;
+  timeText?: string;
+  fileName?: string;
+  snippet: string;
+}
+
 export type ClientState = string;
 
 export interface ClientStatus {
@@ -323,6 +381,33 @@ export interface CollabNetwork {
   edges: CollabGraphEdge[];
 }
 
+export interface CompactionState {
+  summary: string;
+  firstKeptMsgId: string;
+  tokensBefore: number;
+  tokensAfter?: number;
+  compactedAt: number;
+}
+
+export interface Config {
+  enabled: boolean;
+  embedMode?: string;
+  localModelDir?: string;
+  endpoint: string;
+  model: string;
+  dimensions: number;
+  apiKey?: string;
+  enableMcp: boolean;
+  mcpPort: number;
+  mcpToken?: string;
+  autoSyncMinutes: number;
+  indexImages: boolean;
+  indexAudio: boolean;
+  indexVideo: boolean;
+  indexDocs: boolean;
+  maxDocVisualPages: number;
+}
+
 export interface ContactCardItem {
   uid?: string;
   name?: string;
@@ -351,6 +436,22 @@ export interface ContactItem {
 export interface ContactSearchResp {
   users: ContactItem[];
   departments: DeptNode[];
+}
+
+export interface ContextBinding {
+  kind: string;
+  id: string;
+  label: string;
+  meta?: string;
+  convLid?: string;
+  msgLid?: string;
+}
+
+export interface ContextUsage {
+  usedTokens: number;
+  limitTokens: number;
+  contextWindow: number;
+  isEstimate?: boolean;
 }
 
 export interface ConvFilter {
@@ -739,6 +840,12 @@ export interface ForwardEntryItem {
   subItems?: ForwardEntryItem[];
 }
 
+export interface GenerationMetrics {
+  outputTokens: number;
+  elapsedMs: number;
+  estimated?: boolean;
+}
+
 export interface GlobalSearchReq {
   tab?: string;
   query: string;
@@ -747,6 +854,43 @@ export interface GlobalSearchReq {
   month?: number;
   day?: number;
   limit?: number;
+}
+
+export interface GraphEdgeConversation {
+  convLid: string;
+  convTitle: string;
+  category: string;
+  episodeCount: number;
+  lastTimeText: string;
+  latestMsgLid: string;
+  sampleSnippet?: string;
+  episodes?: GraphEdgeEpisode[];
+}
+
+export interface GraphEdgeDetailReq {
+  sourceId: string;
+  targetId: string;
+  limit?: number;
+}
+
+export interface GraphEdgeDetailResp {
+  sourceId: string;
+  targetId: string;
+  totalConversations: number;
+  totalEpisodes: number;
+  mentionCount?: number;
+  replyCount?: number;
+  conversations: GraphEdgeConversation[];
+  elapsedMs: number;
+}
+
+export interface GraphEdgeEpisode {
+  episodeId: string;
+  convLid: string;
+  msgLid: string;
+  timeText: string;
+  msgCount: number;
+  snippet: string;
 }
 
 export interface GraphExplorerEdge {
@@ -878,31 +1022,10 @@ export interface JumpTarget {
   msgLid: string;
 }
 
-export interface KGConfig {
-  enabled: boolean;
-  embedMode?: string;
-  localModelDir?: string;
-  endpoint: string;
-  model: string;
-  dimensions: number;
-  apiKey?: string;
-  enableMcp: boolean;
-  mcpPort: number;
-  mcpToken?: string;
-  autoSyncMinutes: number;
-  indexImages: boolean;
-  indexAudio: boolean;
-  indexVideo: boolean;
-  indexDocs: boolean;
-  maxDocVisualPages: number;
-}
-
-/** KeyExtractActionResult summarizes an in-app key extraction attempt. */
 export interface KeyExtractActionResult {
   ok: boolean;
   canceled: boolean;
   sipBlocked: boolean;
-  /** "macos_sip" | "linux_yama" | "linux_uos" | "windows_uac_or_av" | "" */
   protectionKind?: string;
   matched: number;
   total: number;
@@ -987,6 +1110,19 @@ export interface LocalAIStatus {
   install: LocalAIInstallProgress;
 }
 
+export interface LocalModelOption {
+  tier: string;
+  label: string;
+  description: string;
+  fileName: string;
+  sizeBytes: number;
+  installed: boolean;
+  hasDraft?: boolean;
+  draftInstalled?: boolean;
+  active: boolean;
+  modelPath?: string;
+}
+
 export interface LocationMeta {
   longitude: number;
   latitude: number;
@@ -995,38 +1131,16 @@ export interface LocationMeta {
   zoom?: number;
 }
 
-export interface MCPProbeResp {
-  reachable: boolean;
-  url?: string;
-  readOnly: boolean;
-  latencyMs: number;
-  tools: MCPToolInfo[];
-  error?: string;
-}
-
-export interface MCPToolInfo {
-  name: string;
-  description?: string;
-}
-
-/**
- * MacPermissionsStatus reports OS-level permission & memory-protection readiness across
- * macOS (Full Disk Access + SIP), Windows (UAC / AV), and Linux/UOS (Yama ptrace_scope + Polkit).
- */
 export interface MacPermissionsStatus {
-  /** "darwin" | "windows" | "linux" | other */
   platformOs: string;
-  /** true on macOS (Full Disk Access guide) */
   supported: boolean;
   fullDiskAccess: string;
   containerBlocked: boolean;
   appBundlePath?: string;
   appBundleName?: string;
   guideActive: boolean;
-  /** "disabled" | "debug_allowed" | "enabled" | "unknown" */
   sipStatus?: string;
   sipBlocking: boolean;
-  /** "macos_sip" | "linux_yama" | "linux_uos" | "windows_uac_or_av" | "" */
   protectionKind?: string;
   protectionBlocking: boolean;
   protectionSummary?: string;
@@ -1056,6 +1170,22 @@ export interface MentionItem {
   uid: string;
   name: string;
   isAll?: boolean;
+}
+
+export interface Message {
+  id: string;
+  role: string;
+  content: string;
+  thinking?: string;
+  bindings?: ContextBinding[];
+  activities?: ToolActivity[];
+  citations?: Citation[];
+  model?: string;
+  stopReason?: string;
+  error?: string;
+  durationMs?: number;
+  generationMetrics?: GenerationMetrics;
+  createdAt: number;
 }
 
 export interface MessageItem {
@@ -1161,6 +1291,19 @@ export interface MixedItem {
   text?: string;
   mentions?: MentionItem[];
   media?: MessageMedia;
+}
+
+export interface ModelInstallProgress {
+  running: boolean;
+  tier?: string;
+  stage: string;
+  stageLabel: string;
+  percent: number;
+  bytesDone: number;
+  bytesTotal: number;
+  speedBps: number;
+  detail?: string;
+  error?: string;
 }
 
 export interface Moments {
@@ -1379,6 +1522,15 @@ export interface PinnedMessageItem {
   sendTimeText?: string;
 }
 
+export interface ProbeResp {
+  reachable: boolean;
+  url: string;
+  readOnly: boolean;
+  latencyMs: number;
+  tools: ToolInfo[];
+  error?: string;
+}
+
 export interface PropagationHop {
   senderUid: string;
   senderName: string;
@@ -1535,6 +1687,21 @@ export interface SemanticLineageFile {
   similarity?: number;
 }
 
+export interface SendMessageReq {
+  threadId?: string;
+  content: string;
+  bindings?: ContextBinding[];
+  title?: string;
+  replaceMessageId?: string;
+}
+
+export interface SendMessageResp {
+  threadId: string;
+  turnId: string;
+  userMessageId: string;
+  assistantMessageId: string;
+}
+
 export interface SenderOption {
   uid: string;
   name: string;
@@ -1580,7 +1747,7 @@ export interface SignatureStat {
 
 export interface Status {
   state: string;
-  config: KGConfig;
+  config: Config;
   relateBin?: string;
   relateAvailable: boolean;
   relateVersion?: string;
@@ -1613,6 +1780,30 @@ export interface StreakInfo {
   end: string;
 }
 
+export interface StreamEvent {
+  threadId: string;
+  turnId: string;
+  messageId: string;
+  seq?: number;
+  type: string;
+  delta?: string;
+  toolCallId?: string;
+  toolName?: string;
+  toolInput?: Record<string, unknown>;
+  toolOutput?: string;
+  isError?: boolean;
+  durationMs?: number;
+  text?: string;
+  thinking?: string;
+  citations?: Citation[];
+  model?: string;
+  stopReason?: string;
+  error?: string;
+  generationMetrics?: GenerationMetrics;
+  contextUsage?: ContextUsage;
+  compaction?: CompactionState;
+}
+
 export interface StructuralBroker {
   uid: string;
   name: string;
@@ -1642,6 +1833,31 @@ export interface SyncProgress {
   lastError?: string;
 }
 
+export interface Thread {
+  id: string;
+  title: string;
+  bindings?: ContextBinding[];
+  messages: Message[];
+  compaction?: CompactionState;
+  contextUsage?: ContextUsage;
+  createdAt: number;
+  updatedAt: number;
+  activeTurnId?: string;
+  streamingMessageId?: string;
+  streamSeq?: number;
+  compacting?: boolean;
+}
+
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  bindings?: ContextBinding[];
+  messageCount: number;
+  preview?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface TieFlow {
   year: string;
   new: number;
@@ -1654,6 +1870,23 @@ export interface Timeline {
   months: string[];
   totals: number[];
   sent: number[];
+}
+
+export interface ToolActivity {
+  id: string;
+  toolCallId: string;
+  toolName: string;
+  input?: Record<string, unknown>;
+  output?: string;
+  status: string;
+  isError?: boolean;
+  durationMs?: number;
+  timestamp: number;
+}
+
+export interface ToolInfo {
+  name: string;
+  description: string;
 }
 
 export interface Topic {
@@ -1867,146 +2100,109 @@ export interface ZipListing {
 
 // ---- Services ----
 
-/** NativeService is the MyGo RPC and native-window adapter backed by session.Controller. */
-export const NativeService = {
-  /** CancelKGLocalInstall cancels an in-progress local AI download while preserving resumable `.part` files. */
-  cancelKGLocalInstall: bind<[], void>("NativeService.CancelKGLocalInstall", () => []),
-  /** CancelKGSync cancels an active background KG sync job if running. */
-  cancelKGSync: bind<[], void>("NativeService.CancelKGSync", () => []),
-  /** CancelOpenExport cancels an active background open data export if running. */
-  cancelOpenExport: bind<[], void>("NativeService.CancelOpenExport", () => []),
-  /** ClearKGLocalAI stops llama-server, deletes WeMemo's private runtime, and optionally deletes the shared WeMM-0.9B-GGUF weights. */
-  clearKGLocalAI: bind<[boolean], Status>("NativeService.ClearKGLocalAI", (deleteModel: boolean) => [deleteModel]),
-  /** ClearKGStore wipes the active profile's RelateDB graph, vector indexes, and derived caches without auto-rebuilding. */
-  clearKGStore: bind<[], Status>("NativeService.ClearKGStore", () => []),
+/** DesktopShell owns ONLY native OS windowing, dialogs, clipboard, and permission-guide actions. */
+export const DesktopShell = {
   /** ClosePermissionGuide dismisses any active macOS floating permission guide panel. */
-  closePermissionGuide: bind<[], void>("NativeService.ClosePermissionGuide", () => []),
+  closePermissionGuide: bind<[], void>("DesktopShell.ClosePermissionGuide", () => []),
   /** CopyImageToClipboard decodes a base64 PNG data URL and writes the PNG image directly to the native OS clipboard. */
-  copyImageToClipboard: bind<[string], void>("NativeService.CopyImageToClipboard", (pngDataURL: string) => [pngDataURL]),
-  /**
-   * ExtractKeysInApp performs read-only database key extraction directly inside the app
-   * (triggering macOS native Touch ID / administrator password dialog when needed) and refreshes live mirrors on success.
-   */
-  extractKeysInApp: bind<[], KeyExtractActionResult>("NativeService.ExtractKeysInApp", () => []),
-  /** FindKGExperts locates domain experts for a topic using 3-modality fusion (Episode + DocUnit + Asset). */
-  findKGExperts: bind<[string, string, number], ExpertResp>("NativeService.FindKGExperts", (topic: string, year: string, limit: number) => [topic, year, limit]),
-  /** GetAppStatus returns live Xingyun client status, mirror readiness, key guidance, media origin URL, and counts. */
-  getAppStatus: bind<[], AppStatus>("NativeService.GetAppStatus", () => []),
-  /** GetConvFilterMeta returns available Beijing years and top senders inside convLID. */
-  getConvFilterMeta: bind<[string], FilterMeta>("NativeService.GetConvFilterMeta", (convLID: string) => [convLID]),
-  /** GetConversationInspector returns announcement, pinned messages, members, shared media, and DM peer details. */
-  getConversationInspector: bind<[string], ConvInspector>("NativeService.GetConversationInspector", (convLID: string) => [convLID]),
-  /**
-   * GetConversationSidecar returns lightweight in-memory group members and announcement banner
-   * without querying SQLite or resolving shared media files.
-   */
-  getConversationSidecar: bind<[string], ConvSidecar>("NativeService.GetConversationSidecar", (convLID: string) => [convLID]),
-  /** GetFavoriteForwardDetail decodes a merged-forward chat record directly from Collection.db tb_favorite. */
-  getFavoriteForwardDetail: bind<[string], ForwardDetail>("NativeService.GetFavoriteForwardDetail", (localID: string) => [localID]),
-  /** GetForwardDetail decodes a merged-forward message (ct=4) with nested sender names and media URLs. */
-  getForwardDetail: bind<[string], ForwardDetail>("NativeService.GetForwardDetail", (msgLID: string) => [msgLID]),
-  /**
-   * GetGlimmerArchive returns the unified 拾光 v5 archive for scope ("all" or "YYYY"),
-   * combining full-history SQLite analytics with optional RelateDB semantic/graph enrichment.
-   */
-  getGlimmerArchive: bind<[string, boolean], Archive>("NativeService.GetGlimmerArchive", (scope: string, forceRefresh: boolean) => [scope, forceRefresh]),
-  /** GetGlobalFilterMeta returns available Beijing years and top senders across Info.db. */
-  getGlobalFilterMeta: bind<[], FilterMeta>("NativeService.GetGlobalFilterMeta", () => []),
-  /** GetHotContacts returns frequent colleagues from SessionFTS.db (or most active DM peers). */
-  getHotContacts: bind<[number], ContactItem[]>("NativeService.GetHotContacts", (limit: number) => [limit]),
-  /**
-   * GetKGGraphExplorer returns an interactive collaboration ecosystem ("ego") or storage schema ("schema") graph,
-   * or expands 1-hop real neighbors around req.FocusNodeId.
-   */
-  getKGGraphExplorer: bind<[GraphExplorerReq], GraphExplorerResp>("NativeService.GetKGGraphExplorer", (req: GraphExplorerReq) => [req]),
-  /**
-   * GetKGIntelligence returns the unified v2 knowledge intelligence snapshot (Louvain cross-modal Topic Dossiers,
-   * 6-axis Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance & Semantic Lineages,
-   * Multi-Sender File Cascades, and Ego/L2-Dept SNA), backed by sync-versioned precompute caching.
-   */
-  getKGIntelligence: bind<[string, string, boolean], IntelligenceResp>("NativeService.GetKGIntelligence", (year: string, scope: string, forceRefresh: boolean) => [year, scope, forceRefresh]),
-  /** GetKGPersonCollab builds a real-time colleague relationship intelligence card with shared semantic workstreams. */
-  getKGPersonCollab: bind<[string, string], PersonCollabResp>("NativeService.GetKGPersonCollab", (uid: string, year: string) => [uid, year]),
-  /** GetKGStatus returns the current RelateDB knowledge graph & WeMM-Embedding-Omni-3B status snapshot. */
-  getKGStatus: bind<[boolean], Status>("NativeService.GetKGStatus", (probeEndpoint: boolean) => [probeEndpoint]),
-  /** GetMacPermissions reports macOS Full Disk Access status, floating drag guide state, SIP status, and in-app elevation capability. */
-  getMacPermissions: bind<[], MacPermissionsStatus>("NativeService.GetMacPermissions", () => []),
-  /** GetMessageWindow returns a contiguous virtual-scroll slice of decoded, media-resolved messages. */
-  getMessageWindow: bind<[MessageWindowReq], MessageWindowResp>("NativeService.GetMessageWindow", (req: MessageWindowReq) => [req]),
-  /** GetOpenExportDefaultDir returns a fresh timestamped default output directory for open data export. */
-  getOpenExportDefaultDir: bind<[], string>("NativeService.GetOpenExportDefaultDir", () => []),
-  /** GetOpenExportState returns the latest snapshot of the background open data export task. */
-  getOpenExportState: bind<[], OpenExportProgress>("NativeService.GetOpenExportState", () => []),
-  /** GetOrgChildren lazy-loads child departments and direct members under parentDeptID. */
-  getOrgChildren: bind<[string], OrgChildrenResp>("NativeService.GetOrgChildren", (parentDeptID: string) => [parentDeptID]),
-  /** GetReadReceipts returns resolved read and unread user lists for msgLID. */
-  getReadReceipts: bind<[string], ReadReceiptDetail>("NativeService.GetReadReceipts", (msgLID: string) => [msgLID]),
-  /** GetUserProfile returns the full colleague card with department chains, custom fields, shared groups, and stats. */
-  getUserProfile: bind<[string], UserProfile>("NativeService.GetUserProfile", (uid: string) => [uid]),
-  /**
-   * GuideFullDiskAccess opens macOS System Settings -> Full Disk Access and displays a floating
-   * draggable app companion panel beside System Settings so users can drag 企微拾光.app directly into the list.
-   */
-  guideFullDiskAccess: bind<[], void>("NativeService.GuideFullDiskAccess", () => []),
-  /** ImportKGLocalModelDir validates and activates an offline local WeMM-0.9B-GGUF model directory. */
-  importKGLocalModelDir: bind<[string], Status>("NativeService.ImportKGLocalModelDir", (dir: string) => [dir]),
-  /** InspectZip inspects a ZIP archive's Central Directory after validating localPath strictly inside the WeCom container. */
-  inspectZip: bind<[string], ZipListing>("NativeService.InspectZip", (localPath: string) => [localPath]),
+  copyImageToClipboard: bind<[string], void>("DesktopShell.CopyImageToClipboard", (pngDataURL: string) => [pngDataURL]),
+  /** ExtractKeysInApp performs read-only database key extraction directly inside the app and refreshes live mirrors on success. */
+  extractKeysInApp: bind<[], KeyExtractActionResult>("DesktopShell.ExtractKeysInApp", () => []),
+  /** GetMacPermissions reports macOS Full Disk Access status, floating drag guide state, SIP status, and elevation capability. */
+  getMacPermissions: bind<[], MacPermissionsStatus>("DesktopShell.GetMacPermissions", () => []),
+  /** GuideFullDiskAccess opens macOS System Settings -> Full Disk Access and displays a floating draggable companion panel. */
+  guideFullDiskAccess: bind<[], void>("DesktopShell.GuideFullDiskAccess", () => []),
   /** JumpToChatWindow broadcasts a nav:jump event and focuses the main desktop window. */
-  jumpToChatWindow: bind<[string, string], void>("NativeService.JumpToChatWindow", (convLID: string, msgLID: string) => [convLID, msgLID]),
-  /** LaunchXingyun opens the local Xingyun desktop client (or brings it to foreground). */
-  launchXingyun: bind<[], void>("NativeService.LaunchXingyun", () => []),
-  /** ListConversations returns filtered and paginated conversations plus per-tab counts. */
-  listConversations: bind<[ConvFilter], ConvPage>("NativeService.ListConversations", (req: ConvFilter) => [req]),
-  /** ListFavorites returns saved favorites from Collection.db with resolved jump targets and media. */
-  listFavorites: bind<[string, string], FavoriteItem[]>("NativeService.ListFavorites", (filterType: string, query: string) => [filterType, query]),
-  /** OpenExportedPath opens a validated open data export directory or its standalone viewer.html. */
-  openExportedPath: bind<[string, boolean], void>("NativeService.OpenExportedPath", (dir: string, openViewerHTML: boolean) => [dir, openViewerHTML]),
+  jumpToChatWindow: bind<[string, string], void>("DesktopShell.JumpToChatWindow", (convLID: string, msgLID: string) => [convLID, msgLID]),
   /** OpenFavoriteForwardWindow opens a native desktop child window displaying a merged-forward record saved in Collection.db. */
-  openFavoriteForwardWindow: bind<[string], void>("NativeService.OpenFavoriteForwardWindow", (localID: string) => [localID]),
+  openFavoriteForwardWindow: bind<[string], void>("DesktopShell.OpenFavoriteForwardWindow", (localID: string) => [localID]),
   /** OpenForwardWindow opens a native desktop child window displaying a merged-forward record. */
-  openForwardWindow: bind<[string], void>("NativeService.OpenForwardWindow", (msgLID: string) => [msgLID]),
+  openForwardWindow: bind<[string], void>("DesktopShell.OpenForwardWindow", (msgLID: string) => [msgLID]),
   /** OpenGlimmer opens the interactive Glimmer (拾光) desktop window. */
-  openGlimmer: bind<[], void>("NativeService.OpenGlimmer", () => []),
-  /** OpenLocalFile validates localPath strictly inside the WeCom container and opens it with the OS default application. */
-  openLocalFile: bind<[string], void>("NativeService.OpenLocalFile", (localPath: string) => [localPath]),
-  /** OpenWeComContainerDir reveals the read-only WeCom container root directory in Finder / File Explorer. */
-  openWeComContainerDir: bind<[], void>("NativeService.OpenWeComContainerDir", () => []),
+  openGlimmer: bind<[], void>("DesktopShell.OpenGlimmer", () => []),
   /** PickKGLocalModelDir opens a native OS folder picker for selecting an offline WeMM-0.9B-GGUF model directory. */
-  pickKGLocalModelDir: bind<[], string>("NativeService.PickKGLocalModelDir", () => []),
+  pickKGLocalModelDir: bind<[], string>("DesktopShell.PickKGLocalModelDir", () => []),
   /** PickOpenExportDirectory opens a native OS folder picker for choosing an open data export output directory. */
-  pickOpenExportDirectory: bind<[], string>("NativeService.PickOpenExportDirectory", () => []),
-  /** QueryKGTopicDossier builds an on-demand cross-modal dossier (timeline, docs, images, media, experts) for any topic. */
-  queryKGTopicDossier: bind<[TopicDossierReq], TopicDossierResp>("NativeService.QueryKGTopicDossier", (req: TopicDossierReq) => [req]),
-  /** RefreshLive triggers an immediate read-only WAL/mirror refresh, reloads warm indexes, and broadcasts LiveUpdated. */
-  refreshLive: bind<[], RefreshResult>("NativeService.RefreshLive", () => []),
-  /** RelaunchApp relaunches the desktop application cleanly (useful after toggling macOS Full Disk Access). */
-  relaunchApp: bind<[], void>("NativeService.RelaunchApp", () => []),
-  /**
-   * RevealCurrentApp reveals the running application bundle (e.g. 企微拾光.app) in Finder so users
-   * can drag it manually or pick it via the "+" button in macOS System Settings -> Full Disk Access.
-   */
-  revealCurrentApp: bind<[], void>("NativeService.RevealCurrentApp", () => []),
-  /** RevealLocalFile validates localPath strictly inside the WeCom container and reveals it in Finder / File Explorer. */
-  revealLocalFile: bind<[string], void>("NativeService.RevealLocalFile", (localPath: string) => [localPath]),
-  /** RotateKGMCPToken mints a fresh 256-bit persistent MCP Bearer token, saves it to config.json, and restarts the MCP gateway. */
-  rotateKGMCPToken: bind<[], Status>("NativeService.RotateKGMCPToken", () => []),
-  /** SaveKGConfig persists KG & multimodal vector configuration and applies it immediately to the runtime engine. */
-  saveKGConfig: bind<[KGConfig], Status>("NativeService.SaveKGConfig", (cfg: KGConfig) => [cfg]),
-  /** SearchContacts searches colleagues and departments in Session.db. */
-  searchContacts: bind<[string, number], ContactSearchResp>("NativeService.SearchContacts", (query: string, limit: number) => [query, limit]),
-  /** SearchKG executes unified 5-modality (text/image/audio/video/file) and graph-constrained hybrid WRRF search. */
-  searchKG: bind<[SearchReq], SearchResult>("NativeService.SearchKG", (req: SearchReq) => [req]),
-  /** SearchMessages performs fast archive-wide message search across VMCONTENT_content and MESSAGE. */
-  searchMessages: bind<[GlobalSearchReq], SearchHit[]>("NativeService.SearchMessages", (req: GlobalSearchReq) => [req]),
-  /** StartKGLocalInstall downloads the pinned llama-server runtime (Cloudflare R2) and WeMM-0.9B-GGUF model (ModelScope). */
-  startKGLocalInstall: bind<[], void>("NativeService.StartKGLocalInstall", () => []),
-  /** StartKGSync begins an incremental (or full rebuild) graph & 5-modality vector synchronization job. */
-  startKGSync: bind<[boolean], void>("NativeService.StartKGSync", (fullRebuild: boolean) => [fullRebuild]),
-  /** StartOpenExport launches an asynchronous, cancellable open data export (JSONL / CSV / SQLite / viewer.html / media). */
-  startOpenExport: bind<[OpenExportRequest], void>("NativeService.StartOpenExport", (req: OpenExportRequest) => [req]),
-  /** TestKGMCP probes the running local read-only RelateDB Streamable HTTP MCP server (`initialize` + `tools/list`). */
-  testKGMCP: bind<[], MCPProbeResp>("NativeService.TestKGMCP", () => []),
+  pickOpenExportDirectory: bind<[], string>("DesktopShell.PickOpenExportDirectory", () => []),
+  /** RelaunchApp relaunches the desktop application cleanly. */
+  relaunchApp: bind<[], void>("DesktopShell.RelaunchApp", () => []),
+  /** RevealCurrentApp reveals the running application bundle in Finder. */
+  revealCurrentApp: bind<[], void>("DesktopShell.RevealCurrentApp", () => []),
+} as const;
+
+/** SessionService binds WeMemo's session lifecycle, Glimmer archive, and open-data export directly. */
+export const SessionService = {
+  cancelOpenExport: bind<[], void>("SessionService.CancelOpenExport", () => []),
+  defaultOpenExportDir: bind<[], string>("SessionService.DefaultOpenExportDir", () => []),
+  getAppStatus: bind<[], AppStatus>("SessionService.GetAppStatus", () => []),
+  getGlimmerArchive: bind<[string, boolean], Archive>("SessionService.GetGlimmerArchive", (arg0: string, arg1: boolean) => [arg0, arg1]),
+  inspectZip: bind<[string], ZipListing>("SessionService.InspectZip", (arg0: string) => [arg0]),
+  launchXingyun: bind<[], void>("SessionService.LaunchXingyun", () => []),
+  openExportState: bind<[], OpenExportProgress>("SessionService.OpenExportState", () => []),
+  openExportedPath: bind<[string, boolean], void>("SessionService.OpenExportedPath", (arg0: string, arg1: boolean) => [arg0, arg1]),
+  openLocalFile: bind<[string], void>("SessionService.OpenLocalFile", (arg0: string) => [arg0]),
+  openWeComContainerDir: bind<[], void>("SessionService.OpenWeComContainerDir", () => []),
+  refreshLive: bind<[], RefreshResult>("SessionService.RefreshLive", () => []),
+  revealLocalFile: bind<[string], void>("SessionService.RevealLocalFile", (arg0: string) => [arg0]),
+  startOpenExport: bind<[OpenExportRequest], void>("SessionService.StartOpenExport", (arg0: OpenExportRequest) => [arg0]),
+} as const;
+
+/** ArchiveService binds WeMemo's read-only WeCom SQLite archive read-model directly. */
+export const ArchiveService = {
+  getConvFilterMeta: bind<[string], FilterMeta>("ArchiveService.GetConvFilterMeta", (arg0: string) => [arg0]),
+  getConversationInspector: bind<[string], ConvInspector>("ArchiveService.GetConversationInspector", (arg0: string) => [arg0]),
+  getConversationSidecar: bind<[string], ConvSidecar>("ArchiveService.GetConversationSidecar", (arg0: string) => [arg0]),
+  getFavoriteForwardDetail: bind<[string], ForwardDetail>("ArchiveService.GetFavoriteForwardDetail", (arg0: string) => [arg0]),
+  getForwardDetail: bind<[string], ForwardDetail>("ArchiveService.GetForwardDetail", (arg0: string) => [arg0]),
+  getGlobalFilterMeta: bind<[], FilterMeta>("ArchiveService.GetGlobalFilterMeta", () => []),
+  getHotContacts: bind<[number], ContactItem[]>("ArchiveService.GetHotContacts", (arg0: number) => [arg0]),
+  getMessageWindow: bind<[MessageWindowReq], MessageWindowResp>("ArchiveService.GetMessageWindow", (arg0: MessageWindowReq) => [arg0]),
+  getOrgChildren: bind<[string], OrgChildrenResp>("ArchiveService.GetOrgChildren", (arg0: string) => [arg0]),
+  getReadReceipts: bind<[string], ReadReceiptDetail>("ArchiveService.GetReadReceipts", (arg0: string) => [arg0]),
+  getUserProfile: bind<[string], UserProfile>("ArchiveService.GetUserProfile", (arg0: string) => [arg0]),
+  listCachedDocuments: bind<[string, number], CachedDocumentItem[]>("ArchiveService.ListCachedDocuments", (arg0: string, arg1: number) => [arg0, arg1]),
+  listConversations: bind<[ConvFilter], ConvPage>("ArchiveService.ListConversations", (arg0: ConvFilter) => [arg0]),
+  listFavorites: bind<[string, string], FavoriteItem[]>("ArchiveService.ListFavorites", (arg0: string, arg1: string) => [arg0, arg1]),
+  searchContacts: bind<[string, number], ContactSearchResp>("ArchiveService.SearchContacts", (arg0: string, arg1: number) => [arg0, arg1]),
+  searchMessages: bind<[GlobalSearchReq], SearchHit[]>("ArchiveService.SearchMessages", (arg0: GlobalSearchReq) => [arg0]),
+} as const;
+
+/** KnowledgeService binds WeMemo's knowledge graph queries directly while enriching Status with live MCP state. */
+export const KnowledgeService = {
+  cancelLocalAIInstall: bind<[], void>("KnowledgeService.CancelLocalAIInstall", () => []),
+  cancelSync: bind<[], void>("KnowledgeService.CancelSync", () => []),
+  clearLocalAI: bind<[boolean], Status>("KnowledgeService.ClearLocalAI", (deleteModel: boolean) => [deleteModel]),
+  clearStore: bind<[], Status>("KnowledgeService.ClearStore", () => []),
+  findExperts: bind<[string, string, number], ExpertResp>("KnowledgeService.FindExperts", (arg0: string, arg1: string, arg2: number) => [arg0, arg1, arg2]),
+  graphEdgeDetail: bind<[GraphEdgeDetailReq], GraphEdgeDetailResp>("KnowledgeService.GraphEdgeDetail", (arg0: GraphEdgeDetailReq) => [arg0]),
+  graphExplorer: bind<[GraphExplorerReq], GraphExplorerResp>("KnowledgeService.GraphExplorer", (arg0: GraphExplorerReq) => [arg0]),
+  importLocalModelDir: bind<[string], Status>("KnowledgeService.ImportLocalModelDir", (dir: string) => [dir]),
+  intelligence: bind<[string, string, boolean], IntelligenceResp>("KnowledgeService.Intelligence", (arg0: string, arg1: string, arg2: boolean) => [arg0, arg1, arg2]),
+  personCollab: bind<[string, string], PersonCollabResp>("KnowledgeService.PersonCollab", (arg0: string, arg1: string) => [arg0, arg1]),
+  queryTopicDossier: bind<[TopicDossierReq], TopicDossierResp>("KnowledgeService.QueryTopicDossier", (arg0: TopicDossierReq) => [arg0]),
+  rotateMCPToken: bind<[], Status>("KnowledgeService.RotateMCPToken", () => []),
+  saveConfig: bind<[Config], Status>("KnowledgeService.SaveConfig", (cfg: Config) => [cfg]),
+  search: bind<[SearchReq], SearchResult>("KnowledgeService.Search", (arg0: SearchReq) => [arg0]),
+  startLocalAIInstall: bind<[], void>("KnowledgeService.StartLocalAIInstall", () => []),
+  startSync: bind<[boolean], void>("KnowledgeService.StartSync", (arg0: boolean) => [arg0]),
+  status: bind<[boolean], Status>("KnowledgeService.Status", (probeEndpoint: boolean) => [probeEndpoint]),
+  testMCP: bind<[], ProbeResp>("KnowledgeService.TestMCP", () => []),
+} as const;
+
+/** AssistantService binds WeMemo's built-in Pi Agent assistant directly. */
+export const AssistantService = {
+  abortTurn: bind<[string], void>("AssistantService.AbortTurn", (arg0: string) => [arg0]),
+  cancelModelInstall: bind<[], void>("AssistantService.CancelModelInstall", () => []),
+  deleteLocalModel: bind<[string], AssistantStatus>("AssistantService.DeleteLocalModel", (arg0: string) => [arg0]),
+  deleteThread: bind<[string], void>("AssistantService.DeleteThread", (arg0: string) => [arg0]),
+  getThread: bind<[string], Thread>("AssistantService.GetThread", (arg0: string) => [arg0]),
+  listThreads: bind<[], ThreadSummary[]>("AssistantService.ListThreads", () => []),
+  probeConfig: bind<[AssistantConfig], AssistantProbeResp>("AssistantService.ProbeConfig", (arg0: AssistantConfig) => [arg0]),
+  saveConfig: bind<[AssistantConfig], AssistantStatus>("AssistantService.SaveConfig", (arg0: AssistantConfig) => [arg0]),
+  sendMessage: bind<[SendMessageReq], SendMessageResp>("AssistantService.SendMessage", (arg0: SendMessageReq) => [arg0]),
+  startModelInstall: bind<[string], void>("AssistantService.StartModelInstall", (arg0: string) => [arg0]),
+  status: bind<[], AssistantStatus>("AssistantService.Status", () => []),
+  updateThreadBindings: bind<[string, ContextBinding[]], Thread>("AssistantService.UpdateThreadBindings", (arg0: string, arg1: ContextBinding[]) => [arg0, arg1]),
 } as const;
 
 // ---- Events ----
@@ -2020,4 +2216,6 @@ export const events = {
   kgProgress: event<SyncProgress>("kg:progress"),
   kgLocalInstall: event<LocalAIInstallProgress>("kg:local-install"),
   glimmerEnriched: event<Archive>("glimmer:enriched"),
+  assistantStream: event<StreamEvent>("assistant:stream"),
+  assistantModelInstall: event<ModelInstallProgress>("assistant:model-install"),
 } as const;

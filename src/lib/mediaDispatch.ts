@@ -1,4 +1,4 @@
-import { NativeService } from "../mygo";
+import { SessionService } from "../mygo";
 import type { LightboxTarget, PreviewTarget } from "./previewTypes";
 
 export const MEDIA_IMAGE_EXTS = new Set([
@@ -184,7 +184,7 @@ export function dispatchMediaOpen(item: MediaOpenInput, handlers: MediaDispatchH
       if (handlers.onPreviewFile) {
         handlers.onPreviewFile(action.target);
       } else if (action.target.localPath) {
-        void NativeService.openLocalFile(action.target.localPath).catch((e) => {
+        void SessionService.openLocalFile(action.target.localPath).catch((e) => {
           handlers.onError?.(`打开文件失败: ${String(e)}`);
         });
       }

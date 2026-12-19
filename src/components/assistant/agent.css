@@ -1,0 +1,331 @@
+/* Ported from MetaAgent's Markdown (`mode="minimal"`), streaming-reveal.css, theme.css, and turn-card.css */
+
+.assistant-markdown {
+  display: flow-root;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #16283d;
+  word-break: break-word;
+}
+
+.assistant-markdown.compact {
+  font-size: 12.5px;
+  line-height: 1.54;
+}
+
+/* Collapse leading/trailing margin across both direct children and Streamdown block wrappers */
+.assistant-markdown > :first-child,
+.assistant-markdown > :first-child > :first-child {
+  margin-top: 0;
+}
+
+.assistant-markdown > :last-child,
+.assistant-markdown > :last-child > :last-child {
+  margin-bottom: 0;
+}
+
+/* Keep loose Markdown lists & nested sub-lists crisp and compact like MetaAgent */
+.assistant-markdown li > p {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.assistant-markdown li > p + p {
+  margin-top: 0.3em;
+}
+
+.assistant-markdown li > ul,
+.assistant-markdown li > ol {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+
+.assistant-markdown ol > li + li {
+  margin-top: 0.35em;
+}
+
+.assistant-markdown ul > li + li {
+  margin-top: 0.12em;
+}
+
+/* The row and its opaque pinned cell must paint the same tint throughout a transition. */
+@property --chat-table-row-tint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+.assistant-markdown .ma-table-frame {
+  container-type: inline-size;
+  isolation: isolate;
+  background-color: var(--chat-table-surface, #ffffff);
+  border-radius: 8px;
+  box-shadow:
+    rgba(22, 40, 61, 0.08) 0px 0px 0px 1px,
+    rgba(0, 0, 0, 0.025) 0px 1px 1px -0.5px,
+    rgba(0, 0, 0, 0.02) 0px 2px 2px -1px;
+}
+
+.assistant-markdown .ma-chat-table {
+  font-size: 12.5px;
+}
+
+.assistant-markdown.compact .ma-chat-table {
+  font-size: 11.5px;
+}
+
+.assistant-markdown .ma-chat-table > thead {
+  z-index: 2;
+}
+
+.assistant-markdown .ma-chat-table > :is(thead, tbody) > tr {
+  background-color: var(--chat-table-row-tint);
+}
+
+.assistant-markdown .ma-chat-table > thead > tr {
+  --chat-table-row-tint: rgba(22, 40, 61, 0.035);
+}
+
+.assistant-markdown .ma-chat-table > thead > tr > th {
+  box-shadow: inset 0 -1px 0 rgba(22, 40, 61, 0.07);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-markdown .ma-chat-table > tbody > tr {
+    transition: --chat-table-row-tint 150ms ease-out;
+  }
+}
+
+.assistant-markdown .ma-chat-table > tbody > tr:hover:not(:has(td[colspan])) {
+  --chat-table-row-tint: rgba(22, 40, 61, 0.05);
+}
+
+.assistant-markdown .ma-chat-table > :is(thead, tbody) > tr > :is(th, td):first-child:not(:only-child, [colspan]) {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  /* A long label must leave room to read the columns that scroll behind it. */
+  max-inline-size: 50cqi;
+  white-space: normal;
+  overflow-wrap: break-word;
+  background-color: var(--chat-table-surface, #ffffff);
+  background-image: linear-gradient(var(--chat-table-row-tint), var(--chat-table-row-tint));
+}
+
+.assistant-markdown .ma-chat-table > thead > tr > th:first-child {
+  z-index: 2;
+}
+
+.assistant-markdown .ma-chat-table > tbody > tr > :is(th, td) {
+  vertical-align: middle;
+}
+
+.assistant-markdown .ma-chat-table-text {
+  display: block;
+  max-inline-size: min(24rem, 44cqi);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assistant-markdown .ma-chat-table > thead > tr > th > .ma-chat-table-text {
+  white-space: normal;
+}
+
+/* Prevent long descriptions in other columns from crushing short first-column labels (e.g. 4–8 CJK chars) into narrow multi-line strips, while still capping long labels at min(24rem, 44cqi). */
+.assistant-markdown
+  .ma-chat-table
+  > :is(thead, tbody)
+  > tr
+  > :is(th, td):first-child:not(:only-child, [colspan])
+  > .ma-chat-table-text {
+  inline-size: max-content;
+}
+
+.assistant-markdown .ma-prose-table:has(> thead > tr > th:nth-child(2):last-child) {
+  inline-size: 100%;
+}
+
+.assistant-markdown .ma-prose-table:has(> thead > tr > th:nth-child(2):last-child) > thead > tr > th {
+  overflow-wrap: anywhere;
+}
+
+.assistant-markdown
+  .ma-prose-table:has(> thead > tr > th:nth-child(2):last-child)
+  > tbody
+  > tr
+  > td:nth-child(2)
+  > .ma-chat-table-text {
+  max-inline-size: none;
+}
+
+/* MetaAgent character-by-character streaming fade reveal */
+@keyframes stream-character-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-stream-character] {
+  animation: stream-character-in 320ms cubic-bezier(0.22, 1, 0.36, 1) var(--stream-delay, 0ms) backwards;
+}
+
+@keyframes stream-marker-in {
+  from {
+    color: transparent;
+  }
+}
+
+[data-stream-list]:not([data-stream-marker])::marker {
+  color: transparent;
+}
+
+[data-stream-marker]::marker {
+  animation: stream-marker-in 320ms cubic-bezier(0.22, 1, 0.36, 1) var(--stream-delay, 0ms) backwards;
+}
+
+/* MetaAgent 3x3 SpinKit Grid spinner */
+.ma-spinner {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 1em;
+  height: 1em;
+  gap: 0.08em;
+}
+
+.ma-spinner-cube {
+  background-color: currentColor;
+  animation: ma-spinner-grid 1.3s infinite ease-in-out;
+  transform: scale3d(0.5, 0.5, 1);
+}
+
+.ma-spinner-cube:nth-child(1) { animation-delay: 0.2s; }
+.ma-spinner-cube:nth-child(2) { animation-delay: 0.3s; }
+.ma-spinner-cube:nth-child(3) { animation-delay: 0.4s; }
+.ma-spinner-cube:nth-child(4) { animation-delay: 0.1s; }
+.ma-spinner-cube:nth-child(5) { animation-delay: 0.2s; }
+.ma-spinner-cube:nth-child(6) { animation-delay: 0.3s; }
+.ma-spinner-cube:nth-child(7) { animation-delay: 0s; }
+.ma-spinner-cube:nth-child(8) { animation-delay: 0.1s; }
+.ma-spinner-cube:nth-child(9) { animation-delay: 0.2s; }
+
+@keyframes ma-spinner-grid {
+  0%, 70%, 100% {
+    transform: scale3d(0.5, 0.5, 1);
+    opacity: 1;
+  }
+  35% {
+    transform: scale3d(0.2, 0.2, 1);
+    opacity: 0.25;
+  }
+}
+
+/* MetaAgent compositor-only pulse for active reasoning / tool generation */
+.ma-reasoning-shimmer {
+  animation: ma-reasoning-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ma-reasoning-pulse {
+  0%, 100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+/* MetaAgent multi-round reasoning segments with quiet inline dividers */
+.ma-reasoning-segment {
+  display: flow-root;
+}
+
+.ma-reasoning-segment + .ma-reasoning-segment {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.ma-reasoning-number {
+  float: left;
+  margin-right: 8px;
+  color: #94a3b8;
+  font-size: 10px;
+  line-height: 20px;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hover-revealed turn footer actions (keeps layout height stable) */
+@media (hover: hover) and (pointer: fine) {
+  .ma-turn-surface .ma-turn-actions {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .ma-turn-surface:hover .ma-turn-actions,
+  .ma-turn-surface:has(.ma-turn-actions :focus-visible) .ma-turn-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-stream-character],
+  [data-stream-marker]::marker,
+  .ma-spinner-cube,
+  .ma-reasoning-shimmer {
+    animation: none;
+  }
+}
+
+/* =============================================================================
+   MetaAgent Composer Surface (`theme.css` + `InputContainer.tsx` + `index.css`)
+   ============================================================================= */
+
+.ma-composer-card {
+  background-color: #ffffff;
+  border-radius: 16px;
+  box-shadow:
+    rgba(22, 40, 61, 0.08) 0px 0px 0px 1px,
+    rgba(0, 0, 0, 0.025) 0px 1px 1px -0.5px,
+    rgba(0, 0, 0, 0.02) 0px 2px 2px -1px;
+  transition: box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease;
+}
+
+.ma-composer-card:hover,
+.ma-composer-card:focus-within {
+  box-shadow:
+    rgba(22, 40, 61, 0.11) 0px 0px 0px 1px,
+    rgba(0, 0, 0, 0.055) 0px 1px 1px -0.5px,
+    rgba(0, 0, 0, 0.05) 0px 3px 3px -1.5px,
+    rgba(0, 0, 0, 0.05) 0px 6px 6px -3px;
+}
+
+.ma-composer-card-compact {
+  background-color: #ffffff;
+  border-radius: 22px;
+  box-shadow:
+    rgba(22, 40, 61, 0.08) 0px 0px 0px 1px,
+    rgba(0, 0, 0, 0.048) 0px 2px 12px 0px;
+  transition: box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease;
+}
+
+.ma-composer-card-compact:hover,
+.ma-composer-card-compact:focus-within {
+  box-shadow:
+    rgba(22, 40, 61, 0.11) 0px 0px 0px 1px,
+    rgba(0, 0, 0, 0.08) 0px 3px 16px 0px;
+}
+
+.ma-composer-popover {
+  background-color: #ffffff;
+  box-shadow:
+    rgba(22, 40, 61, 0.07) 0px 0px 0px 1px,
+    rgba(0, 0, 0, 0.04) 0px 1px 1px -0.5px,
+    rgba(0, 0, 0, 0.04) 0px 3px 3px 0px,
+    rgba(0, 0, 0, 0.03) 0px 6px 6px 0px,
+    rgba(0, 0, 0, 0.03) 0px 12px 12px 0px,
+    rgba(0, 0, 0, 0.03) 0px 24px 24px 0px;
+}

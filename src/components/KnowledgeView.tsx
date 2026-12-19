@@ -17,24 +17,26 @@ import {
 } from "lucide-react";
 
 import {
-	events,
-	NativeService,
-	type IntelligenceResp,
-	type KGConfig,
-	type LocalAIInstallProgress,
-	type Status as KGStatus,
-	type SyncProgress,
+  KnowledgeService,
+  type ContextBinding,
+  type IntelligenceResp,
+  type Config as KGConfig,
 } from "../mygo";
+import { assistantSessionStore } from "../lib/assistantStore";
 import { useLatestSeq } from "../lib/latestSeq";
-import { getCachedKGStatus, setCachedKGStatus } from "../lib/kgStatusCache";
+import { kgIndexStore, useKGIndex } from "../lib/kgStatusCache";
 import type { LightboxTarget, PreviewTarget } from "../lib/previewTypes";
 import { GraphInsightsPanel } from "./knowledge/GraphInsightsPanel";
 import { MCPPanel } from "./knowledge/MCPPanel";
 import { SearchPanel } from "./knowledge/SearchPanel";
 import { SettingsPanel } from "./knowledge/SettingsPanel";
+import { ColorfulSparklesIcon } from "./WorkspaceSidebarItems";
 
 const GraphExplorerPanel = lazy(() =>
 	import("./knowledge/graph/GraphExplorerPanel").then((m) => ({ default: m.GraphExplorerPanel })),
+);
+const CopilotDrawer = lazy(() =>
+	import("./assistant/CopilotDrawer").then((m) => ({ default: m.CopilotDrawer })),
 );
 
 type SubTab = "insights" | "graph" | "search" | "mcp" | "settings";
@@ -47,6 +49,7 @@ export function KnowledgeView({
 	onOpenLightbox,
 	onSelectUser,
 	onOpenGlimmer,
+	onPromoteAssistantThread,
 }: {
 	active?: boolean;
 	fallbackYears?: number[];
@@ -55,9 +58,20 @@ export function KnowledgeView({
 	onOpenLightbox?: (target: LightboxTarget) => void;
 	onSelectUser?: (uid: string) => void;
 	onOpenGlimmer?: () => void;
+	onPromoteAssistantThread?: (threadId: string) => void;
 }) {
 	const [subTab, setSubTab] = useState<SubTab>("insights");
 	const [graphMounted, setGraphMounted] = useState(false);
+	const [copilotOpen, setCopilotOpen] = useState(false);
+	const [copilotBinding, setCopilotBinding] = useState<ContextBinding | null>(null);
+
+	const handleAskAssistant = useCallback((binding: ContextBinding, prompt?: string) => {
+		setCopilotBinding(binding);
+		setCopilotOpen(true);
+		if (prompt) {
+			void assistantSessionStore.askWithBinding("knowledgeCopilot", prompt, binding);
+		}
+	}, []);
 	const mainScrollRef = useRef<HTMLDivElement>(null);
 	const scrollByTabRef = useRef<Record<SubTab, number>>({
 		insights: 0,
@@ -66,140 +80,68 @@ export function KnowledgeView({
 		mcp: 0,
 		settings: 0,
 	});
-	const [status, setStatus] = useState<KGStatus | null>(() => getCachedKGStatus());
-	const [loadingStatus, setLoadingStatus] = useState<boolean>(() => getCachedKGStatus() === null);
+	const {
+		status,
+		derived,
+		loading: loadingStatus,
+		dataVersion,
+		lastNotice,
+	} = useKGIndex();
 	const [savingCfg, setSavingCfg] = useState(false);
 	const [clearingStore, setClearingStore] = useState(false);
-	const [cfgDraft, setCfgDraft] = useState<KGConfig | null>(() => getCachedKGStatus()?.config ?? null);
+	const [cfgDraft, setCfgDraft] = useState<KGConfig | null>(() => status?.config ?? null);
 	const draftDirtyRef = useRef(false);
 	const wasActiveRef = useRef(active);
+	const lastSeenNoticeIdRef = useRef(0);
+	const lastSeenDataVersionRef = useRef(dataVersion);
 	const [notice, setNotice] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
 	const [intel, setIntel] = useState<IntelligenceResp | null>(null);
 	const [intelYear, setIntelYear] = useState<string>(String(new Date().getFullYear()));
 	const [intelScope, setIntelScope] = useState<"ego" | "all">("ego");
 	const [loadingIntel, setLoadingIntel] = useState(false);
-	const [intelRefreshTick, setIntelRefreshTick] = useState(0);
 	const intelSeq = useLatestSeq();
 	const intelLoadedKeyRef = useRef("");
-	const statusSeq = useLatestSeq();
 
 	const handleChangeDraft = useCallback((next: KGConfig) => {
 		draftDirtyRef.current = true;
 		setCfgDraft(next);
 	}, []);
 
-	const loadStatus = useCallback(async (probeEndpoint = false) => {
-		const ticket = statusSeq.next();
-		setLoadingStatus((prev) => prev && getCachedKGStatus() === null);
-		try {
-			const st = await NativeService.getKGStatus(probeEndpoint);
-			if (!ticket.isCurrent()) return;
-			setStatus((prev) => {
-				let next = st;
-				if (!probeEndpoint && prev) {
-					const isLocal = (st.config.embedMode || "local") === "local";
-					if (
-						!isLocal &&
-						prev.config.embedMode === st.config.embedMode &&
-						prev.config.endpoint === st.config.endpoint
-					) {
-						next = {
-							...st,
-							endpointHealthy: prev.endpointHealthy,
-							endpointModel: prev.endpointModel,
-							endpointLatencyMs: prev.endpointLatencyMs,
-							endpointError: prev.endpointError,
-						};
-					} else if (
-						isLocal &&
-						st.endpointHealthy &&
-						prev.endpointHealthy &&
-						(prev.endpointLatencyMs ?? 0) > 0 &&
-						!st.endpointLatencyMs
-					) {
-						next = {
-							...st,
-							endpointLatencyMs: prev.endpointLatencyMs,
-						};
-					}
-				}
-				setCachedKGStatus(next);
-				return next;
-			});
-			setCfgDraft((prev) => (draftDirtyRef.current && prev ? prev : st.config));
-		} catch (e) {
-			if (ticket.isCurrent()) {
-				setNotice({ tone: "err", text: `读取拾光图谱状态失败: ${String(e)}` });
-			}
-		} finally {
-			if (ticket.isCurrent()) {
-				setLoadingStatus(false);
-			}
+	// Sync non-dirty config draft when store refreshes status.
+	useEffect(() => {
+		if (!status?.config) return;
+		setCfgDraft((prev) => (draftDirtyRef.current && prev ? prev : status.config));
+	}, [status?.config]);
+
+	// Surface store lifecycle notices (sync done / paused / error / local AI download) into banner.
+	useEffect(() => {
+		if (!lastNotice) {
+			setNotice((prev) => (prev?.tone === "info" && derived.isSyncing ? null : prev));
+			return;
 		}
-	}, [statusSeq]);
+		if (lastNotice.id === lastSeenNoticeIdRef.current) return;
+		lastSeenNoticeIdRef.current = lastNotice.id;
+		setNotice({ tone: lastNotice.tone, text: lastNotice.text });
+	}, [lastNotice, derived.isSyncing]);
+
+	// Invalidate cached intelligence report whenever underlying index data version advances.
+	useEffect(() => {
+		if (dataVersion === lastSeenDataVersionRef.current) return;
+		lastSeenDataVersionRef.current = dataVersion;
+		intelLoadedKeyRef.current = "";
+	}, [dataVersion]);
 
 	useEffect(() => {
-		void loadStatus(false);
-		const unsub = events.kgProgress.on((prog: SyncProgress) => {
-			setStatus((prev) => {
-				if (!prev) return prev;
-				const next = { ...prev, sync: prog };
-				setCachedKGStatus(next);
-				return next;
-			});
-			if (prog.running) {
-				setNotice((prev) => (prev?.tone === "info" ? null : prev));
-				return;
-			}
-			if (prog.stage === "done") {
-				setNotice({ tone: "ok", text: prog.detail || "图谱同步完成" });
-				if (prog.stageLabel !== "索引已是最新") {
-					intelLoadedKeyRef.current = "";
-					setIntelRefreshTick((n) => n + 1);
-				}
-				void loadStatus(false);
-			} else if (prog.stage === "error") {
-				setNotice({ tone: "err", text: prog.lastError || prog.detail || "图谱同步失败" });
-				void loadStatus(false);
-			} else if (prog.stage === "paused") {
-				setNotice({ tone: "info", text: "已暂停，当前进度已保存，可随时继续" });
-				void loadStatus(false);
-			} else if (prog.stage === "canceled") {
-				setNotice({ tone: "info", text: "已暂停" });
-				void loadStatus(false);
-			}
-		});
-		const unsubLocal = events.kgLocalInstall.on((prog: LocalAIInstallProgress) => {
-			setStatus((prev) =>
-				prev && prev.localAi
-					? { ...prev, localAi: { ...prev.localAi, install: prog } }
-					: prev,
-			);
-			if (prog.running) return;
-			if (prog.stage === "done") {
-				setNotice({ tone: "ok", text: "本地模型已就绪" });
-				void loadStatus(false);
-			} else if (prog.stage === "error") {
-				setNotice({ tone: "err", text: prog.error || "本地模型下载失败" });
-				void loadStatus(false);
-			} else if (prog.stage === "canceled") {
-				setNotice({ tone: "info", text: "已暂停下载，下次可继续" });
-				void loadStatus(false);
-			}
-		});
-		return () => {
-			unsub();
-			unsubLocal();
-		};
-	}, [loadStatus]);
+		void kgIndexStore.refresh(false);
+	}, []);
 
 	useEffect(() => {
 		if (active && !wasActiveRef.current) {
-			void loadStatus(false);
+			void kgIndexStore.refresh(false);
 		}
 		wasActiveRef.current = active;
-	}, [active, loadStatus]);
+	}, [active]);
 
 	useLayoutEffect(() => {
 		if (!active) return;
@@ -213,12 +155,12 @@ export function KnowledgeView({
 		const ticket = intelSeq.next();
 		setLoadingIntel(true);
 		try {
-			let res = await NativeService.getKGIntelligence(yr, sc, force);
+			let res = await KnowledgeService.intelligence(yr, sc, force);
 			// If the initial default year has 0 episodes but archive has other years, auto-fallback smoothly.
 			if (ticket.isCurrent() && !res.ready && yr !== "" && res.availableYears && res.availableYears.length > 0 && !res.availableYears.includes(yr)) {
 				const fallbackYr = res.availableYears[0];
 				setIntelYear(fallbackYr);
-				res = await NativeService.getKGIntelligence(fallbackYr, sc, force);
+				res = await KnowledgeService.intelligence(fallbackYr, sc, force);
 				intelLoadedKeyRef.current = `${fallbackYr}|${sc}`;
 			} else {
 				intelLoadedKeyRef.current = `${yr}|${sc}`;
@@ -238,24 +180,20 @@ export function KnowledgeView({
 
 	useEffect(() => {
 		if (subTab !== "insights" || status?.state !== "ready") return;
-		const key = `${intelYear}|${intelScope}`;
+		const key = `${intelYear}|${intelScope}|${dataVersion}`;
 		if (intelLoadedKeyRef.current !== key) {
 			void loadIntelligence(intelYear, intelScope, false);
 		}
-	}, [subTab, status?.state, intelYear, intelScope, intelRefreshTick, loadIntelligence]);
+	}, [subTab, status?.state, intelYear, intelScope, dataVersion, loadIntelligence]);
 
 	const handleSaveConfig = async (override?: KGConfig) => {
 		const target = override ?? cfgDraft;
 		if (!target) return;
-		const ticket = statusSeq.next();
 		setSavingCfg(true);
 		setNotice(null);
 		try {
-			const next = await NativeService.saveKGConfig(target);
-			if (!ticket.isCurrent()) return;
+			const next = await kgIndexStore.saveConfig(target);
 			draftDirtyRef.current = false;
-			setCachedKGStatus(next);
-			setStatus(next);
 			setCfgDraft(next.config);
 			if (next.indexMismatch) {
 				setNotice({
@@ -287,21 +225,8 @@ export function KnowledgeView({
 		setSavingCfg(true);
 		setNotice(null);
 		try {
-			const next = await NativeService.rotateKGMCPToken();
+			const next = await kgIndexStore.rotateMCPToken();
 			draftDirtyRef.current = false;
-			setStatus((prev) => {
-				const merged = prev
-					? {
-							...next,
-							endpointHealthy: prev.endpointHealthy,
-							endpointModel: prev.endpointModel,
-							endpointLatencyMs: prev.endpointLatencyMs,
-							endpointError: prev.endpointError,
-						}
-					: next;
-				setCachedKGStatus(merged);
-				return merged;
-			});
 			setCfgDraft(next.config);
 			setNotice({ tone: "ok", text: "已重置访问令牌，请同步更新外部 AI 工具配置" });
 		} catch (e) {
@@ -312,29 +237,19 @@ export function KnowledgeView({
 	};
 
 	const handleStartSync = async (fullRebuild = false) => {
-		if (status?.sync?.running && !fullRebuild) return;
-		const initialBuild = (status?.counts?.episodes ?? 0) === 0;
+		if (derived.isSyncing && !fullRebuild) return;
+		const initialBuild = !derived.hasIndexData;
 		setNotice({
 			tone: "info",
 			text: fullRebuild ? "正在重建索引…" : initialBuild ? "正在构建索引…" : "正在同步数据…",
 		});
 		try {
-			const shouldPersistDraft = fullRebuild || status?.state === "empty" || status?.state === "disabled";
-			if (shouldPersistDraft && cfgDraft) {
-				const saved = await NativeService.saveKGConfig({ ...cfgDraft, enabled: true });
-				draftDirtyRef.current = false;
-				setCachedKGStatus(saved);
-				setStatus(saved);
-				setCfgDraft(saved.config);
-			}
 			if (fullRebuild) {
 				setIntel(null);
 				intelLoadedKeyRef.current = "";
 			}
-			await NativeService.startKGSync(fullRebuild);
-			if (shouldPersistDraft) {
-				void loadStatus(false);
-			}
+			await kgIndexStore.startSync(fullRebuild, cfgDraft);
+			draftDirtyRef.current = false;
 		} catch (e) {
 			setNotice({
 				tone: "err",
@@ -347,10 +262,8 @@ export function KnowledgeView({
 		setClearingStore(true);
 		setNotice({ tone: "info", text: "正在清空索引数据…" });
 		try {
-			const next = await NativeService.clearKGStore();
+			const next = await kgIndexStore.clearStore();
 			draftDirtyRef.current = false;
-			setCachedKGStatus(next);
-			setStatus(next);
 			setCfgDraft(next.config);
 			setIntel(null);
 			intelLoadedKeyRef.current = "";
@@ -366,29 +279,20 @@ export function KnowledgeView({
 	};
 
 	const handleCancelSync = async () => {
-		try {
-			await NativeService.cancelKGSync();
-		} catch {
-			// ignore
-		}
+		await kgIndexStore.cancelSync();
 	};
 
-	const isHydrating = status === null;
-	const isSyncing = Boolean(status?.sync?.running);
-	const isReady = status?.state === "ready";
-	const hasIndexData = (status?.counts?.episodes ?? 0) > 0;
-	const pendingEpisodes = status?.counts?.pendingEpisodes ?? 0;
-	const embeddedEpisodes = status?.counts?.embeddedEpisodes ?? 0;
-	const isPaused =
-		!isSyncing &&
-		(status?.sync?.stage === "paused" ||
-			(pendingEpisodes > 0 && embeddedEpisodes > 0 && (status?.sync?.lastSyncUnix ?? 0) === 0));
-	const initialBuildDone =
-		(status?.sync?.lastSyncUnix ?? 0) > 0 || (hasIndexData && pendingEpisodes === 0 && !isPaused);
-	const mediaCount =
-		(status?.counts?.embeddedImages ?? 0) +
-		(status?.counts?.embeddedAudios ?? 0) +
-		(status?.counts?.embeddedVideos ?? 0);
+	const {
+		isHydrating,
+		isSyncing,
+		isReady,
+		hasIndexData,
+		pendingEpisodes,
+		embeddedEpisodes,
+		isPaused,
+		initialBuildDone,
+		mediaCount,
+	} = derived;
 
 	return (
 		<div className="flex-1 flex flex-col h-full bg-[#f7f8fa] min-w-0 select-text">
@@ -400,7 +304,7 @@ export function KnowledgeView({
 					</div>
 					<div className="min-w-0">
 						<div className="flex items-center gap-1.5 min-w-0">
-							<h2 className="text-[14px] font-semibold text-[#111827] shrink-0">拾光图谱</h2>
+							<h2 className="text-[14px] font-semibold text-[#111827] shrink-0">拾光印记</h2>
 							<span
 								className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
 									status?.indexMismatch || status?.state === "error" || isPaused
@@ -545,17 +449,36 @@ export function KnowledgeView({
 					})}
 				</div>
 
-				{/* Far-Right Hero Portal: 拾光印记 */}
-				<div className="justify-self-end flex items-center shrink-0 no-drag">
+				{/* Far-Right Controls: 随行助手 + 拾光年鉴 */}
+				<div className="justify-self-end flex items-center gap-2 shrink-0 no-drag">
+					<button
+						type="button"
+						onClick={() => {
+							setCopilotOpen((v) => !v);
+						}}
+						title={copilotOpen ? "收起随行助手" : "结合拾光印记与洞察提问"}
+						aria-label="随行助手"
+						className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+							copilotOpen
+								? "bg-[#eef5ff]"
+								: "text-[#646a73] hover:bg-[#f2f4f7] hover:text-[#1f2329]"
+						}`}
+					>
+						{copilotOpen ? (
+							<ColorfulSparklesIcon className="w-4 h-4 shrink-0" />
+						) : (
+							<Sparkles className="w-4 h-4 shrink-0" />
+						)}
+					</button>
 					{onOpenGlimmer && (
 						<button
 							type="button"
 							onClick={onOpenGlimmer}
-							title="打开全屏拾光印记 (⌘Y)"
+							title="打开全屏拾光年鉴 (⌘Y)"
 							className="group relative h-8 px-3.5 rounded-lg bg-[linear-gradient(135deg,#1c1917_0%,#2b231d_52%,#3d2e22_100%)] hover:brightness-110 active:scale-[0.985] text-[#faf6ef] text-[12px] font-medium tracking-[0.02em] inline-flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_3px_rgba(28,25,23,0.16)] ring-1 ring-[#1c1917]/80 transition-all duration-150 cursor-pointer whitespace-nowrap"
 						>
 							<Sparkles className="w-3.5 h-3.5 text-[#f3be8a] shrink-0 transition-transform duration-200 group-hover:rotate-12" />
-							<span>拾光印记</span>
+							<span>拾光年鉴</span>
 							<ArrowUpRight className="w-3 h-3 text-[#d6c3b0] shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
 						</button>
 					)}
@@ -659,104 +582,126 @@ export function KnowledgeView({
 				</div>
 			)}
 
-			{/* Main Content */}
-			<div
-				ref={mainScrollRef}
-				onScroll={(e) => {
-					if (!active) return;
-					scrollByTabRef.current[subTab] = e.currentTarget.scrollTop;
-				}}
-				className={`flex-1 min-h-0 ${subTab === "graph" ? "overflow-hidden" : "overflow-y-auto"}`}
-			>
-				{graphMounted && (
-					<div className={subTab === "graph" ? "h-full w-full" : "hidden"}>
-						<Suspense
-							fallback={
-								<div className="h-full w-full flex items-center justify-center gap-2 text-[12.5px] text-[#6b7280]">
-									<Loader2 className="w-4 h-4 animate-spin text-[#2683f5]" />
-									<span>正在加载图谱引擎…</span>
-								</div>
-							}
-						>
-							<GraphExplorerPanel
-								active={active && subTab === "graph"}
-								status={status}
-								refreshTick={intelRefreshTick}
-								onOpenSettings={() => setSubTab("settings")}
-								onStartSync={() => void handleStartSync(false)}
-								onCancelSync={() => void handleCancelSync()}
-								onJumpToMessage={onJumpToMessage}
-								onPreviewFile={onPreviewFile}
-								onSelectUser={onSelectUser}
-								onNotice={setNotice}
-							/>
-						</Suspense>
-					</div>
-				)}
+			{/* Main Content + Optional Right Copilot Drawer */}
+			<div className="flex-1 min-h-0 flex overflow-hidden">
+				<div
+					ref={mainScrollRef}
+					onScroll={(e) => {
+						if (!active) return;
+						scrollByTabRef.current[subTab] = e.currentTarget.scrollTop;
+					}}
+					className={`flex-1 min-w-0 min-h-0 ${subTab === "graph" ? "overflow-hidden" : "overflow-y-auto"}`}
+				>
+					{graphMounted && (
+						<div className={subTab === "graph" ? "h-full w-full" : "hidden"}>
+							<Suspense
+								fallback={
+									<div className="h-full w-full flex items-center justify-center gap-2 text-[12.5px] text-[#6b7280]">
+										<Loader2 className="w-4 h-4 animate-spin text-[#2683f5]" />
+										<span>正在加载图谱引擎…</span>
+									</div>
+								}
+							>
+								<GraphExplorerPanel
+									active={active && subTab === "graph"}
+									status={status}
+									refreshTick={dataVersion}
+									onOpenSettings={() => setSubTab("settings")}
+									onStartSync={() => void handleStartSync(false)}
+									onCancelSync={() => void handleCancelSync()}
+									onJumpToMessage={onJumpToMessage}
+									onPreviewFile={onPreviewFile}
+									onSelectUser={onSelectUser}
+									onAskAssistant={handleAskAssistant}
+									onNotice={setNotice}
+								/>
+							</Suspense>
+						</div>
+					)}
 
-				<div className={subTab === "search" ? "" : "hidden"}>
-					<SearchPanel
-						status={status}
-						fallbackYears={fallbackYears}
-						onJumpToMessage={onJumpToMessage}
-						onPreviewFile={onPreviewFile}
-						onOpenLightbox={onOpenLightbox}
-						onOpenSettings={() => setSubTab("settings")}
-						onStartSync={() => void handleStartSync(false)}
-						onCancelSync={() => void handleCancelSync()}
-						onNotice={setNotice}
-					/>
+					<div className={subTab === "search" ? "" : "hidden"}>
+						<SearchPanel
+							status={status}
+							fallbackYears={fallbackYears}
+							onJumpToMessage={onJumpToMessage}
+							onPreviewFile={onPreviewFile}
+							onOpenLightbox={onOpenLightbox}
+							onOpenSettings={() => setSubTab("settings")}
+							onStartSync={() => void handleStartSync(false)}
+							onCancelSync={() => void handleCancelSync()}
+							onNotice={setNotice}
+						/>
+					</div>
+
+					{subTab === "insights" && (
+						<GraphInsightsPanel
+							active={active}
+							status={status}
+							intel={intel}
+							year={intelYear}
+							scope={intelScope}
+							loading={loadingIntel}
+							onChangeYear={setIntelYear}
+							onChangeScope={setIntelScope}
+							onRefresh={(force) => void loadIntelligence(intelYear, intelScope, force)}
+							onOpenSettings={() => setSubTab("settings")}
+							onStartSync={() => void handleStartSync(false)}
+							onCancelSync={() => void handleCancelSync()}
+							onJumpToMessage={onJumpToMessage}
+							onPreviewFile={onPreviewFile}
+							onOpenLightbox={onOpenLightbox}
+							onSelectUser={onSelectUser}
+							onAskAssistant={handleAskAssistant}
+							onNotice={setNotice}
+						/>
+					)}
+
+					{subTab === "mcp" && (
+						<MCPPanel
+							status={status}
+							cfgDraft={cfgDraft}
+							savingCfg={savingCfg}
+							onChangeDraft={handleChangeDraft}
+							onSaveConfig={(ov) => void handleSaveConfig(ov)}
+							onRotateMCPToken={() => void handleRotateMCPToken()}
+							onOpenSettings={() => setSubTab("settings")}
+							onNotice={setNotice}
+						/>
+					)}
+
+					{subTab === "settings" && (
+						<SettingsPanel
+							status={status}
+							cfgDraft={cfgDraft}
+							savingCfg={savingCfg}
+							clearingStore={clearingStore}
+							onChangeDraft={handleChangeDraft}
+							onSaveConfig={(ov) => void handleSaveConfig(ov)}
+							onClearStore={() => void handleClearStore()}
+							onSyncData={() => void handleStartSync(false)}
+							onFullRebuild={() => void handleStartSync(true)}
+							onRefreshStatus={() => void kgIndexStore.refresh(false)}
+							onNotice={setNotice}
+						/>
+					)}
 				</div>
 
-				{subTab === "insights" && (
-					<GraphInsightsPanel
-						active={active}
-						status={status}
-						intel={intel}
-						year={intelYear}
-						scope={intelScope}
-						loading={loadingIntel}
-						onChangeYear={setIntelYear}
-						onChangeScope={setIntelScope}
-						onRefresh={(force) => void loadIntelligence(intelYear, intelScope, force)}
-						onOpenSettings={() => setSubTab("settings")}
-						onStartSync={() => void handleStartSync(false)}
-						onCancelSync={() => void handleCancelSync()}
-						onJumpToMessage={onJumpToMessage}
-						onPreviewFile={onPreviewFile}
-						onOpenLightbox={onOpenLightbox}
-						onSelectUser={onSelectUser}
-						onNotice={setNotice}
-					/>
-				)}
-
-				{subTab === "mcp" && (
-					<MCPPanel
-						status={status}
-						cfgDraft={cfgDraft}
-						savingCfg={savingCfg}
-						onChangeDraft={handleChangeDraft}
-						onSaveConfig={(ov) => void handleSaveConfig(ov)}
-						onRotateMCPToken={() => void handleRotateMCPToken()}
-						onOpenSettings={() => setSubTab("settings")}
-						onNotice={setNotice}
-					/>
-				)}
-
-				{subTab === "settings" && (
-					<SettingsPanel
-						status={status}
-						cfgDraft={cfgDraft}
-						savingCfg={savingCfg}
-						clearingStore={clearingStore}
-						onChangeDraft={handleChangeDraft}
-						onSaveConfig={(ov) => void handleSaveConfig(ov)}
-						onClearStore={() => void handleClearStore()}
-						onSyncData={() => void handleStartSync(false)}
-						onFullRebuild={() => void handleStartSync(true)}
-						onRefreshStatus={() => void loadStatus(false)}
-						onNotice={setNotice}
-					/>
+				{copilotOpen && (
+					<Suspense fallback={<div className="w-[372px] max-w-[44vw] shrink-0 border-l border-[#eaecef] bg-white" />}>
+						<CopilotDrawer
+							slot="knowledgeCopilot"
+							open={copilotOpen}
+							defaultBinding={copilotBinding}
+							onClose={() => setCopilotOpen(false)}
+							onPromoteToFull={onPromoteAssistantThread}
+							onOpenKnowledge={() => setSubTab("settings")}
+							onCitationClick={(cite) => {
+								if (cite.convLid && cite.msgLid) {
+									onJumpToMessage(cite.convLid, cite.msgLid);
+								}
+							}}
+						/>
+					</Suspense>
 				)}
 			</div>
 		</div>

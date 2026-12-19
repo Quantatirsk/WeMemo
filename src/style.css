@@ -83,7 +83,7 @@ html, body, #root {
 .md-prose pre { background: #f5f7fa; border: 1px solid #e6e9ef; border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: 12px; margin: 0.6em 0; }
 .md-prose code { background: #f2f4f7; padding: 1px 4px; border-radius: 4px; font-size: 0.9em; }
 .md-prose pre code { background: transparent; padding: 0; }
-.md-prose table { border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 12.5px; }
-.md-prose th, .md-prose td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; }
+.md-prose table { display: block; overflow-x: auto; border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 12.5px; }
+.md-prose th, .md-prose td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; overflow-wrap: anywhere; vertical-align: middle; }
 .md-prose th { background: #f8f9fb; font-weight: 600; }
 .md-prose blockquote { border-left: 3px solid #2683f5; padding-left: 10px; color: #646a73; margin: 0.6em 0; }

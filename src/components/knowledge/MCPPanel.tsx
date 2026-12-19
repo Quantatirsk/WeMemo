@@ -19,9 +19,9 @@ import {
 } from "lucide-react";
 
 import {
-  NativeService,
-  type KGConfig,
-  type MCPProbeResp,
+  KnowledgeService,
+  type Config as KGConfig,
+  type ProbeResp,
   type Status as KGStatus,
 } from "../../mygo";
 import { buildMCPAgentPrompt } from "./helpers";
@@ -35,34 +35,34 @@ interface MCPToolCatalogItem {
 
 const MCP_TOOL_CATALOG: MCPToolCatalogItem[] = [
   {
-    name: "wememo_hybrid_search",
+    name: "search",
     tag: "混合检索",
-    params: "query, modality?, mode?, year?, ego_only?, limit?",
+    params: "query, modality?, mode?, year?, conv_id?, ego_only?, limit?",
     desc: "结合语义理解与关键词匹配，跨聊天对话、图片截图、文档、扫描件及音视频查找历史内容。",
   },
   {
-    name: "wememo_topic_dossier",
-    tag: "项目卷宗",
+    name: "read_chat",
+    tag: "完整聊天",
+    params: "conv_id?, conv_name?, msg_lid?, query?, sender?, year?, limit?",
+    desc: "按会话 ID 或会话名称读取完整聊天原文、引用回复与附件清单，用于核对原始上下文。",
+  },
+  {
+    name: "read_document",
+    tag: "文档全文",
+    params: "msg_lid?, conv_id?, file_name?, offset_chars?, max_chars?",
+    desc: "调用内置文档解析引擎读取聊天附件（PDF / Word / Excel / PPT 等）的完整 Markdown 原文。",
+  },
+  {
+    name: "topic_dossier",
+    tag: "专题与专家",
     params: "query, year?, scope?, limit?",
-    desc: "按项目名或业务主题，一键汇编时间线、核心讨论、关联文档、相关截图与关键参与人。",
+    desc: "按项目名或业务主题一键汇编时间线、关联文档，并识别该领域的产出型与推进型核心专家。",
   },
   {
-    name: "wememo_find_experts",
-    tag: "专家定位",
-    params: "topic, year?, limit?",
-    desc: "综合对话讨论、文档撰写与附件贡献，识别熟悉某领域的同事，并区分产出型、推进型与双核型角色。",
-  },
-  {
-    name: "wememo_person_profile",
+    name: "person_profile",
     tag: "协作画像",
-    params: "uid, year?",
-    desc: "分析与指定同事的月度互动趋势、双向回复频次、响应速度、共同参与的话题及互传文件。",
-  },
-  {
-    name: "wememo_workspace_overview",
-    tag: "全景洞察",
-    params: "year?, scope?",
-    desc: "获取指定年份或全量的重点主题、工作重心分布、核心协作伙伴、跨部门互动矩阵与高热度文档。",
+    params: "uid?, name?, year?",
+    desc: "按同事 UID 或姓名分析双向互动频次、私聊响应速度、共同参与的话题及互传文件。",
   },
   {
     name: "read_cypher",
@@ -102,7 +102,7 @@ export function MCPPanel({
   const [copiedId, setCopiedId] = useState<string>("");
   const [showToken, setShowToken] = useState<boolean>(false);
   const [testingMCP, setTestingMCP] = useState<boolean>(false);
-  const [mcpProbe, setMcpProbe] = useState<MCPProbeResp | null>(null);
+  const [mcpProbe, setMcpProbe] = useState<ProbeResp | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -143,7 +143,7 @@ export function MCPPanel({
     setTestingMCP(true);
     setMcpProbe(null);
     try {
-      const res = await NativeService.testKGMCP();
+      const res = await KnowledgeService.testMCP();
       setMcpProbe(res);
     } catch (e) {
       setMcpProbe({
