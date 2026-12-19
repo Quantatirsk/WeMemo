@@ -33,8 +33,8 @@ func TestNormalizeKGConfigPreservesEmptyEndpoint(t *testing.T) {
 	if cfg.EmbedMode != KGEmbedModeLocal {
 		t.Fatalf("expected default empty EmbedMode to resolve to local, got %q", cfg.EmbedMode)
 	}
-	legacyRemote := NormalizeKGConfig(KGConfig{Endpoint: "http://127.0.0.1:18004"})
-	if legacyRemote.EmbedMode != KGEmbedModeRemote {
-		t.Fatalf("expected legacy config with explicit Endpoint to keep remote mode, got %q", legacyRemote.EmbedMode)
+	explicitRemote := NormalizeKGConfig(KGConfig{EmbedMode: KGEmbedModeRemote, Endpoint: "http://127.0.0.1:18004"})
+	if explicitRemote.EmbedMode != KGEmbedModeRemote {
+		t.Fatalf("expected explicit remote EmbedMode to stay remote, got %q", explicitRemote.EmbedMode)
 	}
 }

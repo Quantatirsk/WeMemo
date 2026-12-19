@@ -84,7 +84,7 @@ func (r *localEmbedRunner) Status(install LocalAIInstallProgress) LocalAIStatus 
 
 	note := ""
 	if !supported {
-		note = fmt.Sprintf("当前平台 %s/%s 暂不支持内置本地引擎，请使用远程 API 模式", runtime.GOOS, runtime.GOARCH)
+		note = fmt.Sprintf("当前平台 %s/%s 暂不支持内置本地引擎，请使用云端模型", runtime.GOOS, runtime.GOARCH)
 	}
 	return LocalAIStatus{
 		Supported:        supported,
@@ -145,6 +145,8 @@ func (r *localEmbedRunner) EnsureRunning(ctx context.Context) (endpoint, apiKey 
 		r.mu.Unlock()
 		return ep, key, nil
 	}
+	r.mu.Unlock()
+
 	// Serialize cold startup so concurrent callers share one llama-server instead of spawning duplicates.
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
@@ -220,7 +222,7 @@ func (r *localEmbedRunner) startOnce(ctx context.Context, binPath, langPath, mmp
 	go func() {
 		defer close(waitDone)
 		sc := bufio.NewScanner(stderr)
-		sc.Buffer(make([]byte, 0, 32*1024), 256*1024)
+		sc.Buffer(make([]byte, 0, 32*1024), 512*1024)
 		for sc.Scan() {
 			ln := sc.Text()
 			logMu.Lock()
@@ -230,6 +232,9 @@ func (r *localEmbedRunner) startOnce(ctx context.Context, binPath, langPath, mmp
 			tailLogs = append(tailLogs, ln)
 			logMu.Unlock()
 		}
+		// Always drain remaining stderr even if a single log line exceeded Scanner's buffer,
+		// preventing OS pipe backpressure from ever freezing llama-server.
+		_, _ = io.Copy(io.Discard, stderr)
 		_ = cmd.Wait()
 	}()
 
@@ -360,13 +365,14 @@ func buildLocalLlamaArgs(langPath, mmprojPath string, port int, useGPU bool) ([]
 	accelMode := "cpu"
 	if useGPU && runtime.GOOS == "darwin" {
 		accelMode = "metal"
-		args = append(args, "-ngl", "99", "-np", "4", "-c", "4096", "-b", "2048", "-ub", "2048")
+		// -c is split across -np slots: 8192 / 4 = 2048 tokens per slot so long episodes never overflow.
+		args = append(args, "-ngl", "99", "-np", "4", "-c", "8192", "-b", "2048", "-ub", "2048")
 	} else if useGPU && runtime.GOOS == "windows" {
 		accelMode = "vulkan"
-		args = append(args, "-ngl", "99", "-np", "4", "-c", "2048", "-b", "1024", "-ub", "1024")
+		args = append(args, "-ngl", "99", "-np", "2", "-c", "4096", "-b", "1024", "-ub", "1024")
 	} else {
 		accelMode = "cpu"
-		args = append(args, "--device", "none", "-ngl", "0", "--no-mmproj-offload", "-np", "4", "-c", "2048", "-b", "1024", "-ub", "1024")
+		args = append(args, "--device", "none", "-ngl", "0", "--no-mmproj-offload", "-np", "2", "-c", "4096", "-b", "1024", "-ub", "1024")
 	}
 	return args, accelMode
 }

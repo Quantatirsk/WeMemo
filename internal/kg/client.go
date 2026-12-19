@@ -174,16 +174,12 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 	curMode, curModel, dim, curSpec := effectiveEmbedIdentity(cfg)
 
 	var (
-		prevDim   int
-		prevSpec  string
-		prevMode  string
-		prevModel string
-		hasData   bool
+		prevDim  int
+		prevSpec string
+		hasData  bool
 	)
-	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'schema'}) RETURN m.dimensions AS dim, COALESCE(m.embed_mode, '') AS mode, COALESCE(m.embed_model, '') AS model, COALESCE(m.embed_spec, '') AS spec", nil); err == nil && len(qr.Rows) > 0 {
+	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'schema'}) RETURN m.dimensions AS dim, COALESCE(m.embed_spec, '') AS spec", nil); err == nil && len(qr.Rows) > 0 {
 		prevDim = asInt(qr.Rows[0]["dim"])
-		prevMode = strings.TrimSpace(asString(qr.Rows[0]["mode"]))
-		prevModel = strings.TrimSpace(asString(qr.Rows[0]["model"]))
 		prevSpec = strings.TrimSpace(asString(qr.Rows[0]["spec"]))
 	}
 	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN COALESCE(m.last_lid, 0) AS lid", nil); err == nil && len(qr.Rows) > 0 {
@@ -191,13 +187,6 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 	}
 
 	if prevDim > 0 && prevDim != dim {
-		if prevSpec == "" {
-			if prevMode != "" && prevModel != "" {
-				prevSpec = fmt.Sprintf("%s:%s:%d", prevMode, prevModel, prevDim)
-			} else {
-				prevSpec = fmt.Sprintf("旧版索引:%d维", prevDim)
-			}
-		}
 		reason := fmt.Sprintf("当前图谱向量索引为 %s（%d 维），与新配置 %s（%d 维）不兼容；请先清空图谱与向量后重建", prevSpec, prevDim, curSpec, dim)
 		return schemaMeta{
 			IndexedSpec:    prevSpec,
@@ -207,24 +196,13 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 	}
 
 	// Same dimension, but check if existing data was embedded by a different model/mode.
-	if prevDim == dim && hasData {
-		if prevSpec != "" && prevSpec != curSpec {
-			reason := fmt.Sprintf("当前图谱已有向量由 %s 生成，与当前配置 %s 向量空间不兼容；已暂停增量混合写入，请清空并全量重建", prevSpec, curSpec)
-			return schemaMeta{
-				IndexedSpec:    prevSpec,
-				Mismatch:       true,
-				MismatchReason: reason,
-			}, nil
-		}
-		if prevSpec == "" && curMode == "local" {
-			legacySpec := fmt.Sprintf("remote(旧版):%d维", prevDim)
-			reason := fmt.Sprintf("当前图谱已有向量由旧版云端服务（%d 维）生成，与本地 0.9B 向量空间不兼容；已暂停增量混合写入，请清空并全量重建", prevDim)
-			return schemaMeta{
-				IndexedSpec:    legacySpec,
-				Mismatch:       true,
-				MismatchReason: reason,
-			}, nil
-		}
+	if prevDim == dim && hasData && prevSpec != "" && prevSpec != curSpec {
+		reason := fmt.Sprintf("当前图谱已有向量由 %s 生成，与当前配置 %s 向量空间不兼容；已暂停增量混合写入，请清空并全量重建", prevSpec, curSpec)
+		return schemaMeta{
+			IndexedSpec:    prevSpec,
+			Mismatch:       true,
+			MismatchReason: reason,
+		}, nil
 	}
 
 	ddls := []string{
@@ -254,7 +232,7 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 		"CREATE FULLTEXT INDEX ep_ft_idx IF NOT EXISTS FOR (e:Episode) ON EACH [e.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
 		"CREATE FULLTEXT INDEX asset_ft_idx IF NOT EXISTS FOR (a:Asset) ON EACH [a.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
 		"CREATE FULLTEXT INDEX doc_ft_idx IF NOT EXISTS FOR (u:DocUnit) ON EACH [u.lexical_text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'standard-folding'}}",
-		fmt.Sprintf("CREATE VECTOR INDEX ep_vec_idx IF NOT EXISTS FOR (e:Episode) ON (e.embedding) WITH [e.conv_id, e.modality, e.ym] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
+		fmt.Sprintf("CREATE VECTOR INDEX ep_vec_idx IF NOT EXISTS FOR (e:Episode) ON (e.embedding) WITH [e.conv_id, e.modality, e.ym, e.has_self] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
 		fmt.Sprintf("CREATE VECTOR INDEX asset_vec_idx IF NOT EXISTS FOR (a:Asset) ON (a.embedding) WITH [a.conv_id, a.modality, a.ym] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
 		fmt.Sprintf("CREATE VECTOR INDEX doc_vec_idx IF NOT EXISTS FOR (u:DocUnit) ON (u.embedding) WITH [u.conv_id, u.unit_kind, u.ym] OPTIONS {indexConfig: {`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}", dim),
 	}

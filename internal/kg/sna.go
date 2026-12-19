@@ -10,6 +10,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"wememo/internal/graphalgo"
+	"wememo/internal/redact"
+	"wememo/internal/wecom"
 )
 
 const (
@@ -246,7 +250,7 @@ func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID,
 		for _, r := range qr.Rows {
 			uid := asString(r["uid"])
 			name := asString(r["name"])
-			if isBotExpertRow(uid, name, "", false) {
+			if wecom.IsBotParticipant(uid, name, "", false) {
 				continue
 			}
 			a := get(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
@@ -277,7 +281,7 @@ func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID,
 		for _, r := range qr.Rows {
 			uid := asString(r["uid"])
 			name := asString(r["name"])
-			if isBotExpertRow(uid, name, "", false) {
+			if wecom.IsBotParticipant(uid, name, "", false) {
 				continue
 			}
 			a := get(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
@@ -315,7 +319,7 @@ func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID,
 		for _, r := range qr.Rows {
 			uid := asString(r["uid"])
 			name := asString(r["name"])
-			if isBotExpertRow(uid, name, "", false) {
+			if wecom.IsBotParticipant(uid, name, "", false) {
 				continue
 			}
 			a := get(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
@@ -346,7 +350,7 @@ func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID,
 		for _, r := range qr.Rows {
 			uid := asString(r["uid"])
 			name := asString(r["name"])
-			if isBotExpertRow(uid, name, "", false) {
+			if wecom.IsBotParticipant(uid, name, "", false) {
 				continue
 			}
 			a := get(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
@@ -374,7 +378,7 @@ func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID,
 		for _, r := range qr.Rows {
 			uid := asString(r["uid"])
 			name := asString(r["name"])
-			if isBotExpertRow(uid, name, "", false) {
+			if wecom.IsBotParticipant(uid, name, "", false) {
 				continue
 			}
 			a := get(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
@@ -524,7 +528,7 @@ func computeStructuralBrokers(
 	for _, r := range qr.Rows {
 		u1, u2 := asString(r["u1"]), asString(r["u2"])
 		n1, n2 := asString(r["n1"]), asString(r["n2"])
-		if isBotExpertRow(u1, n1, "", false) || isBotExpertRow(u2, n2, "", false) {
+		if wecom.IsBotParticipant(u1, n1, "", false) || wecom.IsBotParticipant(u2, n2, "", false) {
 			continue
 		}
 		p1 := ensureNode(u1, n1, asString(r["d1"]), asString(r["l1"]), asString(r["j1"]))
@@ -566,7 +570,7 @@ func computeStructuralBrokers(
 		}
 	}
 
-	bc := brandesBetweenness(n, adj)
+	bc := graphalgo.BrandesBetweenness(n, adj)
 	maxBC := 0.0001
 	maxH := 0.0001
 	maxLogD := 0.0001
@@ -1276,7 +1280,7 @@ func computePersonCollabProfile(
 						convTitle: asString(r["conv_title"]),
 						cat:       cat,
 						msgLID:    asString(r["msg_lid"]),
-						snippet:   redactSnippet(asString(r["snippet"])),
+						snippet:   redact.Snippet(asString(r["snippet"])),
 						ts:        asInt64(r["ts"]),
 						msgCnt:    asInt(r["msg_cnt"]),
 						vec:       normalizeVec(v, 0),

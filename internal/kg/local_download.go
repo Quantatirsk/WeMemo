@@ -31,9 +31,9 @@ const (
 	hfWeMMRepoDirName = "models--tencent--WeMM-Embedding-Omni-0.9B-GGUF"
 	hfWeMMCommitRev   = "2dad52f2b1d0f64e177fddc65dd1067a11582fed"
 
-	localWeMMLangFile   = "language-Q6_K.gguf"
-	localWeMMLangSize   = int64(1204521312)
-	localWeMMLangSHA256 = "08171cda2db1d6f0d1a52d22ca527ad6f7b17b7ce5becec771fe4de3dafa1b9b"
+	localWeMMLangFile   = "language-Q4_K_M.gguf"
+	localWeMMLangSize   = int64(1147750752)
+	localWeMMLangSHA256 = "fd9e4d29948abc739c7ed04c0aa5fc4c30ca44d6a619108852f133e44819699b"
 
 	localWeMMVisionFile   = "mmproj.gguf"
 	localWeMMVisionSize   = int64(204986688)
@@ -114,7 +114,7 @@ func modelScopeCacheRoots() []string {
 
 // localDefaultModelDir returns the standard HuggingFace Hub snapshot directory for
 // tencent/WeMM-Embedding-Omni-0.9B-GGUF so downloaded weights are shared cleanly with
-// Unsloth Desktop, huggingface_hub, and other local AI tools without duplicating 1.32 GB.
+// Unsloth Desktop, huggingface_hub, and other local AI tools without duplicating ~1.26 GB.
 func localDefaultModelDir(root string) string {
 	if hub := hfHubCacheRoot(); hub != "" {
 		return filepath.Join(hub, hfWeMMRepoDirName, "snapshots", hfWeMMCommitRev)
@@ -173,11 +173,10 @@ func resolveLocalRuntimeBinary(localRoot string) string {
 	return ""
 }
 
-// resolveLocalModelFiles locates language GGUF + optional mmproj.gguf across:
+// resolveLocalModelFiles locates language-Q4_K_M.gguf + optional mmproj.gguf across:
 // 1. user-configured offline directory (cfg.LocalModelDir),
 // 2. standard HuggingFace Hub cache (`~/.cache/huggingface/hub/models--tencent--WeMM-Embedding-Omni-0.9B-GGUF/snapshots/*`),
-// 3. standard ModelScope cache (`~/.cache/modelscope/hub/[models/]WeChat-Vision/WeMM-Embedding-Omni-0.9B-GGUF`),
-// 4. legacy WeMemo private directory (`<localAIDir>/models/wemm-embedding-omni-0.9b`).
+// 3. standard ModelScope cache (`~/.cache/modelscope/hub/[models/]WeChat-Vision/WeMM-Embedding-Omni-0.9B-GGUF`).
 func resolveLocalModelFiles(localRoot, customDir string) (modelDir, langPath, mmprojPath string, totalBytes int64) {
 	if localRoot == "" {
 		localRoot = platform.LocalAIDir()
@@ -189,13 +188,10 @@ func resolveLocalModelFiles(localRoot, customDir string) (modelDir, langPath, mm
 		}
 		var foundLang string
 		var langSize int64
-		for _, name := range []string{localWeMMLangFile, "language-Q8_0.gguf", "language-Q4_K_M.gguf"} {
-			p := filepath.Join(dir, name)
-			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 500<<20 {
-				foundLang = p
-				langSize = st.Size()
-				break
-			}
+		p := filepath.Join(dir, localWeMMLangFile)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 500<<20 {
+			foundLang = p
+			langSize = st.Size()
 		}
 		if foundLang == "" {
 			return "", "", 0
@@ -244,12 +240,6 @@ func resolveLocalModelFiles(localRoot, customDir string) (modelDir, langPath, mm
 			}
 		}
 	}
-
-	// Legacy WeMemo private models dir fallback.
-	legacyDir := filepath.Join(localRoot, "models", "wemm-embedding-omni-0.9b")
-	if l, m, sz := checkDir(legacyDir); l != "" {
-		return legacyDir, l, m, sz
-	}
 	return "", "", "", 0
 }
 
@@ -266,15 +256,19 @@ func DeleteLocalAI(localRoot, customModelDir string, deleteModel bool) error {
 	if !deleteModel {
 		return nil
 	}
-	modelDir, _, _, _ := resolveLocalModelFiles(localRoot, customModelDir)
-	if modelDir == "" {
-		modelDir = localDefaultModelDir(localRoot)
+	var modelDir string
+	if trimmedCustom := strings.TrimSpace(customModelDir); trimmedCustom != "" {
+		// Never fall through from an explicit customModelDir to the user's shared HF/ModelScope cache.
+		modelDir = trimmedCustom
+	} else {
+		modelDir, _, _, _ = resolveLocalModelFiles(localRoot, "")
+		if modelDir == "" {
+			modelDir = localDefaultModelDir(localRoot)
+		}
 	}
-	// Remove only known WeMM-0.9B model files & WeMemo partial files.
+	// Remove only active WeMM-0.9B model files & WeMemo partial files.
 	for _, name := range []string{
 		localWeMMLangFile,
-		"language-Q8_0.gguf",
-		"language-Q4_K_M.gguf",
 		localWeMMVisionFile,
 		localWeMMLangFile + ".wememo.part",
 		localWeMMVisionFile + ".wememo.part",
@@ -316,16 +310,13 @@ func ValidateLocalModelDir(dir string) (langPath, mmprojPath string, totalBytes 
 	if statErr != nil || !st.IsDir() {
 		return "", "", 0, errors.New("指定路径不是有效文件夹")
 	}
-	for _, name := range []string{localWeMMLangFile, "language-Q8_0.gguf", "language-Q4_K_M.gguf"} {
-		p := filepath.Join(dir, name)
-		if fst, ferr := os.Stat(p); ferr == nil && !fst.IsDir() && fst.Size() > 500<<20 {
-			langPath = p
-			totalBytes += fst.Size()
-			break
-		}
+	p := filepath.Join(dir, localWeMMLangFile)
+	if fst, ferr := os.Stat(p); ferr == nil && !fst.IsDir() && fst.Size() > 500<<20 {
+		langPath = p
+		totalBytes += fst.Size()
 	}
 	if langPath == "" {
-		return "", "", 0, fmt.Errorf("未在该目录找到 %s（或 Q4_K_M / Q8_0 模型文件）", localWeMMLangFile)
+		return "", "", 0, fmt.Errorf("未在该目录找到 %s", localWeMMLangFile)
 	}
 	mp := filepath.Join(dir, localWeMMVisionFile)
 	if fst, ferr := os.Stat(mp); ferr == nil && !fst.IsDir() && fst.Size() > 50<<20 {
@@ -336,7 +327,7 @@ func ValidateLocalModelDir(dir string) (langPath, mmprojPath string, totalBytes 
 }
 
 // installLocalAI downloads the pinned llama-server runtime (from Cloudflare R2 with GitHub fallback)
-// and WeMM-Embedding-Omni-0.9B-GGUF (Q6_K + mmproj.gguf from ModelScope with HF fallback) with HTTP Range resume.
+// and WeMM-Embedding-Omni-0.9B-GGUF (Q4_K_M + mmproj.gguf from ModelScope with HF fallback) with HTTP Range resume.
 func installLocalAI(
 	ctx context.Context,
 	localRoot string,
@@ -348,7 +339,7 @@ func installLocalAI(
 	}
 	spec, ok := localRuntimeSpecFor(runtime.GOOS, runtime.GOARCH)
 	if !ok {
-		return fmt.Errorf("当前平台 %s/%s 暂不支持自动下载本地推理引擎，请改用远程 API 模式", runtime.GOOS, runtime.GOARCH)
+		return fmt.Errorf("当前平台 %s/%s 暂不支持自动下载本地推理引擎，请改用云端模型", runtime.GOOS, runtime.GOARCH)
 	}
 
 	emit := func(p LocalAIInstallProgress) {
@@ -438,7 +429,7 @@ func installLocalAI(
 		completedPrefix += spec.ApproxBytes
 	}
 
-	// Step 2: Download WeMM-Embedding-Omni-0.9B-GGUF (Q6_K + mmproj.gguf) from ModelScope (with HF fallback)
+	// Step 2: Download WeMM-Embedding-Omni-0.9B-GGUF (Q4_K_M + mmproj.gguf) from ModelScope (with HF fallback)
 	// into the standard shared HuggingFace Hub snapshot directory (or existing discovered directory).
 	modelDir := localDefaultModelDir(localRoot)
 	if existingDir != "" && (existingLang != "" || existingMM != "") {
@@ -459,7 +450,7 @@ func installLocalAI(
 	jobs := []modelJob{
 		{
 			stage:    "model",
-			label:    "下载 WeMM-0.9B 核心模型 (Q6_K · 1.12 GB)",
+			label:    "下载 WeMM-0.9B 核心模型 (Q4_K_M · 1.07 GB)",
 			fileName: localWeMMLangFile,
 			sha256:   localWeMMLangSHA256,
 			size:     localWeMMLangSize,

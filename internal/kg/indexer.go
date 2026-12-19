@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"wememo/internal/docindex"
 )
@@ -23,13 +25,17 @@ const (
 	unwindBatchSize   = 250
 	embedTextBatch    = 16
 	embedFlushChunk   = 100 // flush encoded vectors to RelateDB every N items for low RAM & cancel-resumability
-	embedWorkers      = 4
 )
 
 var (
 	reNoiseMsg = regexp.MustCompile(`^(\[?(好的|收到|ok|OK|嗯|嗯嗯|好|行|可以|谢谢|感谢|明白|了解|知道了|辛苦了|点赞|鼓掌|表情|图片|语音|视频|撤回)\]?|[0-9+\-!！。，,.？?~～\s]{1,6})$`)
 	reVersion  = regexp.MustCompile(`(?i)([\s_\-\.]*(v|ver|version|版本)?[\s_\-\.]*\d+(\.\d+)*|[\s_\-\.]*\(\d+\)|[\s_\-\.]*(修订|终版|最终版|定稿|修改版|草稿|draft|final))$`)
 	reDateLead = regexp.MustCompile(`^(20\d{2}[-_.]?\d{2}[-_.]?\d{2}[\s_\-\.]*)`)
+
+	reWeComBracketTag = regexp.MustCompile(`\[(微笑|撇嘴|色|发呆|得意|流泪|害羞|闭嘴|睡|大哭|尴尬|发怒|调皮|呲牙|惊讶|难过|酷|冷汗|抓狂|吐|偷笑|愉快|白眼|傲慢|饥饿|困|惊恐|流汗|憨笑|悠闲|奋斗|咒骂|疑问|嘘|晕|疯了|衰|骷髅|敲打|再见|擦汗|抠鼻|鼓掌|糗大了|坏笑|左哼哼|右哼哼|哈欠|鄙视|委屈|快哭了|阴险|亲亲|吓|可怜|菜刀|西瓜|啤酒|篮球|乒乓|咖啡|饭|猪头|玫瑰|凋谢|嘴唇|爱心|心碎|蛋糕|闪电|炸弹|刀|足球|瓢虫|便便|月亮|太阳|礼物|拥抱|强|弱|握手|胜利|抱拳|勾引|拳头|差劲|爱你|NO|OK|ok|合十|笑哭|破涕为笑|捂脸|奸笑|机智|皱眉|耶|吃瓜|加油|汗|天啊|Emm|社会社会|旺柴|狗头|好的|收到|打脸|哇|翻白眼|666|让我看看|叹气|苦涩|裂开|庆祝|烟花|礼花|红包|發|福|表情|图片|语音|视频|撤回|动画表情)\]`)
+	reChatterCore     = regexp.MustCompile(`^(收到|好的|好滴|好嘞|好哒|好|行|可以|没问题|妥|ok|okay|yes|roger|get|明白|了解|知道了|知道|清楚|已阅|已读|已看|已收|已处理|已办|已发|已转|已回|搞定|同上|附议|支持|同意|赞同|点赞|赞|牛逼|牛|厉害|给力|棒|666|111|11|1|谢谢|多谢|感谢|谢|thx|thanks|3q|辛苦了|辛苦|麻烦了|麻烦|不客气|客气|没事儿|没事|应该的|抱歉|不好意思|对不起|早上好|上午好|中午好|下午好|晚上好|早安|晚安|早|你好|您好|hi|hello|hey|周末愉快|节日快乐|新年快乐|春节快乐|中秋快乐|国庆快乐|端午安康|元旦快乐|生日快乐|恭喜发财|大吉大利|恭喜|欢迎新同学|欢迎加入|欢迎|在不在|在吗|在|有空吗|方便吗|忙吗|稍等一下|稍等|等一下|等下|马上看下|马上看|马上|看一下|看下|看看|请查收|查收|跟进一下|跟进下|跟进|我看看|我看下|发群里了|私发你了|发你了|发了|私聊|打个电话|来个语音|电话|嗯嗯|嗯|哦哦|噢噢|哈哈哈|哈哈|lol)$`)
+	reChatterComposed = regexp.MustCompile(`^(?:收到|好的|好滴|好嘞|好哒|好|行|可以|没问题|妥|ok|okay|yes|roger|get|明白|了解|知道了|知道|清楚|已阅|已读|已看|已收|已处理|已办|已发|已转|已回|搞定|同上|附议|支持|同意|赞同|点赞|赞|牛逼|牛|厉害|给力|棒|666|111|11|1|谢谢|多谢|感谢|谢|thx|thanks|3q|辛苦了|辛苦|麻烦了|麻烦|不客气|客气|没事儿|没事|应该的|抱歉|不好意思|对不起|早上好|上午好|中午好|下午好|晚上好|早安|晚安|早|你好|您好|hi|hello|hey|周末愉快|节日快乐|新年快乐|春节快乐|中秋快乐|国庆快乐|端午安康|元旦快乐|生日快乐|恭喜发财|大吉大利|恭喜|欢迎新同学|欢迎加入|欢迎|在不在|在吗|在|有空吗|方便吗|忙吗|稍等一下|稍等|等一下|等下|马上看下|马上看|马上|看一下|看下|看看|请查收|查收|跟进一下|跟进下|跟进|我看看|我看下|发群里了|私发你了|发你了|发了|私聊|打个电话|来个语音|电话|嗯嗯|嗯|哦哦|噢噢|哈哈哈|哈哈|lol|老板|领导|各位|大家|同学们|同学|老师们|老师|兄弟们|兄弟|姐妹|亲|咱们|我先|我去|我来|我|你|您|[一-龥](?:总|哥|姐|博|工|老师|经理|主任))+$`)
+	rePoliteOnly      = regexp.MustCompile(`^(?:老板|领导|各位|大家|同学们|同学|老师们|老师|兄弟们|兄弟|姐妹|亲|咱们|我先|我去|我来|我|你|您|[一-龥](?:总|哥|姐|博|工|老师|经理|主任))+$`)
 )
 
 type builtEpisode struct {
@@ -48,6 +54,7 @@ type builtEpisode struct {
 	SelfMsgCount     int
 	IsFavorited      bool
 	HasForward       bool
+	EmbedSkip        bool
 	Snippet          string
 	FullText         string
 	LexicalText      string
@@ -96,10 +103,185 @@ type edgeReply struct {
 
 type progressEmitter func(stage, label string, pct, done, total int, detail string)
 
+const (
+	etaWeightTextEp    = 1.0
+	etaWeightFileAsset = 1.6
+	etaWeightVision    = 6.5
+	etaWeightDoc       = 12.0
+	etaWindowDuration  = 15 * time.Second
+)
+
+type etaSample struct {
+	at    time.Time
+	units float64
+}
+
+// workloadETATracker estimates total remaining wall-clock time across ALL pending multimodal
+// stages (text episodes, vision episodes, media/file assets, and documents) using modality-weighted
+// work units and a 15-second sliding window of recent throughput (excluding model cold-boot).
+type workloadETATracker struct {
+	mu           sync.Mutex
+	totalUnits   float64
+	doneUnits    float64
+	samples      []etaSample
+	smoothedSec  float64
+	lastSmoothAt time.Time
+}
+
+func (t *workloadETATracker) setPlan(nTextEp, nMixedEp, nFileAsset, nMediaAsset, nDocs int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.totalUnits = float64(nTextEp)*etaWeightTextEp +
+		float64(nMixedEp)*etaWeightVision +
+		float64(nFileAsset)*etaWeightFileAsset +
+		float64(nMediaAsset)*etaWeightVision +
+		float64(nDocs)*etaWeightDoc
+	t.doneUnits = 0
+	t.samples = t.samples[:0]
+	t.smoothedSec = 0
+	t.lastSmoothAt = time.Time{}
+}
+
+func (t *workloadETATracker) advance(now time.Time, deltaUnits float64) {
+	if t == nil || deltaUnits <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.doneUnits += deltaUnits
+	n := len(t.samples)
+	if n == 0 {
+		// Anchor baseline right after the first completed batch (excludes cold-boot latency).
+		t.samples = append(t.samples, etaSample{at: now, units: t.doneUnits})
+		return
+	}
+	if n >= 2 && now.Sub(t.samples[n-1].at) < 250*time.Millisecond {
+		t.samples[n-1] = etaSample{at: now, units: t.doneUnits}
+	} else {
+		t.samples = append(t.samples, etaSample{at: now, units: t.doneUnits})
+	}
+	for len(t.samples) > 2 && now.Sub(t.samples[1].at) >= etaWindowDuration {
+		t.samples = t.samples[1:]
+	}
+}
+
+func (t *workloadETATracker) weightedPercent(minPct, maxPct, fallbackPct int) int {
+	if t == nil {
+		return fallbackPct
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.totalUnits <= 0 {
+		return fallbackPct
+	}
+	frac := t.doneUnits / t.totalUnits
+	if frac < 0 {
+		frac = 0
+	} else if frac > 1 {
+		frac = 1
+	}
+	return minPct + int(math.Round(frac*float64(maxPct-minPct)))
+}
+
+func (t *workloadETATracker) etaText(now time.Time) string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.totalUnits <= 0 {
+		return ""
+	}
+	remUnits := t.totalUnits - t.doneUnits
+	if remUnits <= 0 {
+		return ""
+	}
+	if len(t.samples) < 2 {
+		return ""
+	}
+	anchor := t.samples[0]
+	elapsed := now.Sub(anchor.at).Seconds()
+	deltaUnits := t.doneUnits - anchor.units
+	if elapsed < 2.0 || deltaUnits <= 0 {
+		return ""
+	}
+	unitRate := deltaUnits / elapsed
+	rawRem := remUnits / unitRate
+	if t.smoothedSec <= 0 || t.lastSmoothAt.IsZero() {
+		t.smoothedSec = rawRem
+	} else {
+		dt := now.Sub(t.lastSmoothAt).Seconds()
+		alpha := 1.0 - math.Exp(-max(0.05, dt)/4.0)
+		t.smoothedSec = (1.0-alpha)*t.smoothedSec + alpha*rawRem
+	}
+	t.lastSmoothAt = now
+	return formatTotalETA(t.smoothedSec)
+}
+
+func formatTotalETA(remSec float64) string {
+	if remSec < 8 {
+		return "即将完成"
+	}
+	if remSec < 60 {
+		rounded := int((remSec+4)/5) * 5
+		if rounded >= 60 {
+			return "预计约剩 1 分钟"
+		}
+		return fmt.Sprintf("预计约剩 %d 秒", rounded)
+	}
+	mins := int((remSec + 30) / 60)
+	if mins < 1 {
+		mins = 1
+	}
+	if mins < 60 {
+		return fmt.Sprintf("预计约剩 %d 分钟", mins)
+	}
+	hrs := mins / 60
+	remMins := mins % 60
+	if remMins == 0 {
+		return fmt.Sprintf("预计约剩 %d 小时", hrs)
+	}
+	return fmt.Sprintf("预计约剩 %d 小时 %d 分钟", hrs, remMins)
+}
+
+func planEmbeddingWorkload(ctx context.Context, client *relateClient, embedder embedderPort, cfg Config) (nTextEp, nMixedEp, nFileAsset, nMediaAsset, nDocs int) {
+	allowedMods := embedder.FilterAssetModalities(ctx, allowedAssetModalities(cfg))
+	qr, err := client.Query(ctx, `
+		OPTIONAL MATCH (e:Episode)
+		WHERE e.embedding IS NULL AND COALESCE(e.embed_skip, false) = false AND COALESCE(e.snippet, '') <> ''
+		WITH sum(CASE WHEN $idx_img AND COALESCE(e.fused_image_path, '') <> '' THEN 1 ELSE 0 END) AS n_mixed,
+		     sum(CASE WHEN NOT ($idx_img AND COALESCE(e.fused_image_path, '') <> '') THEN 1 ELSE 0 END) AS n_text
+		OPTIONAL MATCH (a:Asset)
+		WHERE a.embedding IS NULL
+		  AND COALESCE(a.embed_failed, false) = false
+		  AND a.modality IN $mods
+		  AND (a.modality = 'file'
+		       OR (a.modality = 'audio' AND COALESCE(a.audio_wav_path, '') <> '')
+		       OR (a.modality IN ['image', 'video'] AND COALESCE(a.local_path, '') <> ''))
+		WITH n_mixed, n_text,
+		     sum(CASE WHEN a.modality = 'file' THEN 1 ELSE 0 END) AS n_file,
+		     sum(CASE WHEN a.modality <> 'file' THEN 1 ELSE 0 END) AS n_media
+		OPTIONAL MATCH (d:Asset)
+		WHERE $idx_docs AND d.modality = 'file' AND COALESCE(d.local_path, '') <> '' AND COALESCE(d.doc_indexed, false) = false
+		RETURN n_text, n_mixed, n_file, n_media, count(d) AS n_docs
+	`, map[string]any{
+		"idx_img":  cfg.IndexImages,
+		"idx_docs": cfg.IndexDocs,
+		"mods":     allowedMods,
+	})
+	if err != nil || qr == nil || len(qr.Rows) == 0 {
+		return 0, 0, 0, 0, 0
+	}
+	r := qr.Rows[0]
+	return asInt(r["n_text"]), asInt(r["n_mixed"]), asInt(r["n_file"]), asInt(r["n_media"]), asInt(r["n_docs"])
+}
+
 func runIncrementalSync(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	ds DataSource,
 	cfg Config,
 	docOpts docindex.Options,
@@ -107,8 +289,14 @@ func runIncrementalSync(
 	isAuto bool,
 	report func(SyncProgress),
 ) (SyncProgress, bool, error) {
+	var eta workloadETATracker
 	emit := func(stage, label string, pct, done, total int, detail string) {
 		if report != nil {
+			etaStr := ""
+			if stage == "embed_episodes" || stage == "embed_assets" || stage == "embed_docs" {
+				pct = eta.weightedPercent(35, 95, pct)
+				etaStr = eta.etaText(time.Now())
+			}
 			report(SyncProgress{
 				Running:    true,
 				Stage:      stage,
@@ -117,12 +305,13 @@ func runIncrementalSync(
 				Done:       done,
 				Total:      total,
 				Detail:     detail,
+				ETAText:    etaStr,
 			})
 		}
 	}
 
 	if !isAuto {
-		emit("scan", "准备图谱结构与增量水位", 2, 0, 0, "检查 RelateDB 索引与同步水位")
+		emit("scan", "准备索引环境", 2, 0, 0, "初始化本地索引结构")
 	}
 	smeta, err := client.EnsureSchema(ctx, cfg)
 	if err != nil {
@@ -131,29 +320,21 @@ func runIncrementalSync(
 	if !fullRebuild && smeta.Mismatch {
 		return SyncProgress{}, false, fmt.Errorf("%w: %s", ErrIndexMismatch, smeta.MismatchReason)
 	}
-	if fullRebuild {
-		// Reset retry flags so previously skipped/failed docs & assets get a fresh pass on full rebuild.
-		_, _ = client.Query(ctx, "MATCH (a:Asset) WHERE COALESCE(a.doc_indexed, false) = true OR COALESCE(a.embed_failed, false) = true SET a.doc_indexed = false, a.embed_failed = false", nil)
-	}
-
 	var (
 		afterLID        int64
 		prevCacheDigest string
 		prevSyncUnix    int64
-		prevMetaVer     int
 	)
 	if !fullRebuild {
-		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN m.last_lid AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix, COALESCE(m.meta_version, 0) AS meta_ver", nil); err == nil && len(qr.Rows) > 0 {
+		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN m.last_lid AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix", nil); err == nil && len(qr.Rows) > 0 {
 			afterLID = asInt64(qr.Rows[0]["last_lid"])
 			prevCacheDigest = asString(qr.Rows[0]["cache_digest"])
 			prevSyncUnix = asInt64(qr.Rows[0]["last_sync_unix"])
-			prevMetaVer = asInt(qr.Rows[0]["meta_ver"])
 		}
 	}
-	needsMetaUpgrade := fullRebuild || prevMetaVer < kgSchemaVersion
 
 	if !isAuto {
-		emit("scan", "扫描企微增量消息与媒体", 8, 0, 0, "从只读镜像读取增量消息、组织架构树、群成员与附件元数据")
+		emit("scan", "扫描聊天记录与文件", 8, 0, 0, "读取消息、联系人与本地附件")
 	}
 	curCacheDigest := ds.MediaCacheFingerprint()
 	msgs, members, err := ds.ExportKGDelta(ctx, afterLID)
@@ -174,8 +355,8 @@ func runIncrementalSync(
 	}
 
 	// Zero-waste fast-path: skip probing/embedding/checkpointing when no new messages,
-	// no newly cached local files/images, no v2 metadata upgrade, and no pending unembedded nodes exist.
-	if !fullRebuild && !needsMetaUpgrade && len(msgs) == 0 && newlyCachedCount == 0 {
+	// no newly cached local files/images, and no pending unembedded nodes exist.
+	if !fullRebuild && len(msgs) == 0 && newlyCachedCount == 0 {
 		hasPending, perr := hasPendingVectorOrDocWork(ctx, client, cfg)
 		if perr == nil && !hasPending {
 			if curCacheDigest != "" && curCacheDigest != prevCacheDigest {
@@ -209,19 +390,6 @@ func runIncrementalSync(
 		emit("scan", "后台定时同步", 10, 0, 0, fmt.Sprintf("发现 %d 条新消息 / %d 个新缓存本地文件，开始更新", len(msgs), newlyCachedCount))
 	}
 
-	meta, _ := ds.ExportKGMetadata(ctx)
-	selfUID := meta.SelfUID
-	if selfUID <= 0 {
-		selfUID = ds.SelfUID()
-	}
-	if len(meta.FavoritedMsgLIDs) > 0 {
-		for i := range msgs {
-			if _, ok := meta.FavoritedMsgLIDs[msgs[i].LID]; ok {
-				msgs[i].IsFavorited = true
-			}
-		}
-	}
-
 	maxLID := afterLID
 	for _, m := range msgs {
 		if m.LID > maxLID {
@@ -229,28 +397,66 @@ func runIncrementalSync(
 		}
 	}
 
-	episodes, assets, mentions, replies := buildEpisodesAndAssets(msgs, selfUID)
-	includeAllMembers := fullRebuild || afterLID == 0
-	if err := upsertGraphDelta(ctx, client, msgs, members, episodes, assets, mentions, replies, includeAllMembers, emit); err != nil {
-		return SyncProgress{}, false, err
-	}
-	if err := syncV2Metadata(ctx, client, meta, needsMetaUpgrade, emit); err != nil {
-		return SyncProgress{}, false, err
+	var (
+		selfUID  int64
+		episodes []builtEpisode
+		assets   []builtAsset
+	)
+	if len(msgs) > 0 || afterLID == 0 || fullRebuild {
+		meta, _ := ds.ExportKGMetadata(ctx)
+		selfUID = meta.SelfUID
+		if selfUID <= 0 {
+			selfUID = ds.SelfUID()
+		}
+		if len(meta.FavoritedMsgLIDs) > 0 {
+			for i := range msgs {
+				if _, ok := meta.FavoritedMsgLIDs[msgs[i].LID]; ok {
+					msgs[i].IsFavorited = true
+				}
+			}
+		}
+
+		var mentions []edgeMention
+		var replies []edgeReply
+		episodes, assets, mentions, replies = buildEpisodesAndAssets(msgs, selfUID)
+		includeAllMembers := fullRebuild || afterLID == 0
+		if err := upsertGraphDelta(ctx, client, msgs, members, episodes, assets, mentions, replies, includeAllMembers, emit); err != nil {
+			return SyncProgress{}, false, err
+		}
+		if err := syncMetadata(ctx, client, meta); err != nil {
+			return SyncProgress{}, false, err
+		}
+		// Persist graph watermark immediately after graph upsert so pausing during vector
+		// embedding resumes instantaneously from pending embeddings without re-scanning SQLite.
+		_, _ = client.Query(ctx, `
+			MERGE (m:SyncMeta {key: 'watermark'})
+			SET m.last_lid = $lid,
+			    m.cache_digest = $cd,
+			    m.self_uid = $suid
+		`, map[string]any{
+			"lid":  maxLID,
+			"cd":   curCacheDigest,
+			"suid": strconv.FormatInt(selfUID, 10),
+		})
+	} else {
+		selfUID = ds.SelfUID()
 	}
 
 	embedErrNote := ""
 	probe := embedder.Probe(ctx)
 	if probe.Healthy {
-		if note, err := embedPendingEpisodes(ctx, client, embedder, episodes, cfg, emit); err != nil {
+		nText, nMixed, nFile, nMedia, nDocs := planEmbeddingWorkload(ctx, client, embedder, cfg)
+		eta.setPlan(nText, nMixed, nFile, nMedia, nDocs)
+		if note, err := embedPendingEpisodes(ctx, client, embedder, episodes, cfg, &eta, emit); err != nil {
 			return SyncProgress{}, false, err
 		} else if note != "" {
 			embedErrNote = note
 		}
-		if err := embedPendingAssets(ctx, client, embedder, cfg, emit); err != nil {
+		if err := embedPendingAssets(ctx, client, embedder, cfg, &eta, emit); err != nil {
 			return SyncProgress{}, false, err
 		}
 		if cfg.IndexDocs {
-			if err := indexPendingDocuments(ctx, client, embedder, cfg, docOpts, emit); err != nil {
+			if err := indexPendingDocuments(ctx, client, embedder, cfg, docOpts, &eta, emit); err != nil {
 				return SyncProgress{}, false, err
 			}
 		}
@@ -262,19 +468,18 @@ func runIncrementalSync(
 	}
 
 	nowUnix := time.Now().Unix()
-	emit("checkpoint", "持久化图谱快照", 96, 1, 1, "写入增量水位并执行 RelateDB Checkpoint")
+	emit("checkpoint", "保存索引", 96, 1, 1, "正在写入本地索引文件")
 	if _, err := client.Query(ctx, `
 		MERGE (m:SyncMeta {key: 'watermark'})
 		SET m.last_lid = $lid,
 		    m.last_sync_unix = $ts,
 		    m.cache_digest = $cd,
-		    m.meta_version = $mv,
-		    m.self_uid = $suid
+		    m.self_uid = $suid,
+		    m.user_paused = false
 	`, map[string]any{
 		"lid":  maxLID,
 		"ts":   nowUnix,
 		"cd":   curCacheDigest,
-		"mv":   kgSchemaVersion,
 		"suid": strconv.FormatInt(selfUID, 10),
 	}); err != nil {
 		return SyncProgress{}, false, err
@@ -321,7 +526,7 @@ func allowedAssetModalities(cfg Config) []string {
 }
 
 func hasPendingVectorOrDocWork(ctx context.Context, client *relateClient, cfg Config) (bool, error) {
-	if qr, err := client.Query(ctx, `MATCH (e:Episode) WHERE e.embedding IS NULL AND COALESCE(e.snippet, '') <> '' RETURN e.ep_id AS id LIMIT 1`, nil); err != nil {
+	if qr, err := client.Query(ctx, `MATCH (e:Episode) WHERE e.embedding IS NULL AND COALESCE(e.embed_skip, false) = false AND COALESCE(e.snippet, '') <> '' RETURN e.ep_id AS id LIMIT 1`, nil); err != nil {
 		return false, err
 	} else if qr != nil && len(qr.Rows) > 0 {
 		return true, nil
@@ -611,7 +816,7 @@ func upsertGraphDelta(
 		}
 	}
 
-	emit("graph", "写入知识图谱节点与关系", 20, 0, len(episodes)+len(assets),
+	emit("graph", "整理对话与关系", 20, 0, len(episodes)+len(assets),
 		fmt.Sprintf("人物 %d · 会话 %d · 对话段 %d · 媒体资产 %d", len(persons), len(convs), len(episodes), len(assets)))
 
 	personRows := make([]map[string]any, 0, len(persons))
@@ -669,6 +874,7 @@ func upsertGraphDelta(
 			"self_msg_count":    ep.SelfMsgCount,
 			"is_favorited":      ep.IsFavorited,
 			"has_forward":       ep.HasForward,
+			"embed_skip":        ep.EmbedSkip,
 			"snippet":           ep.Snippet,
 			"embed_text":        ep.FullText,
 			"fused_image_path":  ep.FusedImagePath,
@@ -702,8 +908,9 @@ func upsertGraphDelta(
 		    e.self_msg_count = r.self_msg_count,
 		    e.is_favorited = r.is_favorited,
 		    e.has_forward = r.has_forward,
+		    e.embed_skip = CASE WHEN e.embedding IS NULL THEN r.embed_skip ELSE false END,
 		    e.snippet = r.snippet,
-		    e.embed_text = CASE WHEN e.embedding IS NULL THEN r.embed_text ELSE coalesce(e.embed_text, '') END,
+		    e.embed_text = CASE WHEN e.embedding IS NULL AND NOT r.embed_skip THEN r.embed_text ELSE coalesce(e.embed_text, '') END,
 		    e.fused_image_path = CASE WHEN r.fused_image_path <> '' THEN r.fused_image_path ELSE coalesce(e.fused_image_path, '') END,
 		    e.lexical_text = r.lexical_text
 		WITH e, r
@@ -809,15 +1016,12 @@ func upsertGraphDelta(
 	return nil
 }
 
-// syncV2Metadata upserts the organizational Department tree, enriched Person profiles (l2_dept, job),
-// Conversation hygiene flags (is_bot, is_broadcast, self_msg_ratio), favorited badges, and on v1->v2
-// schema upgrades backfills Episode/Asset metadata & cleans obsolete legacy edges without re-embedding.
-func syncV2Metadata(
+// syncMetadata upserts the organizational Department tree, enriched Person profiles (l2_dept, job),
+// Conversation hygiene flags (is_bot, is_broadcast, self_msg_ratio), and favorited badges.
+func syncMetadata(
 	ctx context.Context,
 	client *relateClient,
 	meta SourceMetadata,
-	fullMetaBackfill bool,
-	emit progressEmitter,
 ) error {
 	if len(meta.Departments) > 0 {
 		deptRows := make([]map[string]any, 0, len(meta.Departments))
@@ -954,51 +1158,16 @@ func syncV2Metadata(
 			FOREACH (_ IN CASE WHEN e IS NOT NULL THEN [1] ELSE [] END | SET e.is_favorited = true)
 		`)
 	}
-
-	if fullMetaBackfill {
-		if emit != nil {
-			emit("graph", "升级 v2 图谱结构与组织层级", 30, 0, 1, "同步 Episode/Asset 视角标记并清理废弃旧边")
-		}
-		// Backfill Episode.conv_category and Asset.conv_category / sender_l2_dept on existing v1 stores in place.
-		_, _ = client.Query(ctx, `
-			MATCH (e:Episode)-[:IN_CONVERSATION]->(c:Conversation)
-			WHERE coalesce(e.conv_category, '') = ''
-			SET e.conv_category = coalesce(c.category, '')
-		`, nil)
-		_, _ = client.Query(ctx, `
-			MATCH (a:Asset)
-			WHERE coalesce(a.conv_category, '') = ''
-			OPTIONAL MATCH (c:Conversation {conv_id: a.conv_id})
-			OPTIONAL MATCH (p:Person {uid: a.sender_uid})
-			SET a.conv_category = coalesce(c.category, ''),
-			    a.sender_l2_dept = coalesce(p.l2_dept, coalesce(p.dept, ''))
-		`, nil)
-		if meta.SelfUID > 0 {
-			selfStr := strconv.FormatInt(meta.SelfUID, 10)
-			_, _ = client.Query(ctx, `
-				MATCH (p:Person {uid: $suid})-[part:PARTICIPATED_IN]->(e:Episode)
-				SET e.has_self = true,
-				    e.self_msg_count = coalesce(part.msg_count, 1)
-			`, map[string]any{"suid": selfStr})
-			_, _ = client.Query(ctx, `
-				MATCH (e:Episode)
-				WHERE e.has_self IS NULL
-				SET e.has_self = false, e.self_msg_count = 0
-			`, nil)
-		}
-		// Remove stale orphaned edges left over from legacy pre-v2 builds.
-		_, _ = client.Query(ctx, `MATCH ()-[r:SAME_MD5]->() DELETE r`, nil)
-		_, _ = client.Query(ctx, `MATCH ()-[r:SAME_STEM_LINEAGE]->() DELETE r`, nil)
-	}
 	return nil
 }
 
 func embedPendingEpisodes(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	episodes []builtEpisode,
 	cfg Config,
+	eta *workloadETATracker,
 	emit progressEmitter,
 ) (string, error) {
 	epByID := make(map[string]builtEpisode, len(episodes))
@@ -1007,9 +1176,12 @@ func embedPendingEpisodes(
 	}
 	pendingEpRes, err := client.Query(ctx, `
 		MATCH (e:Episode)
-		WHERE e.embedding IS NULL AND e.snippet <> ''
+		WHERE e.embedding IS NULL
+		  AND COALESCE(e.embed_skip, false) = false
+		  AND e.snippet <> ''
 		RETURN e.ep_id AS ep_id, e.snippet AS snippet, e.embed_text AS embed_text,
-		       e.fused_image_path AS fused_image_path, e.conv_title AS conv_title, e.modality AS modality
+		       e.fused_image_path AS fused_image_path, e.conv_title AS conv_title,
+		       e.modality AS modality
 		ORDER BY e.end_ts DESC
 	`, nil)
 	if err != nil {
@@ -1019,14 +1191,11 @@ func embedPendingEpisodes(
 		return "", nil
 	}
 
-	totalEp := len(pendingEpRes.Rows)
-	emit("embed_episodes", "WeMM-Omni 编码对话段向量", 35, 0, totalEp,
-		fmt.Sprintf("正在为 %d 个对话段生成 %d 维 FLOAT16 向量", totalEp, cfg.Dimensions))
-
-	type textItem struct{ epID, text string }
 	type mixedItem struct{ epID, imgPath, text string }
-	var textItems []textItem
-	var mixedItems []mixedItem
+	var (
+		textItems  []textBatchItem
+		mixedItems []mixedItem
+	)
 
 	for _, row := range pendingEpRes.Rows {
 		epID := asString(row["ep_id"])
@@ -1050,8 +1219,15 @@ func embedPendingEpisodes(
 		if title := asString(row["conv_title"]); title != "" {
 			txt = "[" + title + "] " + txt
 		}
-		textItems = append(textItems, textItem{epID: epID, text: truncateRunes(txt, 1200)})
+		textItems = append(textItems, textBatchItem{ID: epID, Text: truncateRunes(txt, 1200)})
 	}
+
+	totalEp := len(textItems) + len(mixedItems)
+	if totalEp == 0 {
+		return "", nil
+	}
+	emit("embed_episodes", "建立对话搜索索引", 35, 0, totalEp,
+		fmt.Sprintf("共 %d 个对话段待处理", totalEp))
 
 	var (
 		doneEp       atomic.Int64
@@ -1080,43 +1256,29 @@ func embedPendingEpisodes(
 		`)
 	}
 
-	textBatch := embedTextBatch
-	imgWorkers := embedWorkers
-	if embedder.IsManagedLocal() {
-		textBatch = 8
-		imgWorkers = 2
-	}
-
-	for start := 0; start < len(textItems); start += textBatch {
-		if ctx.Err() != nil {
-			_ = flushEpisodeVecs()
-			return "", ctx.Err()
-		}
-		end := min(start+textBatch, len(textItems))
-		batch := textItems[start:end]
-		texts := make([]string, len(batch))
-		for i, b := range batch {
-			texts[i] = b.text
-		}
-		vecs, eerr := embedder.EmbedTexts(ctx, texts)
-		if eerr != nil {
-			embedErrNote = "部分文本向量编码失败: " + eerr.Error()
-			continue
-		}
+	imgWorkers := embedder.MediaConcurrency()
+	warnNote, batchErr := embedder.EmbedTextBatchStream(ctx, textItems, func(encoded []encodedTextItem, batchLen int) error {
 		vecMu.Lock()
-		for i, b := range batch {
-			vecWriteRows = append(vecWriteRows, map[string]any{"ep_id": b.epID, "emb": vecs[i]})
+		for _, enc := range encoded {
+			vecWriteRows = append(vecWriteRows, map[string]any{"ep_id": enc.ID, "emb": enc.Vec})
 		}
 		needFlush := len(vecWriteRows) >= embedFlushChunk
 		vecMu.Unlock()
 		if needFlush {
 			if ferr := flushEpisodeVecs(); ferr != nil {
-				return embedErrNote, ferr
+				return ferr
 			}
 		}
-		d := int(doneEp.Add(int64(len(batch))))
+		eta.advance(time.Now(), float64(batchLen)*etaWeightTextEp)
+		d := int(doneEp.Add(int64(batchLen)))
 		pct := 35 + (d * 27 / max(1, totalEp))
-		emit("embed_episodes", "WeMM-Omni 编码对话段向量", pct, d, totalEp, fmt.Sprintf("已完成 %d / %d 个对话段", d, totalEp))
+		emit("embed_episodes", "建立对话搜索索引", pct, d, totalEp, fmt.Sprintf("已完成 %d / %d 个对话段", d, totalEp))
+		return nil
+	})
+	embedErrNote = warnNote
+	if batchErr != nil {
+		_ = flushEpisodeVecs()
+		return embedErrNote, batchErr
 	}
 	if ferr := flushEpisodeVecs(); ferr != nil {
 		return embedErrNote, ferr
@@ -1148,9 +1310,10 @@ func embedPendingEpisodes(
 						vecWriteRows = append(vecWriteRows, map[string]any{"ep_id": it.epID, "emb": vec})
 						vecMu.Unlock()
 					}
+					eta.advance(time.Now(), etaWeightVision)
 					d := int(doneEp.Add(1))
 					pct := 35 + (d * 27 / max(1, totalEp))
-					emit("embed_episodes", "WeMM-Omni 编码图文融合对话段", pct, d, totalEp, fmt.Sprintf("已完成 %d / %d 个对话段", d, totalEp))
+					emit("embed_episodes", "建立图文对话索引", pct, d, totalEp, fmt.Sprintf("已完成 %d / %d 个对话段", d, totalEp))
 				}(item)
 			}
 			wg.Wait()
@@ -1169,32 +1332,12 @@ func embedPendingEpisodes(
 func embedPendingAssets(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	cfg Config,
+	eta *workloadETATracker,
 	emit progressEmitter,
 ) error {
-	allowedMods := allowedAssetModalities(cfg)
-	isLocal := embedder.IsManagedLocal()
-	isLlama := embedder.IsLlamaProto(ctx)
-	if isLlama {
-		filtered := make([]string, 0, len(allowedMods))
-		for _, m := range allowedMods {
-			if m == "audio" || m == "video" {
-				continue
-			}
-			filtered = append(filtered, m)
-		}
-		allowedMods = filtered
-	}
-
-	var minImgTS int64
-	if isLocal && cfg.LocalRecentDays >= 0 {
-		days := cfg.LocalRecentDays
-		if days == 0 {
-			days = 365
-		}
-		minImgTS = time.Now().AddDate(0, 0, -days).Unix()
-	}
+	allowedMods := embedder.FilterAssetModalities(ctx, allowedAssetModalities(cfg))
 
 	pendingAssetsRes, err := client.Query(ctx, `
 		MATCH (a:Asset)
@@ -1204,13 +1347,12 @@ func embedPendingAssets(
 		  AND (a.modality = 'file'
 		       OR (a.modality = 'audio' AND COALESCE(a.audio_wav_path, '') <> '')
 		       OR (a.modality = 'video' AND COALESCE(a.local_path, '') <> '')
-		       OR (a.modality = 'image' AND COALESCE(a.local_path, '') <> ''
-		           AND ($min_img_ts = 0 OR COALESCE(a.send_time, 0) >= $min_img_ts OR COALESCE(a.is_favorited, false) = true)))
+		       OR (a.modality = 'image' AND COALESCE(a.local_path, '') <> ''))
 		RETURN a.asset_id AS asset_id, a.modality AS modality, a.local_path AS local_path,
 		       a.audio_wav_path AS audio_wav_path, a.file_name AS file_name,
 		       a.context_text AS context_text, a.conv_title AS conv_title
 		ORDER BY a.send_time DESC
-	`, map[string]any{"mods": allowedMods, "min_img_ts": minImgTS})
+	`, map[string]any{"mods": allowedMods})
 	if err != nil {
 		return fmt.Errorf("查询待编码媒体资产失败: %w", err)
 	}
@@ -1219,7 +1361,7 @@ func embedPendingAssets(
 	}
 
 	totalAssets := len(pendingAssetsRes.Rows)
-	emit("embed_assets", "WeMM-Omni 编码图片 / 语音 / 视频 / 文件", 62, 0, totalAssets,
+	emit("embed_assets", "建立图片与媒体索引", 62, 0, totalAssets,
 		fmt.Sprintf("正在为 %d 个多模态媒体资产生成统一 %d 维向量", totalAssets, cfg.Dimensions))
 
 	var doneAssets atomic.Int64
@@ -1237,13 +1379,9 @@ func embedPendingAssets(
 			assetVecRows = make([]map[string]any, 0, len(chunkRows))
 			failedIDs    = make([]map[string]any, 0, 8)
 			aMu          sync.Mutex
-			assetWorkers = embedWorkers
 			wg           sync.WaitGroup
 		)
-		if isLocal {
-			assetWorkers = 2
-		}
-		sem := make(chan struct{}, assetWorkers)
+		sem := make(chan struct{}, embedder.MediaConcurrency())
 
 		for _, row := range chunkRows {
 			if ctx.Err() != nil {
@@ -1273,11 +1411,7 @@ func embedPendingAssets(
 					if localPath == "" {
 						permanent = true
 					} else {
-						fused := ""
-						if isLlama {
-							fused = truncateRunes(strings.TrimSpace(convTitle+" "+ctxText), 160)
-						}
-						vec, eerr = embedder.EmbedImageFile(ctx, localPath, fused)
+						vec, eerr = embedder.EmbedAssetImage(ctx, localPath, convTitle+" "+ctxText)
 					}
 				case "audio":
 					if wavPath == "" {
@@ -1309,6 +1443,11 @@ func embedPendingAssets(
 					failedIDs = append(failedIDs, map[string]any{"asset_id": assetID})
 					aMu.Unlock()
 				}
+				if mod == "file" {
+					eta.advance(time.Now(), etaWeightFileAsset)
+				} else {
+					eta.advance(time.Now(), etaWeightVision)
+				}
 				d := int(doneAssets.Add(1))
 				pct := 62 + (d * 18 / max(1, totalAssets))
 				label := mod
@@ -1327,7 +1466,7 @@ func embedPendingAssets(
 					detail += " · " + truncateRunes(fileName, 20)
 				}
 				detail += "）"
-				emit("embed_assets", "WeMM-Omni 编码图片 / 语音 / 视频 / 文件", pct, d, totalAssets, detail)
+				emit("embed_assets", "建立图片与媒体索引", pct, d, totalAssets, detail)
 			}()
 		}
 		wg.Wait()
@@ -1379,9 +1518,10 @@ func isPermanentAssetEmbedErr(err error) bool {
 func indexPendingDocuments(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	cfg Config,
 	docOpts docindex.Options,
+	eta *workloadETATracker,
 	emit progressEmitter,
 ) error {
 	pendingDocsRes, err := client.Query(ctx, `
@@ -1401,7 +1541,7 @@ func indexPendingDocuments(
 	}
 
 	totalDocs := len(pendingDocsRes.Rows)
-	emit("embed_docs", "智能混合文档解析与向量索引 (anydoc + 视觉页)", 80, 0, totalDocs,
+	emit("embed_docs", "解析文档与 PDF 内容", 80, 0, totalDocs,
 		fmt.Sprintf("正在按路线 1C 解析 %d 份本地文档", totalDocs))
 
 	docOpts.MaxVisualPages = cfg.MaxDocVisualPages
@@ -1426,12 +1566,12 @@ func indexPendingDocuments(
 		if !docindex.IsSupportedDocument(fileName) && !docindex.IsSupportedDocument(localPath) {
 			_, _ = client.Query(ctx, `MATCH (a:Asset {asset_id: $id}) SET a.doc_indexed = true, a.doc_route = 'skip'`, map[string]any{"id": assetID})
 			donePct := 80 + ((idx + 1) * 15 / max(1, totalDocs))
-			emit("embed_docs", "智能混合文档解析与向量索引 (anydoc + 视觉页)", donePct, idx+1, totalDocs,
+			emit("embed_docs", "解析文档与 PDF 内容", donePct, idx+1, totalDocs,
 				fmt.Sprintf("已处理 %d / %d 份文档（跳过非文档 %s · 累计 %d 切片）", idx+1, totalDocs, truncateRunes(fileName, 20), totalUnits))
 			continue
 		}
 
-		emit("embed_docs", "智能混合文档解析与向量索引 (anydoc + 视觉页)", startPct, idx, totalDocs,
+		emit("embed_docs", "解析文档与 PDF 内容", startPct, idx, totalDocs,
 			fmt.Sprintf("正在解析第 %d / %d 份文档：%s（累计 %d 切片）", idx+1, totalDocs, truncateRunes(fileName, 24), totalUnits))
 
 		callDocOpts := docOpts
@@ -1443,7 +1583,7 @@ func indexPendingDocuments(
 		if derr != nil || extracted == nil {
 			_, _ = client.Query(ctx, `MATCH (a:Asset {asset_id: $id}) SET a.doc_indexed = true, a.doc_route = 'error'`, map[string]any{"id": assetID})
 			donePct := 80 + ((idx + 1) * 15 / max(1, totalDocs))
-			emit("embed_docs", "智能混合文档解析与向量索引 (anydoc + 视觉页)", donePct, idx+1, totalDocs,
+			emit("embed_docs", "解析文档与 PDF 内容", donePct, idx+1, totalDocs,
 				fmt.Sprintf("已处理 %d / %d 份文档（跳过无法解析 %s · 累计 %d 切片）", idx+1, totalDocs, truncateRunes(fileName, 20), totalUnits))
 			continue
 		}
@@ -1594,9 +1734,10 @@ func indexPendingDocuments(
 			`, map[string]any{"id": assetID, "route": extracted.Route, "cnt": len(unitRows)})
 		}
 
+		eta.advance(time.Now(), etaWeightDoc)
 		totalUnits += len(unitRows)
 		pct := 80 + ((idx + 1) * 15 / max(1, totalDocs))
-		emit("embed_docs", "智能混合文档解析与向量索引 (anydoc + 视觉页)", pct, idx+1, totalDocs,
+		emit("embed_docs", "解析文档与 PDF 内容", pct, idx+1, totalDocs,
 			fmt.Sprintf("已完成 %d / %d 份文档（%s · %s · +%d 切片，累计 %d）", idx+1, totalDocs, truncateRunes(fileName, 22), extracted.Route, len(unitRows), totalUnits))
 	}
 	return nil
@@ -1657,6 +1798,8 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 		for _, w := range windows {
 			var (
 				textParts    []string
+				rawTexts     []string
+				mediaNames   []string
 				participants = make(map[int64]int)
 				winMentions  []edgeMention
 				winReplies   []edgeReply
@@ -1690,6 +1833,7 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 				}
 				txt := strings.TrimSpace(m.Text)
 				if txt != "" {
+					rawTexts = append(rawTexts, txt)
 					prefix := ""
 					if m.SenderName != "" {
 						prefix = m.SenderName + ": "
@@ -1719,6 +1863,9 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 				mod := classifyAssetModality(m)
 				if mod != "" {
 					hasMedia = true
+					if mn := strings.TrimSpace(m.MediaName); mn != "" {
+						mediaNames = append(mediaNames, mn)
+					}
 					localPath := m.MediaPath
 					if mod == "video" && m.IsPosterOnly {
 						localPath = ""
@@ -1768,6 +1915,19 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 				snippet = "[多模态媒体消息]"
 			}
 
+			// Skip expensive AI vector calculation for pure-media shell episodes (whose assets are
+			// already embedded separately) and low-semantic chatter/acknowledgement chains, while
+			// preserving 100% of graph relationships, Glimmer analytics, and lexical keyword search.
+			embedSkip := !hasFav && fusedPath == "" && (plainBody == "" || shouldSkipEpisodeEmbedding(rawTexts))
+			embedText := ""
+			if !embedSkip {
+				embedText = truncateRunes(fullText, 1600)
+			}
+			lexicalInput := convTitle + " " + truncateRunes(fullText, 1200)
+			if len(mediaNames) > 0 {
+				lexicalInput += " " + strings.Join(mediaNames, " ")
+			}
+
 			selfMsgCnt := 0
 			if selfUID > 0 {
 				selfMsgCnt = participants[selfUID]
@@ -1788,9 +1948,10 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 				SelfMsgCount:     selfMsgCnt,
 				IsFavorited:      hasFav,
 				HasForward:       hasFwd,
+				EmbedSkip:        embedSkip,
 				Snippet:          snippet,
-				FullText:         truncateRunes(fullText, 1600),
-				LexicalText:      tokenizeLexical(convTitle + " " + truncateRunes(fullText, 1200)),
+				FullText:         embedText,
+				LexicalText:      tokenizeLexical(lexicalInput),
 				FusedImagePath:   fusedPath,
 				Participants:     participants,
 			})
@@ -1798,6 +1959,63 @@ func buildEpisodesAndAssets(msgs []SourceMessage, selfUID int64) ([]builtEpisode
 	}
 
 	return episodes, assets, mentions, replies
+}
+
+// shouldSkipEpisodeEmbedding reports whether every message in a text-only episode window is
+// pure low-semantic chatter (acknowledgements, greetings, emoji reactions, roll-call "+1", or
+// context-free ping phrases) with zero topical nouns/verbs worth sending to vector embedding.
+func shouldSkipEpisodeEmbedding(rawTexts []string) bool {
+	if len(rawTexts) == 0 {
+		return true
+	}
+	for _, msg := range rawTexts {
+		if !isLowSemanticMessage(msg) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowSemanticMessage(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || reNoiseMsg.MatchString(s) {
+		return true
+	}
+	s = reAtMention.ReplaceAllString(s, " ")
+	s = reWeComBracketTag.ReplaceAllString(s, " ")
+
+	var (
+		runes       []rune
+		letterCount int
+		digitCount  int
+	)
+	for _, r := range s {
+		switch {
+		case unicode.IsLetter(r):
+			letterCount++
+			runes = append(runes, unicode.ToLower(r))
+		case unicode.IsDigit(r):
+			digitCount++
+			runes = append(runes, r)
+		}
+	}
+	if letterCount == 0 {
+		return digitCount <= 6
+	}
+	if len(runes) > 16 {
+		return false
+	}
+	cleaned := strings.TrimRight(string(runes), "哈呀啦呢哦噢吧哒哇嘞捏哟嘛呗昂滴")
+	if cleaned == "" {
+		return true
+	}
+	if len([]rune(cleaned)) > 14 {
+		return false
+	}
+	if reChatterCore.MatchString(cleaned) {
+		return true
+	}
+	return reChatterComposed.MatchString(cleaned) && !rePoliteOnly.MatchString(cleaned)
 }
 
 func buildAssetRecord(

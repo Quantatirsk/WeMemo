@@ -31,24 +31,279 @@ const (
 	maxImageEmbedPixels = 64_000_000
 	maxAudioEmbedBytes  = 20 << 20 // 20 MiB
 	maxVideoEmbedBytes  = 15 << 20 // 15 MiB (desktop indexing safety cap)
+
+	localTextBatchSize    = 8
+	cloudTextBatchSize    = 16
+	localMediaConcurrency = 2
+	cloudMediaConcurrency = 4
 )
 
 var errModalityUnsupported = errors.New("当前本地向量引擎暂不支持该媒体模态")
 
-// embedClient talks to either:
-//  1. WeMM-Embedding-Omni-3B / OpenAI-compatible remote `/v1/embeddings` endpoints (`messages` multimodal format),
-//  2. Managed local `llama-server` or external Unsloth Desktop / `llama.cpp` servers (auto-detected via `GET /props`,
-//     using WeMM `<|im_start|>user\n...<|im_end|>` + `<|vision_start|><media_marker><|vision_end|>` array input).
-type embedClient struct {
+// probeResult reports embedding runtime reachability, auth validity, model identifier, and latency.
+type probeResult struct {
+	Healthy   bool
+	ModelName string
+	LatencyMs int64
+	Error     string
+}
+
+type textBatchItem struct {
+	ID   string
+	Text string
+}
+
+type encodedTextItem struct {
+	ID  string
+	Vec []float64
+}
+
+// embedderPort is the internal multimodal embedding seam inside package kg.
+// Callers cross this deep interface without knowing whether vectors come from the managed local
+// llama-server subprocess, a cloud/on-prem HTTP endpoint, or an in-memory test stand-in.
+type embedderPort interface {
+	Probe(ctx context.Context) probeResult
+	ProbeWithAuthCheck(ctx context.Context) probeResult
+	FilterAssetModalities(ctx context.Context, requested []string) []string
+	MediaConcurrency() int
+	EmbedText(ctx context.Context, text string) ([]float64, error)
+	EmbedTexts(ctx context.Context, texts []string) ([][]float64, error)
+	EmbedTextBatchStream(
+		ctx context.Context,
+		items []textBatchItem,
+		onBatch func(encoded []encodedTextItem, batchLen int) error,
+	) (warnNote string, err error)
+	EmbedImageFile(ctx context.Context, imgPath, fusedText string) ([]float64, error)
+	EmbedAssetImage(ctx context.Context, imgPath, contextHint string) ([]float64, error)
+	EmbedImageBytes(ctx context.Context, raw []byte, fusedText string) ([]float64, error)
+	EmbedAudioWAV(ctx context.Context, wavPath string) ([]float64, error)
+	EmbedVideoMP4(ctx context.Context, mp4Path string) ([]float64, error)
+}
+
+// runTextBatchStream executes batched text embedding with automatic item-by-item recovery
+// when a batch fails due to a single malformed/overlong prompt, failing fast if the runtime itself is unreachable.
+func runTextBatchStream(
+	ctx context.Context,
+	batchSize int,
+	items []textBatchItem,
+	embedBatch func(context.Context, []string) ([][]float64, error),
+	embedSingle func(context.Context, string) ([]float64, error),
+	onBatch func(encoded []encodedTextItem, batchLen int) error,
+) (string, error) {
+	if batchSize <= 0 {
+		batchSize = cloudTextBatchSize
+	}
+	var warnNote string
+	for start := 0; start < len(items); start += batchSize {
+		if ctx.Err() != nil {
+			return warnNote, ctx.Err()
+		}
+		end := min(start+batchSize, len(items))
+		batch := items[start:end]
+		texts := make([]string, len(batch))
+		for i, b := range batch {
+			texts[i] = b.Text
+		}
+		vecs, eerr := embedBatch(ctx, texts)
+		if eerr != nil {
+			if ctx.Err() != nil {
+				return warnNote, ctx.Err()
+			}
+			recovered := make([]encodedTextItem, 0, len(batch))
+			for _, b := range batch {
+				if singleVec, serr := embedSingle(ctx, b.Text); serr == nil && len(singleVec) > 0 {
+					recovered = append(recovered, encodedTextItem{ID: b.ID, Vec: singleVec})
+				} else if serr != nil {
+					warnNote = "部分文本向量编码失败: " + serr.Error()
+				}
+			}
+			if len(recovered) == 0 {
+				return warnNote, fmt.Errorf("向量编码调用失败: %w", eerr)
+			}
+			if onBatch != nil {
+				if ferr := onBatch(recovered, len(batch)); ferr != nil {
+					return warnNote, ferr
+				}
+			}
+			continue
+		}
+		encoded := make([]encodedTextItem, len(batch))
+		for i, b := range batch {
+			encoded[i] = encodedTextItem{ID: b.ID, Vec: vecs[i]}
+		}
+		if onBatch != nil {
+			if ferr := onBatch(encoded, len(batch)); ferr != nil {
+				return warnNote, ferr
+			}
+		}
+	}
+	return warnNote, nil
+}
+
+func filterNonAudioVideoModalities(requested []string, keepAudio bool) []string {
+	out := make([]string, 0, len(requested))
+	for _, m := range requested {
+		if m == "video" || (m == "audio" && !keepAudio) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// --- Adapter 1: Managed Local llama-server Adapter (Remote but owned) ---
+
+type localLlamaEmbedAdapter struct {
+	runner      *localEmbedRunner
+	model       string
+	dimensions  int
+	http        *http.Client
+	installSnap func() LocalAIInstallProgress
+}
+
+func newLocalLlamaEmbedder(
+	runner *localEmbedRunner,
+	dimensions int,
+	installSnap func() LocalAIInstallProgress,
+) *localLlamaEmbedAdapter {
+	if dimensions <= 0 || dimensions > 1024 {
+		dimensions = 512
+	}
+	return &localLlamaEmbedAdapter{
+		runner:      runner,
+		model:       "WeMM-Embedding-Omni-0.9B-GGUF",
+		dimensions:  dimensions,
+		http:        &http.Client{Timeout: 90 * time.Second},
+		installSnap: installSnap,
+	}
+}
+
+func (l *localLlamaEmbedAdapter) currentInstallProgress() LocalAIInstallProgress {
+	if l.installSnap != nil {
+		return l.installSnap()
+	}
+	return LocalAIInstallProgress{}
+}
+
+func (l *localLlamaEmbedAdapter) Probe(_ context.Context) probeResult {
+	if l == nil || l.runner == nil {
+		return probeResult{Error: "本地向量运行器未初始化"}
+	}
+	st := l.runner.Status(l.currentInstallProgress())
+	if !st.Supported {
+		return probeResult{Error: st.UnsupportedNote}
+	}
+	if !st.Ready {
+		return probeResult{Error: "尚未下载本地引擎或 0.9B 模型，请先点击一键安装"}
+	}
+	return probeResult{
+		Healthy:   true,
+		ModelName: fmt.Sprintf("WeMM-0.9B-Q4_K_M (%s)", st.AccelMode),
+		LatencyMs: 0,
+	}
+}
+
+func (l *localLlamaEmbedAdapter) ProbeWithAuthCheck(ctx context.Context) probeResult {
+	fast := l.Probe(ctx)
+	if !fast.Healthy {
+		return fast
+	}
+	t0 := time.Now()
+	if _, _, err := l.runner.EnsureRunning(ctx); err != nil {
+		return probeResult{LatencyMs: time.Since(t0).Milliseconds(), Error: err.Error()}
+	}
+	if _, err := l.EmbedText(ctx, "ping"); err != nil {
+		return probeResult{LatencyMs: time.Since(t0).Milliseconds(), Error: err.Error()}
+	}
+	after := l.runner.Status(l.currentInstallProgress())
+	return probeResult{
+		Healthy:   true,
+		ModelName: fmt.Sprintf("WeMM-0.9B-Q4_K_M (%s)", after.AccelMode),
+		LatencyMs: time.Since(t0).Milliseconds(),
+	}
+}
+
+func (l *localLlamaEmbedAdapter) FilterAssetModalities(_ context.Context, requested []string) []string {
+	return filterNonAudioVideoModalities(requested, false)
+}
+
+func (l *localLlamaEmbedAdapter) MediaConcurrency() int {
+	return localMediaConcurrency
+}
+
+func (l *localLlamaEmbedAdapter) EmbedTexts(ctx context.Context, texts []string) ([][]float64, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	if l == nil || l.runner == nil {
+		return nil, errors.New("本地向量运行器未初始化")
+	}
+	endpoint, apiKey, err := l.runner.EnsureRunning(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return doLlamaTextEmbed(ctx, l.http, endpoint, apiKey, l.model, l.dimensions, texts)
+}
+
+func (l *localLlamaEmbedAdapter) EmbedText(ctx context.Context, text string) ([]float64, error) {
+	vecs, err := l.EmbedTexts(ctx, []string{text})
+	if err != nil {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+func (l *localLlamaEmbedAdapter) EmbedTextBatchStream(
+	ctx context.Context,
+	items []textBatchItem,
+	onBatch func(encoded []encodedTextItem, batchLen int) error,
+) (string, error) {
+	return runTextBatchStream(ctx, localTextBatchSize, items, l.EmbedTexts, l.EmbedText, onBatch)
+}
+
+func (l *localLlamaEmbedAdapter) EmbedImageFile(ctx context.Context, imgPath, fusedText string) ([]float64, error) {
+	raw, err := readValidatedImageFile(imgPath)
+	if err != nil {
+		return nil, err
+	}
+	return l.EmbedImageBytes(ctx, raw, fusedText)
+}
+
+func (l *localLlamaEmbedAdapter) EmbedAssetImage(ctx context.Context, imgPath, contextHint string) ([]float64, error) {
+	return l.EmbedImageFile(ctx, imgPath, truncateRunes(strings.TrimSpace(contextHint), 160))
+}
+
+func (l *localLlamaEmbedAdapter) EmbedImageBytes(ctx context.Context, raw []byte, fusedText string) ([]float64, error) {
+	if l == nil || l.runner == nil {
+		return nil, errors.New("本地向量运行器未初始化")
+	}
+	jpegBytes, _, err := prepareImageForEmbed(raw)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, apiKey, err := l.runner.EnsureRunning(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return doLlamaImageEmbed(ctx, l.http, endpoint, apiKey, l.model, l.dimensions, "<__media__>", jpegBytes, fusedText)
+}
+
+func (l *localLlamaEmbedAdapter) EmbedAudioWAV(_ context.Context, _ string) ([]float64, error) {
+	return nil, errModalityUnsupported
+}
+
+func (l *localLlamaEmbedAdapter) EmbedVideoMP4(_ context.Context, _ string) ([]float64, error) {
+	return nil, errModalityUnsupported
+}
+
+// --- Adapter 2: Cloud / External OpenAI & llama.cpp HTTP Adapter (True external) ---
+
+type cloudEmbedAdapter struct {
 	endpoint   string
 	model      string
 	dimensions int
 	apiKey     string
 	http       *http.Client
-
-	// Optional hooks for WeMemo-managed local llama-server (lazy wake + idle auto-sleep).
-	wakeFn  func(ctx context.Context) (endpoint, apiKey string, err error)
-	probeFn func(ctx context.Context, wake bool) probeResult
 
 	protoMu       sync.Mutex
 	protoEndpoint string
@@ -57,11 +312,10 @@ type embedClient struct {
 	mediaMarker   string
 	visionOK      bool
 	audioOK       bool
-	forceLlama    bool
 }
 
-// newEmbedClient constructs an OpenAI-compatible multimodal embedding client from Config.
-func newEmbedClient(cfg Config) *embedClient {
+// newCloudEmbedder constructs an external HTTP multimodal embedding adapter from Config.
+func newCloudEmbedder(cfg Config) *cloudEmbedAdapter {
 	endpoint := normalizeEmbedEndpoint(cfg.Endpoint)
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
@@ -71,118 +325,25 @@ func newEmbedClient(cfg Config) *embedClient {
 	if dim <= 0 || dim > 2048 {
 		dim = 512
 	}
-	return &embedClient{
+	return &cloudEmbedAdapter{
 		endpoint:   endpoint,
 		model:      model,
 		dimensions: dim,
 		apiKey:     strings.TrimSpace(cfg.APIKey),
-		http: &http.Client{
-			Timeout: 90 * time.Second,
-		},
+		http:       &http.Client{Timeout: 90 * time.Second},
 	}
 }
 
-// normalizeEmbedEndpoint trims trailing slashes and strips a trailing `/embeddings` suffix
-// so users can enter `http://host:18004`, `https://api.example.com/v1`,
-// `https://api.example.com/v1/embeddings`, or non-/v1 provider paths such as
-// `https://ark.cn-beijing.volces.com/api/v3/embeddings`.
-func normalizeEmbedEndpoint(raw string) string {
-	ep := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if ep == "" {
-		return ""
-	}
-	lower := strings.ToLower(ep)
-	if strings.HasSuffix(lower, "/embeddings") {
-		ep = strings.TrimRight(ep[:len(ep)-len("/embeddings")], "/")
-	}
-	return ep
-}
-
-func (e *embedClient) apiURL(resource string) string {
+func (e *cloudEmbedAdapter) apiURL(resource string) string {
 	return apiURLFor(e.endpoint, resource)
 }
 
-func apiURLFor(endpoint, resource string) string {
-	base := strings.TrimRight(endpoint, "/")
-	if parsed, err := url.Parse(base); err == nil && parsed.Scheme != "" && parsed.Host != "" {
-		// Preserve explicit non-root API path prefixes (e.g. /v1, /api/v3, /api/paas/v4);
-		// only auto-append /v1 when the user provided a bare host/origin.
-		if strings.Trim(parsed.Path, "/") != "" {
-			return base + "/" + resource
-		}
-	} else if strings.HasSuffix(strings.ToLower(base), "/v1") {
-		return base + "/" + resource
+func (e *cloudEmbedAdapter) detectProtocol(ctx context.Context) (isLlama bool, marker string, visionOK, audioOK bool) {
+	if e == nil || e.endpoint == "" {
+		return false, "<__media__>", true, true
 	}
-	return base + "/v1/" + resource
-}
-
-func propsURLFor(endpoint string) string {
-	base := strings.TrimRight(endpoint, "/")
-	lower := strings.ToLower(base)
-	if strings.HasSuffix(lower, "/v1") {
-		base = base[:len(base)-3]
-	}
-	return strings.TrimRight(base, "/") + "/props"
-}
-
-func (e *embedClient) resolveTarget(ctx context.Context) (endpoint, apiKey string, err error) {
-	if e == nil {
-		return "", "", errors.New("向量客户端未初始化")
-	}
-	if e.wakeFn != nil {
-		return e.wakeFn(ctx)
-	}
-	if e.endpoint == "" {
-		return "", "", errors.New("未配置向量服务地址")
-	}
-	return e.endpoint, e.apiKey, nil
-}
-
-// IsManagedLocal reports whether this client is backed by WeMemo's on-demand local llama-server.
-func (e *embedClient) IsManagedLocal() bool {
-	return e != nil && e.wakeFn != nil
-}
-
-// IsLlamaProto reports whether the server speaks llama-server / Unsloth multimodal embeddings protocol.
-func (e *embedClient) IsLlamaProto(ctx context.Context) bool {
-	if e == nil {
-		return false
-	}
-	if e.forceLlama {
-		return true
-	}
-	ep, key, err := e.resolveTarget(ctx)
-	if err != nil {
-		return false
-	}
-	isLlama, _, _, _ := e.detectProtocol(ctx, ep, key)
-	return isLlama
-}
-
-// SupportsAudio reports whether the active embedding backend supports native audio WAV encoding.
-func (e *embedClient) SupportsAudio(ctx context.Context) bool {
-	if e == nil {
-		return false
-	}
-	if e.forceLlama {
-		return false
-	}
-	ep, key, err := e.resolveTarget(ctx)
-	if err != nil {
-		return true
-	}
-	isLlama, _, _, audioOK := e.detectProtocol(ctx, ep, key)
-	if !isLlama {
-		return true
-	}
-	return audioOK
-}
-
-// detectProtocol probes GET /props once per endpoint to discover llama-server / Unsloth
-// dynamic `media_marker` and supported modalities. Safe across server restarts (ephemeral port changes).
-func (e *embedClient) detectProtocol(ctx context.Context, endpoint, apiKey string) (isLlama bool, marker string, visionOK, audioOK bool) {
 	e.protoMu.Lock()
-	if e.protoChecked && e.protoEndpoint == endpoint {
+	if e.protoChecked && e.protoEndpoint == e.endpoint {
 		isLlama, marker, visionOK, audioOK = e.llamaProto, e.mediaMarker, e.visionOK, e.audioOK
 		e.protoMu.Unlock()
 		return
@@ -193,16 +354,16 @@ func (e *embedClient) detectProtocol(ctx context.Context, endpoint, apiKey strin
 	defer cancel()
 
 	var (
-		detectedLlama  = e.forceLlama
+		detectedLlama  = false
 		detectedMarker = "<__media__>"
 		detectedVision = true
 		detectedAudio  = false
 		gotHTTPResp    = false
 	)
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, propsURLFor(endpoint), nil)
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, propsURLFor(e.endpoint), nil)
 	if err == nil {
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
+		if e.apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+e.apiKey)
 		}
 		if resp, derr := e.http.Do(req); derr == nil {
 			gotHTTPResp = true
@@ -235,9 +396,9 @@ func (e *embedClient) detectProtocol(ctx context.Context, endpoint, apiKey strin
 		}
 	}
 
-	if gotHTTPResp || e.forceLlama {
+	if gotHTTPResp {
 		e.protoMu.Lock()
-		e.protoEndpoint = endpoint
+		e.protoEndpoint = e.endpoint
 		e.protoChecked = true
 		e.llamaProto = detectedLlama
 		e.mediaMarker = detectedMarker
@@ -248,44 +409,17 @@ func (e *embedClient) detectProtocol(ctx context.Context, endpoint, apiKey strin
 	return detectedLlama, detectedMarker, detectedVision, detectedAudio
 }
 
-func wrapWeMMTextPrompt(text string) string {
-	trimmed := strings.TrimSpace(text)
-	if strings.HasPrefix(trimmed, "<|im_start|>") {
-		return trimmed
-	}
-	return "<|im_start|>user\n" + trimmed + "<|im_end|>"
-}
-
-// probeResult reports OpenAI-compatible endpoint reachability, auth validity, and latency.
-type probeResult struct {
-	Healthy   bool
-	ModelName string
-	LatencyMs int64
-	Error     string
-}
-
-// Probe checks reachability and Bearer API Key authentication against the configured
-// OpenAI-compatible embedding endpoint (`/v1/models` with automatic `/v1/embeddings` fallback
-// when `/models` is unsupported or when an API Key must be verified on `/embeddings`).
-func (e *embedClient) Probe(ctx context.Context) probeResult {
+func (e *cloudEmbedAdapter) Probe(ctx context.Context) probeResult {
 	return e.probe(ctx, false)
 }
 
-// ProbeWithAuthCheck checks connectivity and actively verifies the Bearer API Key against
-// `/v1/embeddings` when an API Key is configured (catching proxies that skip auth on `/models`).
-func (e *embedClient) ProbeWithAuthCheck(ctx context.Context) probeResult {
+func (e *cloudEmbedAdapter) ProbeWithAuthCheck(ctx context.Context) probeResult {
 	return e.probe(ctx, e != nil && e.apiKey != "")
 }
 
-func (e *embedClient) probe(ctx context.Context, verifyEmbedAuth bool) probeResult {
-	if e == nil {
-		return probeResult{Error: "未配置多模态向量服务地址"}
-	}
-	if e.probeFn != nil {
-		return e.probeFn(ctx, verifyEmbedAuth)
-	}
-	if e.endpoint == "" {
-		return probeResult{Error: "未配置多模态向量服务地址"}
+func (e *cloudEmbedAdapter) probe(ctx context.Context, verifyEmbedAuth bool) probeResult {
+	if e == nil || e.endpoint == "" {
+		return probeResult{Error: "未配置云端模型地址"}
 	}
 	pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -327,11 +461,9 @@ func (e *embedClient) probe(ctx context.Context, verifyEmbedAuth bool) probeResu
 		}
 	}
 
-	// Fallback to a lightweight `/v1/embeddings` ping when `/models` is not implemented (404/405),
-	// or when explicitly verifying API Key auth during "保存并测试连接".
 	if (!modelsOK && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed)) || (modelsOK && verifyEmbedAuth) {
 		t1 := time.Now()
-		_, status, eerr := e.doEmbed(pctx, map[string]any{
+		_, status, eerr := doHTTPEmbed(pctx, e.http, e.endpoint, e.apiKey, e.dimensions, map[string]any{
 			"model": e.model,
 			"input": []string{"ping"},
 		})
@@ -365,113 +497,38 @@ func (e *embedClient) probe(ctx context.Context, verifyEmbedAuth bool) probeResu
 	}
 }
 
-type embedResponse struct {
-	Data []struct {
-		Index     *int      `json:"index"`
-		Embedding []float64 `json:"embedding"`
-	} `json:"data"`
+func (e *cloudEmbedAdapter) FilterAssetModalities(ctx context.Context, requested []string) []string {
+	isLlama, _, _, audioOK := e.detectProtocol(ctx)
+	if !isLlama {
+		return requested
+	}
+	return filterNonAudioVideoModalities(requested, audioOK)
 }
 
-func (e *embedClient) doEmbed(ctx context.Context, payload map[string]any) ([][]float64, int, error) {
-	endpoint, apiKey, err := e.resolveTarget(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURLFor(endpoint, "embeddings"), bytes.NewReader(body))
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := e.http.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, resp.StatusCode, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, resp.StatusCode, fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(raw)), 220))
-	}
-	var er embedResponse
-	if err := json.Unmarshal(raw, &er); err != nil {
-		return nil, resp.StatusCode, err
-	}
-	out := make([][]float64, len(er.Data))
-	seen := make([]bool, len(er.Data))
-	for i, item := range er.Data {
-		idx := i
-		if item.Index != nil {
-			idx = *item.Index
-			if idx < 0 || idx >= len(out) {
-				return nil, resp.StatusCode, fmt.Errorf("向量响应 index 越界: got %d (batch=%d)", idx, len(out))
-			}
-			if seen[idx] {
-				return nil, resp.StatusCode, fmt.Errorf("向量响应存在重复 index: %d", idx)
-			}
-		}
-		if len(item.Embedding) < e.dimensions {
-			return nil, resp.StatusCode, fmt.Errorf("向量维度不足: 模型返回 %d 维，但当前配置要求 %d 维", len(item.Embedding), e.dimensions)
-		}
-		norm := normalizeVec(item.Embedding, e.dimensions)
-		if len(norm) != e.dimensions {
-			return nil, resp.StatusCode, fmt.Errorf("向量维度不匹配: got %d want %d", len(norm), e.dimensions)
-		}
-		seen[idx] = true
-		out[idx] = norm
-	}
-	return out, resp.StatusCode, nil
+func (e *cloudEmbedAdapter) MediaConcurrency() int {
+	return cloudMediaConcurrency
 }
 
-// EmbedTexts encodes one or more texts into L2-normalized vectors of length e.dimensions.
-// WeMM-Embedding-Omni-3B has cos(input, messages) == 1.000000 and supports native MRL `dimensions`.
-// If a third-party server rejects `dimensions` with HTTP 400 (e.g. Qwen3-VL without MRL flag),
-// it automatically retries without `dimensions` and slices+normalizes client-side.
-func (e *embedClient) EmbedTexts(ctx context.Context, texts []string) ([][]float64, error) {
+func (e *cloudEmbedAdapter) EmbedTexts(ctx context.Context, texts []string) ([][]float64, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
-	endpoint, apiKey, err := e.resolveTarget(ctx)
-	if err != nil {
-		return nil, err
+	if e == nil || e.endpoint == "" {
+		return nil, errors.New("未配置云端模型地址")
 	}
-	isLlama, _, _, _ := e.detectProtocol(ctx, endpoint, apiKey)
+	isLlama, _, _, _ := e.detectProtocol(ctx)
 	if isLlama {
-		wrapped := make([]string, len(texts))
-		for i, t := range texts {
-			wrapped[i] = wrapWeMMTextPrompt(t)
-		}
-		payload := map[string]any{
-			"model": e.model,
-			"input": wrapped,
-		}
-		vecs, _, err := e.doEmbed(ctx, payload)
-		if err != nil {
-			return nil, err
-		}
-		if len(vecs) != len(texts) {
-			return nil, fmt.Errorf("向量数量不匹配: got %d want %d", len(vecs), len(texts))
-		}
-		return vecs, nil
+		return doLlamaTextEmbed(ctx, e.http, e.endpoint, e.apiKey, e.model, e.dimensions, texts)
 	}
-
 	payload := map[string]any{
 		"model":      e.model,
 		"dimensions": e.dimensions,
 		"input":      texts,
 	}
-	vecs, status, err := e.doEmbed(ctx, payload)
+	vecs, status, err := doHTTPEmbed(ctx, e.http, e.endpoint, e.apiKey, e.dimensions, payload)
 	if err != nil && status == http.StatusBadRequest {
 		delete(payload, "dimensions")
-		vecs, _, err = e.doEmbed(ctx, payload)
+		vecs, _, err = doHTTPEmbed(ctx, e.http, e.endpoint, e.apiKey, e.dimensions, payload)
 	}
 	if err != nil {
 		return nil, err
@@ -482,8 +539,7 @@ func (e *embedClient) EmbedTexts(ctx context.Context, texts []string) ([][]float
 	return vecs, nil
 }
 
-// EmbedText encodes a single text query or passage.
-func (e *embedClient) EmbedText(ctx context.Context, text string) ([]float64, error) {
+func (e *cloudEmbedAdapter) EmbedText(ctx context.Context, text string) ([]float64, error) {
 	vecs, err := e.EmbedTexts(ctx, []string{text})
 	if err != nil {
 		return nil, err
@@ -491,60 +547,46 @@ func (e *embedClient) EmbedText(ctx context.Context, text string) ([]float64, er
 	return vecs[0], nil
 }
 
-// EmbedImageFile loads, validates size/pixel limits, resizes (<=768px JPEG q=80), and encodes an image file with optional fused text.
-func (e *embedClient) EmbedImageFile(ctx context.Context, imgPath string, fusedText string) ([]float64, error) {
-	st, err := os.Stat(imgPath)
-	if err != nil {
-		return nil, err
-	}
-	if st.IsDir() || st.Size() <= 0 || st.Size() > maxImageEmbedBytes {
-		return nil, fmt.Errorf("图片文件体积超出索引阈值 (%d bytes)", st.Size())
-	}
-	raw, err := os.ReadFile(imgPath)
+func (e *cloudEmbedAdapter) EmbedTextBatchStream(
+	ctx context.Context,
+	items []textBatchItem,
+	onBatch func(encoded []encodedTextItem, batchLen int) error,
+) (string, error) {
+	return runTextBatchStream(ctx, cloudTextBatchSize, items, e.EmbedTexts, e.EmbedText, onBatch)
+}
+
+func (e *cloudEmbedAdapter) EmbedImageFile(ctx context.Context, imgPath, fusedText string) ([]float64, error) {
+	raw, err := readValidatedImageFile(imgPath)
 	if err != nil {
 		return nil, err
 	}
 	return e.EmbedImageBytes(ctx, raw, fusedText)
 }
 
-// EmbedImageBytes resizes raw image bytes in pure Go and encodes them via either
-// llama-server/Unsloth multimodal array input or remote OpenAI/vLLM `messages`.
-func (e *embedClient) EmbedImageBytes(ctx context.Context, raw []byte, fusedText string) ([]float64, error) {
+func (e *cloudEmbedAdapter) EmbedAssetImage(ctx context.Context, imgPath, contextHint string) ([]float64, error) {
+	isLlama, _, _, _ := e.detectProtocol(ctx)
+	fused := ""
+	if isLlama {
+		fused = truncateRunes(strings.TrimSpace(contextHint), 160)
+	}
+	return e.EmbedImageFile(ctx, imgPath, fused)
+}
+
+func (e *cloudEmbedAdapter) EmbedImageBytes(ctx context.Context, raw []byte, fusedText string) ([]float64, error) {
+	if e == nil || e.endpoint == "" {
+		return nil, errors.New("未配置云端模型地址")
+	}
 	jpegBytes, mimeType, err := prepareImageForEmbed(raw)
 	if err != nil {
 		return nil, err
 	}
-	endpoint, apiKey, err := e.resolveTarget(ctx)
-	if err != nil {
-		return nil, err
-	}
-	isLlama, marker, visionOK, _ := e.detectProtocol(ctx, endpoint, apiKey)
+	isLlama, marker, visionOK, _ := e.detectProtocol(ctx)
 	if isLlama {
 		if !visionOK {
 			return nil, errModalityUnsupported
 		}
-		prompt := "<|im_start|>user\n<|vision_start|>" + marker + "<|vision_end|>"
-		if trimmed := strings.TrimSpace(fusedText); trimmed != "" {
-			prompt += "\n" + trimmed
-		}
-		prompt += "<|im_end|>"
-		payload := map[string]any{
-			"model": e.model,
-			"input": []map[string]any{{
-				"prompt_string":   prompt,
-				"multimodal_data": []string{base64.StdEncoding.EncodeToString(jpegBytes)},
-			}},
-		}
-		vecs, _, err := e.doEmbed(ctx, payload)
-		if err != nil {
-			return nil, err
-		}
-		if len(vecs) == 0 {
-			return nil, errors.New("图片向量返回为空")
-		}
-		return vecs[0], nil
+		return doLlamaImageEmbed(ctx, e.http, e.endpoint, e.apiKey, e.model, e.dimensions, marker, jpegBytes, fusedText)
 	}
-
 	dataURI := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(jpegBytes)
 	content := []map[string]any{
 		{"type": "image_url", "image_url": map[string]any{"url": dataURI}},
@@ -555,9 +597,9 @@ func (e *embedClient) EmbedImageBytes(ctx context.Context, raw []byte, fusedText
 	return e.embedMessages(ctx, content)
 }
 
-// EmbedAudioWAV encodes a WeCom `.silk.wav` (8 kHz or 16 kHz) voice file directly without ASR or resampling.
-func (e *embedClient) EmbedAudioWAV(ctx context.Context, wavPath string) ([]float64, error) {
-	if !e.SupportsAudio(ctx) {
+func (e *cloudEmbedAdapter) EmbedAudioWAV(ctx context.Context, wavPath string) ([]float64, error) {
+	isLlama, _, _, audioOK := e.detectProtocol(ctx)
+	if isLlama && !audioOK {
 		return nil, errModalityUnsupported
 	}
 	st, err := os.Stat(wavPath)
@@ -581,11 +623,8 @@ func (e *embedClient) EmbedAudioWAV(ctx context.Context, wavPath string) ([]floa
 	return e.embedMessages(ctx, content)
 }
 
-// EmbedVideoMP4 validates `ftyp` magic bytes (filtering JPEG posters) and encodes a video clip,
-// automatically enabling `use_audio: true` when an MP4 `soun` audio track is detected and falling back
-// cleanly to `use_audio: false` if the decoder reports no audio track.
-func (e *embedClient) EmbedVideoMP4(ctx context.Context, mp4Path string) ([]float64, error) {
-	if e.IsLlamaProto(ctx) {
+func (e *cloudEmbedAdapter) EmbedVideoMP4(ctx context.Context, mp4Path string) ([]float64, error) {
+	if isLlama, _, _, _ := e.detectProtocol(ctx); isLlama {
 		return nil, errModalityUnsupported
 	}
 	st, err := os.Stat(mp4Path)
@@ -619,12 +658,11 @@ func (e *embedClient) EmbedVideoMP4(ctx context.Context, mp4Path string) ([]floa
 				}},
 			},
 		}
-		vecs, status, err := e.doEmbed(ctx, payload)
+		vecs, status, err := doHTTPEmbed(ctx, e.http, e.endpoint, e.apiKey, e.dimensions, payload)
 		if err != nil && status == http.StatusBadRequest {
-			// Retry once without dimensions only if not an audio decoder error.
 			if !strings.Contains(strings.ToLower(err.Error()), "audio") && !strings.Contains(strings.ToLower(err.Error()), "decoder") {
 				delete(payload, "dimensions")
-				vecs, status, err = e.doEmbed(ctx, payload)
+				vecs, status, err = doHTTPEmbed(ctx, e.http, e.endpoint, e.apiKey, e.dimensions, payload)
 			}
 		}
 		if err != nil {
@@ -643,7 +681,7 @@ func (e *embedClient) EmbedVideoMP4(ctx context.Context, mp4Path string) ([]floa
 	return vec, err
 }
 
-func (e *embedClient) embedMessages(ctx context.Context, content []map[string]any) ([]float64, error) {
+func (e *cloudEmbedAdapter) embedMessages(ctx context.Context, content []map[string]any) ([]float64, error) {
 	payload := map[string]any{
 		"model":      e.model,
 		"dimensions": e.dimensions,
@@ -651,10 +689,10 @@ func (e *embedClient) embedMessages(ctx context.Context, content []map[string]an
 			{"role": "user", "content": content},
 		},
 	}
-	vecs, status, err := e.doEmbed(ctx, payload)
+	vecs, status, err := doHTTPEmbed(ctx, e.http, e.endpoint, e.apiKey, e.dimensions, payload)
 	if err != nil && status == http.StatusBadRequest {
 		delete(payload, "dimensions")
-		vecs, _, err = e.doEmbed(ctx, payload)
+		vecs, _, err = doHTTPEmbed(ctx, e.http, e.endpoint, e.apiKey, e.dimensions, payload)
 	}
 	if err != nil {
 		return nil, err
@@ -665,7 +703,188 @@ func (e *embedClient) embedMessages(ctx context.Context, content []map[string]an
 	return vecs[0], nil
 }
 
-// isValidMP4Bytes verifies ISO BMFF `ftyp` magic bytes at offset 4..8 (rejecting JPEG posters).
+// --- Shared Internal Wire & Media Preparation Helpers ---
+
+func normalizeEmbedEndpoint(raw string) string {
+	ep := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if ep == "" {
+		return ""
+	}
+	if strings.HasSuffix(strings.ToLower(ep), "/embeddings") {
+		ep = strings.TrimRight(ep[:len(ep)-len("/embeddings")], "/")
+	}
+	return ep
+}
+
+func apiURLFor(endpoint, resource string) string {
+	base := strings.TrimRight(endpoint, "/")
+	if parsed, err := url.Parse(base); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		if strings.Trim(parsed.Path, "/") != "" {
+			return base + "/" + resource
+		}
+	} else if strings.HasSuffix(strings.ToLower(base), "/v1") {
+		return base + "/" + resource
+	}
+	return base + "/v1/" + resource
+}
+
+func propsURLFor(endpoint string) string {
+	base := strings.TrimRight(endpoint, "/")
+	if strings.HasSuffix(strings.ToLower(base), "/v1") {
+		base = base[:len(base)-3]
+	}
+	return strings.TrimRight(base, "/") + "/props"
+}
+
+func wrapWeMMTextPrompt(text string) string {
+	trimmed := strings.TrimSpace(text)
+	trimmed = truncateRunes(trimmed, 1000)
+	if len(trimmed) > 2800 {
+		trimmed = strings.ToValidUTF8(trimmed[:2800], "")
+	}
+	if strings.HasPrefix(trimmed, "<|im_start|>") {
+		return trimmed
+	}
+	return "<|im_start|>user\n" + trimmed + "<|im_end|>"
+}
+
+type embedResponse struct {
+	Data []struct {
+		Index     *int      `json:"index"`
+		Embedding []float64 `json:"embedding"`
+	} `json:"data"`
+}
+
+func doLlamaTextEmbed(
+	ctx context.Context,
+	httpClient *http.Client,
+	endpoint, apiKey, model string,
+	dimensions int,
+	texts []string,
+) ([][]float64, error) {
+	wrapped := make([]string, len(texts))
+	for i, t := range texts {
+		wrapped[i] = wrapWeMMTextPrompt(t)
+	}
+	vecs, _, err := doHTTPEmbed(ctx, httpClient, endpoint, apiKey, dimensions, map[string]any{
+		"model": model,
+		"input": wrapped,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) != len(texts) {
+		return nil, fmt.Errorf("向量数量不匹配: got %d want %d", len(vecs), len(texts))
+	}
+	return vecs, nil
+}
+
+func doLlamaImageEmbed(
+	ctx context.Context,
+	httpClient *http.Client,
+	endpoint, apiKey, model string,
+	dimensions int,
+	marker string,
+	jpegBytes []byte,
+	fusedText string,
+) ([]float64, error) {
+	prompt := "<|im_start|>user\n<|vision_start|>" + marker + "<|vision_end|>"
+	if trimmed := strings.TrimSpace(fusedText); trimmed != "" {
+		prompt += "\n" + trimmed
+	}
+	prompt += "<|im_end|>"
+	vecs, _, err := doHTTPEmbed(ctx, httpClient, endpoint, apiKey, dimensions, map[string]any{
+		"model": model,
+		"input": []map[string]any{{
+			"prompt_string":   prompt,
+			"multimodal_data": []string{base64.StdEncoding.EncodeToString(jpegBytes)},
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) == 0 {
+		return nil, errors.New("图片向量返回为空")
+	}
+	return vecs[0], nil
+}
+
+func doHTTPEmbed(
+	ctx context.Context,
+	httpClient *http.Client,
+	endpoint, apiKey string,
+	dimensions int,
+	payload map[string]any,
+) ([][]float64, int, error) {
+	if endpoint == "" {
+		return nil, 0, errors.New("未配置向量推理地址")
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURLFor(endpoint, "embeddings"), bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, resp.StatusCode, fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(raw)), 220))
+	}
+	var er embedResponse
+	if err := json.Unmarshal(raw, &er); err != nil {
+		return nil, resp.StatusCode, err
+	}
+	out := make([][]float64, len(er.Data))
+	seen := make([]bool, len(er.Data))
+	for i, item := range er.Data {
+		idx := i
+		if item.Index != nil {
+			idx = *item.Index
+			if idx < 0 || idx >= len(out) {
+				return nil, resp.StatusCode, fmt.Errorf("向量响应 index 越界: got %d (batch=%d)", idx, len(out))
+			}
+		}
+		if seen[idx] {
+			return nil, resp.StatusCode, fmt.Errorf("向量响应包含重复 index: %d", idx)
+		}
+		if len(item.Embedding) < dimensions {
+			return nil, resp.StatusCode, fmt.Errorf("向量维度不足: got %d, want >= %d", len(item.Embedding), dimensions)
+		}
+		seen[idx] = true
+		out[idx] = normalizeVec(item.Embedding, dimensions)
+	}
+	for i, v := range out {
+		if len(v) == 0 {
+			return nil, resp.StatusCode, fmt.Errorf("向量响应缺少 index=%d", i)
+		}
+	}
+	return out, resp.StatusCode, nil
+}
+
+func readValidatedImageFile(imgPath string) ([]byte, error) {
+	st, err := os.Stat(imgPath)
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() || st.Size() <= 0 || st.Size() > maxImageEmbedBytes {
+		return nil, fmt.Errorf("图片文件体积超出索引阈值 (%d bytes)", st.Size())
+	}
+	return os.ReadFile(imgPath)
+}
+
 func isValidMP4Bytes(raw []byte) bool {
 	if len(raw) < 12 {
 		return false
@@ -673,12 +892,10 @@ func isValidMP4Bytes(raw []byte) bool {
 	return string(raw[4:8]) == "ftyp"
 }
 
-// mp4HasAudioTrack performs a fast zero-dependency check for an MP4 audio handler atom (`soun` / `mp4a`).
 func mp4HasAudioTrack(raw []byte) bool {
 	return bytes.Contains(raw, []byte("soun")) || bytes.Contains(raw, []byte("mp4a"))
 }
 
-// prepareImageForEmbed decodes PNG/JPEG/GIF/WebP in pure Go with decompression-bomb bounds, shrinks long edge to <=768px, and encodes JPEG q=80.
 func prepareImageForEmbed(raw []byte) ([]byte, string, error) {
 	if len(raw) == 0 {
 		return nil, "", errors.New("图片数据为空")
@@ -690,7 +907,6 @@ func prepareImageForEmbed(raw []byte) ([]byte, string, error) {
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		// If it's already a small JPEG/PNG that stdlib didn't decode (rare progressive/CMYK), pass through if <= 1 MiB.
 		if len(raw) <= 1<<20 {
 			if len(raw) >= 3 && raw[0] == 0xff && raw[1] == 0xd8 && raw[2] == 0xff {
 				return raw, "image/jpeg", nil

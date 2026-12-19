@@ -24,9 +24,8 @@ const (
 // KGConfig stores persistent Knowledge Graph & Multimodal Vector settings.
 type KGConfig struct {
 	Enabled           bool   `json:"enabled"`
-	EmbedMode         string `json:"embedMode,omitempty"`       // "local" (managed llama-server + 0.9B GGUF) | "remote" (OpenAI/Unsloth/vLLM endpoint)
-	LocalModelDir     string `json:"localModelDir,omitempty"`   // optional custom offline folder holding language-Q6_K.gguf + mmproj.gguf
-	LocalRecentDays   int    `json:"localRecentDays,omitempty"` // local CPU image recency cap: 0=365d default, -1=all history, >0=days
+	EmbedMode         string `json:"embedMode,omitempty"`     // "local" (managed llama-server + 0.9B GGUF) | "remote" (OpenAI/Unsloth/vLLM endpoint)
+	LocalModelDir     string `json:"localModelDir,omitempty"` // optional custom offline folder holding language-Q4_K_M.gguf + mmproj.gguf
 	Endpoint          string `json:"endpoint"`
 	Model             string `json:"model"`
 	Dimensions        int    `json:"dimensions"`
@@ -34,7 +33,7 @@ type KGConfig struct {
 	EnableMCP         bool   `json:"enableMcp"`
 	MCPPort           int    `json:"mcpPort"`
 	MCPToken          string `json:"mcpToken,omitempty"`
-	AutoSyncMinutes   int    `json:"autoSyncMinutes"` // -1 = disabled, 0 = legacy default (30), 5..1440 = interval in minutes
+	AutoSyncMinutes   int    `json:"autoSyncMinutes"` // -1 = disabled, 0 = default (30), 5..1440 = interval in minutes
 	IndexImages       bool   `json:"indexImages"`
 	IndexAudio        bool   `json:"indexAudio"`
 	IndexVideo        bool   `json:"indexVideo"`
@@ -67,21 +66,12 @@ func NormalizeKGConfig(cfg KGConfig) KGConfig {
 	cfg.EmbedMode = strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
 	cfg.Endpoint = strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
-	if cfg.EmbedMode == "" {
-		if cfg.Endpoint != "" || cfg.APIKey != "" {
-			cfg.EmbedMode = KGEmbedModeRemote
-		} else {
-			cfg.EmbedMode = KGEmbedModeLocal
-		}
-	} else if cfg.EmbedMode != KGEmbedModeLocal {
+	if cfg.EmbedMode == KGEmbedModeRemote {
 		cfg.EmbedMode = KGEmbedModeRemote
+	} else {
+		cfg.EmbedMode = KGEmbedModeLocal
 	}
 	cfg.LocalModelDir = strings.TrimSpace(cfg.LocalModelDir)
-	if cfg.LocalRecentDays < 0 {
-		cfg.LocalRecentDays = -1
-	} else if cfg.LocalRecentDays > 3650 {
-		cfg.LocalRecentDays = 3650
-	}
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	if cfg.Model == "" {
 		cfg.Model = DefaultKGModel

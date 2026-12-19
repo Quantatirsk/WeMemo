@@ -11,6 +11,10 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"wememo/internal/graphalgo"
+	"wememo/internal/redact"
+	"wememo/internal/wecom"
 )
 
 const (
@@ -189,7 +193,8 @@ func loadCleanEpisodes(ctx context.Context, client *relateClient, selfUID, year,
 	for _, r := range metaQR.Rows {
 		cat := strings.ToLower(strings.TrimSpace(asString(r["conv_cat"])))
 		convTitle := asString(r["conv_title"])
-		isBot := asBool(r["is_bot"]) || cat == "app" || cat == "system" || cat == "filehelper" || cat == "wedoc" || isBotConvTitleLocal(convTitle)
+		isBotConv, _ := wecom.ClassifyConversationHygiene(cat, convTitle, "known", 0, 0, 1, 0)
+		isBot := asBool(r["is_bot"]) || isBotConv
 		if isBot {
 			out.NoiseFilteredCount++
 			continue
@@ -198,7 +203,7 @@ func loadCleanEpisodes(ctx context.Context, client *relateClient, selfUID, year,
 			out.NoiseFilteredCount++
 			continue
 		}
-		snip := redactSnippet(asString(r["snippet"]))
+		snip := redact.Snippet(asString(r["snippet"]))
 		msgCnt := asInt(r["msg_count"])
 		if isPhaticEpisode(snip, msgCnt) {
 			out.NoiseFilteredCount++
@@ -276,19 +281,6 @@ func loadCleanEpisodes(ctx context.Context, client *relateClient, selfUID, year,
 	out.Episodes = eps
 	out.Dim = dim
 	return out, nil
-}
-
-func isBotConvTitleLocal(title string) bool {
-	lower := strings.ToLower(strings.TrimSpace(title))
-	if lower == "" {
-		return false
-	}
-	for _, kw := range []string{"提醒", "小助手", "通知", "移动oa", "新版oa", "健康上报", "企业邮箱", "待办", "智能客服", "微盘", "文件传输助手", "微信团队"} {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeScope(scope, selfUID string) string {
@@ -534,7 +526,7 @@ func discoverTopicEvolution(
 		assign, _ = sphericalKMeans(vecs, k, 20)
 	} else {
 		adj := buildGroupBoostedKNNGraph(eps, knnTopK, knnMinCosine, groupEdgeBoost)
-		assign = louvainCluster(n, adj, louvainResolution)
+		assign = graphalgo.Louvain(n, adj, louvainResolution)
 	}
 
 	// Group members by raw community ID.
@@ -899,7 +891,7 @@ func attachDossierAssets(
 		}
 		for _, r := range qr.Rows {
 			uid := asString(r["uid"])
-			if uid == "" || uid == selfUID || isBotExpertRow(uid, asString(r["name"]), "", false) {
+			if uid == "" || uid == selfUID || wecom.IsBotParticipant(uid, asString(r["name"]), "", false) {
 				continue
 			}
 			ti, ok := epToTopic[asString(r["eid"])]
@@ -1065,7 +1057,7 @@ func attachTopicDocs(
 				MsgLID:     asString(r["msg_lid"]),
 				SenderName: asString(r["sender_name"]),
 				TimeText:   FormatUnixBeijing(ts),
-				Snippet:    truncateRunes(redactSnippet(asString(r["snippet"])), 120),
+				Snippet:    truncateRunes(redact.Snippet(asString(r["snippet"])), 120),
 				LocalPath:  localPath,
 				MediaURL:   mediaURL,
 				Score:      math.Round(boosted*1000) / 1000,
@@ -1166,7 +1158,7 @@ func attachTopicImages(
 				MsgLID:     asString(r["msg_lid"]),
 				SenderName: asString(r["sender_name"]),
 				TimeText:   FormatUnixBeijing(ts),
-				Context:    truncateRunes(redactSnippet(asString(r["ctx"])), 80),
+				Context:    truncateRunes(redact.Snippet(asString(r["ctx"])), 80),
 				LocalPath:  localPath,
 				MediaURL:   mediaURL,
 				Score:      math.Round(boosted*1000) / 1000,
@@ -1270,7 +1262,7 @@ func attachTopicAudioVideo(
 func queryTopicDossier(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	ds DataSource,
 	selfUID string,
 	req TopicDossierReq,
@@ -1325,24 +1317,10 @@ func queryTopicDossier(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		runEpSearch := func(useInlineSelf bool, pool int) *queryResult {
-			cypher, params := buildTopicDossierEpisodeCypher(scope, selfUID, year, useInlineSelf, qVec, ftQuery, limit, pool)
-			if cypher == "" {
-				return nil
-			}
-			qr, _ := client.Query(ctx, cypher, params)
-			return qr
-		}
-
 		pool := max(120, limit*8)
-		if scope == "ego" && selfUID != "" {
-			epQR = runEpSearch(true, pool)
-			// Graceful fallback if e.has_self has not been backfilled yet on an un-migrated store.
-			if epQR == nil || len(epQR.Rows) == 0 {
-				epQR = runEpSearch(false, max(220, pool))
-			}
-		} else {
-			epQR = runEpSearch(false, pool)
+		cypher, params := buildTopicDossierEpisodeCypher(scope, selfUID, year, qVec, ftQuery, limit, pool)
+		if cypher != "" {
+			epQR, _ = client.Query(ctx, cypher, params)
 		}
 	}()
 
@@ -1439,7 +1417,7 @@ func queryTopicDossier(
 				ConvTitle: asString(r["conv_title"]),
 				MsgLID:    asString(r["msg_lid"]),
 				TimeText:  FormatUnixBeijing(ts),
-				Snippet:   redactSnippet(asString(r["snippet"])),
+				Snippet:   redact.Snippet(asString(r["snippet"])),
 				Score:     math.Round(s*1000) / 1000,
 			})
 		}
@@ -1498,7 +1476,7 @@ func queryTopicDossier(
 				MsgLID:     asString(r["msg_lid"]),
 				SenderName: asString(r["sender_name"]),
 				TimeText:   FormatUnixBeijing(asInt64(r["ts"])),
-				Snippet:    truncateRunes(redactSnippet(asString(r["snippet"])), 140),
+				Snippet:    truncateRunes(redact.Snippet(asString(r["snippet"])), 140),
 				LocalPath:  localPath,
 				MediaURL:   mediaURL,
 				Score:      math.Round(s*1000) / 1000,
@@ -1533,7 +1511,7 @@ func queryTopicDossier(
 				MsgLID:     asString(r["msg_lid"]),
 				SenderName: asString(r["sender_name"]),
 				TimeText:   FormatUnixBeijing(asInt64(r["ts"])),
-				Context:    truncateRunes(redactSnippet(asString(r["ctx"])), 80),
+				Context:    truncateRunes(redact.Snippet(asString(r["ctx"])), 80),
 				LocalPath:  localPath,
 				MediaURL:   mediaURL,
 				Score:      math.Round(asFloat64(r["score"])*1000) / 1000,
@@ -1874,7 +1852,6 @@ func refineDossierLabelFromAssets(d *TopicDossier) {
 
 func buildTopicDossierEpisodeCypher(
 	scope, selfUID, year string,
-	useInlineSelf bool,
 	qVec []float64,
 	ftQuery string,
 	limit, pool int,
@@ -1884,14 +1861,9 @@ func buildTopicDossierEpisodeCypher(
 	vecWhere := ""
 	var outerConds []string
 	if scope == "ego" && selfUID != "" {
-		if useInlineSelf {
-			vecWhere = "WHERE e.has_self = true"
-			if ftQuery != "" {
-				outerConds = append(outerConds, "e.has_self = true")
-			}
-		} else {
-			matchHead = "MATCH (:Person {uid: $suid})-[:PARTICIPATED_IN]->(e:Episode)"
-			params["suid"] = selfUID
+		vecWhere = "WHERE e.has_self = true"
+		if ftQuery != "" {
+			outerConds = append(outerConds, "e.has_self = true")
 		}
 	}
 	if year != "" {

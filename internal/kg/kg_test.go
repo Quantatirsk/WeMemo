@@ -22,7 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"wememo/internal/graphalgo"
 	"wememo/internal/platform"
+	"wememo/internal/redact"
 )
 
 func TestTokenizeLexicalAndFulltextQuery(t *testing.T) {
@@ -464,7 +466,7 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Intelligence failed: %v", err)
 	}
-	if !intel.Ready || intel.AnalyzedEpisodes < 2 || len(intel.Topics) == 0 {
+	if !intel.Ready || intel.AnalyzedEpisodes < 1 || len(intel.Topics) == 0 {
 		t.Fatalf("expected ready v2 intelligence with topics, got %+v", intel)
 	}
 	if !intel.ArchetypesAvailable || len(intel.Archetypes) != 6 {
@@ -559,8 +561,8 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 
 func TestV2TopicDiscoveryArchetypesLouvainAndRedaction(t *testing.T) {
 	// 1. Secret & HTML redaction check
-	if got := redactSnippet("API key is sk-proj1234567890abcdef1234 and <div>hello</div>"); strings.Contains(got, "sk-proj") || strings.Contains(got, "<div>") {
-		t.Fatalf("redactSnippet leaked secret or HTML: %q", got)
+	if got := redact.Snippet("API key is sk-proj1234567890abcdef1234 and <div>hello</div>"); strings.Contains(got, "sk-proj") || strings.Contains(got, "<div>") {
+		t.Fatalf("redact.Snippet leaked secret or HTML: %q", got)
 	}
 
 	// 2. RelateDB cosine convention round-trip check
@@ -615,11 +617,11 @@ func TestV2TopicDiscoveryArchetypesLouvainAndRedaction(t *testing.T) {
 		{{To: 3, W: 5}, {To: 5, W: 5}},
 		{{To: 3, W: 5}, {To: 4, W: 5}},
 	}
-	comms := louvainCluster(6, adj, 0.85)
+	comms := graphalgo.Louvain(6, adj, 0.85)
 	if comms[0] != comms[1] || comms[4] != comms[5] || comms[0] == comms[5] {
 		t.Fatalf("expected 2 clean Louvain communities, got %v", comms)
 	}
-	bc := brandesBetweenness(6, adj)
+	bc := graphalgo.BrandesBetweenness(6, adj)
 	if bc[2] <= bc[0] || bc[3] <= bc[5] {
 		t.Fatalf("expected bridge nodes 2 & 3 to hold highest Brandes betweenness, got %v", bc)
 	}
@@ -637,6 +639,46 @@ func TestNormalizeAutoSyncMinutes(t *testing.T) {
 	}
 	if got := platform.NormalizeKGConfig(platform.KGConfig{AutoSyncMinutes: 60}).AutoSyncMinutes; got != 60 {
 		t.Fatalf("valid AutoSyncMinutes = %d, want 60", got)
+	}
+
+	var tr workloadETATracker
+	tr.setPlan(1008, 0, 0, 0, 0)
+	t0 := time.Now()
+	tr.advance(t0, 8)
+	if got := tr.etaText(t0); got != "" {
+		t.Fatalf("expected empty ETA on baseline cold-boot batch, got %q", got)
+	}
+	// 100 more text items in 2.5s => 40 units/s => 900 remaining / 40 = 22.5s => rounded to 25s.
+	tr.advance(t0.Add(2500*time.Millisecond), 100)
+	if got := tr.etaText(t0.Add(2500 * time.Millisecond)); got != "预计约剩 25 秒" {
+		t.Fatalf("unexpected short ETA: %q", got)
+	}
+	// Multi-modality upfront weighting: 108 text episodes + 200 upcoming slow images (108 + 200*6.5 = 1408 units).
+	var multi workloadETATracker
+	multi.setPlan(108, 0, 0, 200, 0)
+	multi.advance(t0, 8)
+	multi.advance(t0.Add(2500*time.Millisecond), 100) // 40 units/s; remaining = 1300 image units => 32.5s -> 35s
+	if got := multi.etaText(t0.Add(2500 * time.Millisecond)); got != "预计约剩 35 秒" {
+		t.Fatalf("expected upfront vision weight in total ETA, got %q", got)
+	}
+	// Sliding window adaptation: after 25s of slower 10 units/s throughput, old 40 units/s anchor is pruned.
+	var win workloadETATracker
+	win.setPlan(2000, 0, 0, 0, 0)
+	win.advance(t0, 10)
+	win.advance(t0.Add(3*time.Second), 120) // 40 units/s early burst
+	for sec := 4; sec <= 28; sec++ {
+		win.advance(t0.Add(time.Duration(sec)*time.Second), 10) // drops to 10 units/s
+		_ = win.etaText(t0.Add(time.Duration(sec) * time.Second))
+	}
+	// Remaining at t=28s: 2000 - (10 + 120 + 25*10) = 1620 units @ 10 units/s => ~162s (~3 分钟), NOT ~40s!
+	if got := win.etaText(t0.Add(28 * time.Second)); got != "预计约剩 3 分钟" {
+		t.Fatalf("expected 15s sliding window to adapt to 10 units/s (~3 分钟), got %q", got)
+	}
+	if got := formatTotalETA(840); got != "预计约剩 14 分钟" {
+		t.Fatalf("unexpected minute ETA: %q", got)
+	}
+	if got := formatTotalETA(3900); got != "预计约剩 1 小时 5 分钟" {
+		t.Fatalf("unexpected hour ETA: %q", got)
 	}
 }
 
@@ -811,7 +853,7 @@ func TestEmbedClientOpenAICompatURLAndAPIKeyAuth(t *testing.T) {
 		{"https://api.example.com/v1/", "https://api.example.com/v1/embeddings", "https://api.example.com/v1/models"},
 		{"https://api.example.com/v1/embeddings", "https://api.example.com/v1/embeddings", "https://api.example.com/v1/models"},
 	} {
-		ec := newEmbedClient(Config{Endpoint: tc.raw, Model: "test-emb", Dimensions: 16})
+		ec := newCloudEmbedder(Config{Endpoint: tc.raw, Model: "test-emb", Dimensions: 16})
 		if got := ec.apiURL("embeddings"); got != tc.wantEmb {
 			t.Fatalf("apiURL(embeddings) for %q = %q, want %q", tc.raw, got, tc.wantEmb)
 		}
@@ -840,13 +882,13 @@ func TestEmbedClientOpenAICompatURLAndAPIKeyAuth(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	badClient := newEmbedClient(Config{Endpoint: srv.URL + "/v1", Model: "wemm-omni", Dimensions: 16, APIKey: "sk-wrong"})
+	badClient := newCloudEmbedder(Config{Endpoint: srv.URL + "/v1", Model: "wemm-omni", Dimensions: 16, APIKey: "sk-wrong"})
 	badRes := badClient.ProbeWithAuthCheck(context.Background())
 	if badRes.Healthy || !strings.Contains(badRes.Error, "401") {
 		t.Fatalf("expected 401 auth failure for wrong API key, got %+v", badRes)
 	}
 
-	goodClient := newEmbedClient(Config{Endpoint: srv.URL + "/v1", Model: "wemm-omni", Dimensions: 16, APIKey: wantKey})
+	goodClient := newCloudEmbedder(Config{Endpoint: srv.URL + "/v1", Model: "wemm-omni", Dimensions: 16, APIKey: wantKey})
 	goodRes := goodClient.ProbeWithAuthCheck(context.Background())
 	if !goodRes.Healthy {
 		t.Fatalf("expected valid API key to pass ProbeWithAuthCheck, got %+v", goodRes)
@@ -868,7 +910,7 @@ func TestEmbedClientOpenAICompatURLAndAPIKeyAuth(t *testing.T) {
 	}))
 	defer srvNoModels.Close()
 
-	fbClient := newEmbedClient(Config{Endpoint: srvNoModels.URL + "/v1", Model: "wemm-omni", Dimensions: 16, APIKey: wantKey})
+	fbClient := newCloudEmbedder(Config{Endpoint: srvNoModels.URL + "/v1", Model: "wemm-omni", Dimensions: 16, APIKey: wantKey})
 	fbRes := fbClient.ProbeWithAuthCheck(context.Background())
 	if !fbRes.Healthy {
 		t.Fatalf("expected /v1/embeddings fallback probe to pass when /v1/models returns 404, got %+v", fbRes)
@@ -888,7 +930,7 @@ func TestEmbedderNonV1ProvidersAndBatchValidation(t *testing.T) {
 		{"https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4/embeddings"},
 	}
 	for _, tc := range cases {
-		c := newEmbedClient(Config{Endpoint: tc.in, Model: "m", Dimensions: 16})
+		c := newCloudEmbedder(Config{Endpoint: tc.in, Model: "m", Dimensions: 16})
 		if got := c.apiURL("embeddings"); got != tc.want {
 			t.Fatalf("apiURL(%q) = %q, want %q", tc.in, got, tc.want)
 		}
@@ -922,7 +964,7 @@ func TestEmbedderNonV1ProvidersAndBatchValidation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newEmbedClient(Config{Endpoint: srv.URL, Model: "m", Dimensions: 16})
+	c := newCloudEmbedder(Config{Endpoint: srv.URL, Model: "m", Dimensions: 16})
 	vecs, err := c.EmbedTexts(context.Background(), []string{"a", "b"})
 	if err != nil || len(vecs) != 2 || len(vecs[0]) != 16 || len(vecs[1]) != 16 {
 		t.Fatalf("omit_index failed: err=%v len=%d", err, len(vecs))
@@ -1032,7 +1074,7 @@ func TestTopicDossierCypherEgoFilterAndOfflineAnchors(t *testing.T) {
 	qVec := []float64{0.6, 0.8}
 
 	// 1. Ego inline filter must include WHERE keyword
-	cypherEgo, paramsEgo := buildTopicDossierEpisodeCypher("ego", "10001", "2026", true, qVec, "审计", 20, 160)
+	cypherEgo, paramsEgo := buildTopicDossierEpisodeCypher("ego", "10001", "2026", qVec, "审计", 20, 160)
 	if !strings.Contains(cypherEgo, "FOR $qv WHERE e.has_self = true LIMIT") {
 		t.Fatalf("missing WHERE in ego inline vector search: %s", cypherEgo)
 	}
@@ -1041,7 +1083,7 @@ func TestTopicDossierCypherEgoFilterAndOfflineAnchors(t *testing.T) {
 	}
 
 	// 2. Month filter (YYYY-MM) with scope="all" must include WHERE e.ym = $ym
-	cypherYM, paramsYM := buildTopicDossierEpisodeCypher("all", "", "2026-03", false, qVec, "", 20, 160)
+	cypherYM, paramsYM := buildTopicDossierEpisodeCypher("all", "", "2026-03", qVec, "", 20, 160)
 	if !strings.Contains(cypherYM, "FOR $qv WHERE e.ym = $ym LIMIT") || paramsYM["ym"] != "2026-03" {
 		t.Fatalf("missing WHERE in YYYY-MM inline vector search: %s (params=%v)", cypherYM, paramsYM)
 	}
@@ -1139,12 +1181,13 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ec := newEmbedClient(Config{Endpoint: srv.URL, Dimensions: 512})
-	if !ec.IsLlamaProto(context.Background()) {
-		t.Fatal("expected /props media_marker to auto-detect llama-server protocol")
+	ec := newCloudEmbedder(Config{Endpoint: srv.URL, Dimensions: 512})
+	filteredMods := ec.FilterAssetModalities(context.Background(), []string{"image", "audio", "video", "file"})
+	if len(filteredMods) != 2 || filteredMods[0] != "image" || filteredMods[1] != "file" {
+		t.Fatalf("expected /props llama protocol to filter out audio/video modalities, got %v", filteredMods)
 	}
-	if ec.SupportsAudio(context.Background()) {
-		t.Fatal("expected audio to be reported unsupported when modalities.audio=false")
+	if _, aerr := ec.EmbedAudioWAV(context.Background(), "/nonexistent.wav"); !errors.Is(aerr, errModalityUnsupported) {
+		t.Fatalf("expected errModalityUnsupported for audio when modalities.audio=false, got %v", aerr)
 	}
 
 	tVec, err := ec.EmbedText(context.Background(), "审计整改清单")
@@ -1192,8 +1235,11 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 		t.Fatalf("resumed file mismatch: err=%v len=%d want=%d", err, len(gotBytes), len(payload))
 	}
 
-	// Verify DeleteLocalAI deletes only WeMM-0.9B files and preserves unrelated files in shared cache.
+	// Verify DeleteLocalAI deletes only WeMM-0.9B files and preserves unrelated files,
+	// strictly isolated from any real host HF/ModelScope cache.
 	fakeRoot := t.TempDir()
+	t.Setenv("HF_HUB_CACHE", filepath.Join(fakeRoot, "isolated-hf-hub"))
+	t.Setenv("MODELSCOPE_CACHE", filepath.Join(fakeRoot, "isolated-ms-hub"))
 	fakeRT := filepath.Join(fakeRoot, "runtime", pinnedLlamaVersion)
 	fakeModelDir := filepath.Join(fakeRoot, "custom-models")
 	_ = os.MkdirAll(fakeRT, 0o755)
@@ -1206,6 +1252,9 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 	}
 	if _, err := os.Stat(fakeRT); !os.IsNotExist(err) {
 		t.Fatal("expected private runtime dir to be removed")
+	}
+	if _, err := os.Stat(filepath.Join(fakeModelDir, localWeMMLangFile)); !os.IsNotExist(err) {
+		t.Fatal("expected target WeMM GGUF in fakeModelDir to be removed")
 	}
 	if _, err := os.Stat(filepath.Join(fakeModelDir, "other-model.gguf")); err != nil {
 		t.Fatal("DeleteLocalAI must not delete unrelated models")
@@ -1241,11 +1290,11 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 		t.Fatalf("expected CPU fallback args (mode=cpu) to include --device none, got mode=%q args=%v", cpuMode, cpuArgs)
 	}
 
-	// 5. Concurrent SetCustomModelDir + Status race test (catches unlocked r.customDir access).
+	// 5. Concurrent SetCustomModelDir + Status + cold EnsureRunning race/deadlock test.
 	runner := newLocalEmbedRunner(t.TempDir(), "")
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
-		wg.Add(2)
+		wg.Add(3)
 		dir := filepath.Join(tmpDir, "dir-"+string(rune('a'+i)))
 		go func(d string) {
 			defer wg.Done()
@@ -1255,16 +1304,24 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 			defer wg.Done()
 			_ = runner.Status(LocalAIInstallProgress{})
 		}()
+		go func() {
+			defer wg.Done()
+			_, _, err := runner.EnsureRunning(context.Background())
+			if err == nil {
+				t.Error("expected error when runtime binary is absent")
+			}
+		}()
 	}
 	wg.Wait()
 
-	// 6. Transient network error in detectProtocol must NOT poison protoChecked cache.
+	// 6. Transient network error on dead endpoint must NOT poison protocol detection cache once endpoint recovers.
 	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := deadSrv.URL
 	deadSrv.Close() // immediately unreachable
-	ecRetry := newEmbedClient(Config{Endpoint: deadURL, Model: "WeMM-0.9B", Dimensions: 512})
-	if isLlama, _, _, _ := ecRetry.detectProtocol(context.Background(), deadURL, ""); isLlama {
-		t.Fatal("expected dead server not to report llama protocol")
+	ecRetry := newCloudEmbedder(Config{Endpoint: deadURL, Model: "WeMM-0.9B", Dimensions: 512})
+	// While unreachable, FilterAssetModalities falls back safely without caching a broken protocol probe.
+	if mods := ecRetry.FilterAssetModalities(context.Background(), []string{"image", "audio"}); len(mods) != 2 {
+		t.Fatalf("expected unreachable server not to permanently drop modalities, got %v", mods)
 	}
 	ecRetry.protoMu.Lock()
 	poisoned := ecRetry.protoChecked
@@ -1294,9 +1351,7 @@ func TestLiveLocalAIInstallAndEmbed(t *testing.T) {
 		t.Fatalf("expected Ready local AI status, got %+v", st)
 	}
 
-	ec := newEmbedClient(Config{Model: "WeMM-Embedding-Omni-0.9B-GGUF", Dimensions: 512})
-	ec.forceLlama = true
-	ec.wakeFn = runner.EnsureRunning
+	ec := newLocalLlamaEmbedder(runner, 512, nil)
 
 	tv, err := ec.EmbedText(ctx, "年度审计整改清单与财务复核报告")
 	if err != nil || len(tv) != 512 {
@@ -1488,5 +1543,317 @@ func TestClearStoreAndVectorSpaceMismatchRebuild(t *testing.T) {
 	stRebuilt := waitIdle()
 	if stRebuilt.State != "ready" || stRebuilt.Counts.EmbeddedEpisodes != 1 || stRebuilt.IndexMismatch || stRebuilt.IndexedEmbedSpec != "remote:model-b:32" {
 		t.Fatalf("unexpected rebuilt status: state=%q counts=%+v mismatch=%v spec=%q", stRebuilt.State, stRebuilt.Counts, stRebuilt.IndexMismatch, stRebuilt.IndexedEmbedSpec)
+	}
+}
+
+func TestSkipLowSemanticEpisodesAndStrictQ4ModelResolution(t *testing.T) {
+	// 1. Verify chatter / placeholder classifier skips low-semantic messages while preserving real work discussions.
+	skipCases := [][]string{
+		{"收到老板，辛苦啦！[抱拳][玫瑰]", "好的李总，我马上看下~", "+1"},
+		{"早上好大家！", "早安[太阳]"},
+		{"在吗王老师？", "发你了请查收"},
+		{"[抱拳][强]", "666"},
+	}
+	for _, tc := range skipCases {
+		if !shouldSkipEpisodeEmbedding(tc) {
+			t.Fatalf("expected chatter episode %v to be skipped from vector embedding", tc)
+		}
+	}
+
+	keepCases := [][]string{
+		{"预算批了"},
+		{"张总批了"},
+		{"收到，下午三点去财务核对预算"},
+		{"接口报错 502 看下"},
+		{"密码是 Admin2026"},
+		{"收到老板", "顺便把离线部署方案发下"},
+	}
+	for _, tc := range keepCases {
+		if shouldSkipEpisodeEmbedding(tc) {
+			t.Fatalf("expected substantive episode %v NOT to be skipped", tc)
+		}
+	}
+
+	// 2. Verify buildEpisodesAndAssets marks pure-media placeholder & chatter episodes EmbedSkip=true
+	// while keeping their Episode graph records and lexical fulltext tokens intact.
+	now := time.Now().Unix()
+	msgs := []SourceMessage{
+		// Window 1: pure media without text -> graph node kept, EmbedSkip = true
+		{LID: 1, ConvLID: 500, ConvTitle: "研发群", SenderUID: 1, SenderName: "张三", Kind: "文件", MediaName: "架构设计V3.pdf", SendTime: now - 3600},
+		// Window 2: multi-person chatter chain -> graph node kept, EmbedSkip = true
+		{LID: 2, ConvLID: 500, ConvTitle: "研发群", SenderUID: 2, SenderName: "李四", Kind: "文本", Text: "收到老板，辛苦啦[抱拳]", SendTime: now - 1800},
+		{LID: 3, ConvLID: 500, ConvTitle: "研发群", SenderUID: 3, SenderName: "王五", Kind: "文本", Text: "好的我马上看下~", SendTime: now - 1780},
+		// Window 3: substantive discussion -> EmbedSkip = false
+		{LID: 4, ConvLID: 500, ConvTitle: "研发群", SenderUID: 1, SenderName: "张三", Kind: "文本", Text: "下周二评审离线 Q4_K_M 量化部署方案", SendTime: now - 600},
+	}
+	eps, _, _, _ := buildEpisodesAndAssets(msgs, 1)
+	if len(eps) != 3 {
+		t.Fatalf("expected all 3 episodes preserved in graph, got %d", len(eps))
+	}
+	if !eps[0].EmbedSkip || eps[0].Snippet != "[多模态媒体消息]" || !strings.Contains(eps[0].LexicalText, tokenizeLexical("架构设计")) {
+		t.Fatalf("expected pure-media episode to skip embedding while retaining lexical filename, got %+v", eps[0])
+	}
+	if !eps[1].EmbedSkip || eps[1].FullText != "" || !strings.Contains(eps[1].Snippet, "收到老板") {
+		t.Fatalf("expected chatter chain episode to skip embedding while retaining snippet, got %+v", eps[1])
+	}
+	if eps[2].EmbedSkip || !strings.Contains(eps[2].FullText, "Q4_K_M") {
+		t.Fatalf("expected substantive episode to keep embedding text, got %+v", eps[2])
+	}
+
+	// 3. Verify strict language-Q4_K_M.gguf model resolution (never falls back to Q6_K).
+	if localWeMMLangFile != "language-Q4_K_M.gguf" {
+		t.Fatalf("expected default local model to be language-Q4_K_M.gguf, got %q", localWeMMLangFile)
+	}
+	isoRoot := t.TempDir()
+	t.Setenv("HF_HUB_CACHE", filepath.Join(isoRoot, "hf-hub"))
+	t.Setenv("MODELSCOPE_CACHE", filepath.Join(isoRoot, "ms-hub"))
+	customDir := filepath.Join(isoRoot, "custom")
+	_ = os.MkdirAll(customDir, 0o755)
+	// Create a >500 MiB sparse Q6_K file: must NOT be accepted.
+	q6File, err := os.Create(filepath.Join(customDir, "language-Q6_K.gguf"))
+	if err != nil {
+		t.Fatalf("create sparse Q6 file: %v", err)
+	}
+	_ = q6File.Truncate(520 << 20)
+	_ = q6File.Close()
+	if _, gotLang, _, _ := resolveLocalModelFiles(isoRoot, customDir); gotLang != "" {
+		t.Fatalf("expected Q6_K to be ignored when Q4_K_M is required, got %q", gotLang)
+	}
+	// Create a >500 MiB sparse Q4_K_M file: must be resolved.
+	q4File, err := os.Create(filepath.Join(customDir, "language-Q4_K_M.gguf"))
+	if err != nil {
+		t.Fatalf("create sparse Q4 file: %v", err)
+	}
+	_ = q4File.Truncate(520 << 20)
+	_ = q4File.Close()
+	if _, gotLang, _, _ := resolveLocalModelFiles(isoRoot, customDir); filepath.Base(gotLang) != "language-Q4_K_M.gguf" {
+		t.Fatalf("expected language-Q4_K_M.gguf to be resolved, got %q", gotLang)
+	}
+}
+
+func TestPauseAndResumeSyncFromBreakpoint(t *testing.T) {
+	if resolveRelateBinary() == "" {
+		t.Skip("relate binary not present in workspace")
+	}
+
+	const testDim = 16
+	firstBatchGate := make(chan struct{})
+	secondBatchEntered := make(chan struct{})
+	var batchCalls atomic.Int64
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": "pause-model"}}})
+		case "/v1/embeddings":
+			var req struct {
+				Input []string `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			n := max(1, len(req.Input))
+			callNum := batchCalls.Add(1)
+			if callNum == 2 {
+				select {
+				case <-secondBatchEntered:
+				default:
+					close(secondBatchEntered)
+				}
+				select {
+				case <-firstBatchGate:
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusRequestTimeout)
+					return
+				}
+			}
+			data := make([]map[string]any, n)
+			for i := 0; i < n; i++ {
+				vec := make([]float64, testDim)
+				vec[0] = 1.0
+				data[i] = map[string]any{"index": i, "embedding": vec}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Now().Unix()
+	var msgs []SourceMessage
+	// Create 20 distinct episodes (> embedTextBatch=16 so batch 1 completes 16 episodes and batch 2 blocks for pause).
+	for i := 0; i < 20; i++ {
+		msgs = append(msgs, SourceMessage{
+			LID:        int64(i + 1),
+			ConvLID:    4001,
+			ConvTitle:  "架构评审群",
+			SenderUID:  10,
+			SenderName: "张三",
+			Kind:       "文本",
+			SendTime:   now - int64((25-i)*1200),
+			Text:       "系统架构设计与离线向量索引性能评审方案批次 " + string(rune('A'+i)),
+		})
+	}
+	ds := &mockDataSource{
+		selfUID: 10,
+		msgs:    msgs,
+	}
+
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.EmbedMode = "remote"
+	cfg.EnableMCP = false
+	cfg.Endpoint = srv.URL
+	cfg.Dimensions = testDim
+
+	mgr := NewManager(ManagerOptions{
+		BaseDir:         filepath.Join(t.TempDir(), "kg_pause_store"),
+		DataSource:      ds,
+		InitialConfig:   cfg,
+		DisableAutoSync: true,
+	})
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	if err := mgr.OpenLive(ctx, "pause_profile"); err != nil {
+		t.Fatalf("OpenLive failed: %v", err)
+	}
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("StartSync failed: %v", err)
+	}
+
+	// Wait until batch 1 (16 episodes) has completed and batch 2 (remaining 4 episodes) is in flight, then pause!
+	select {
+	case <-secondBatchEntered:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for second embedding batch")
+	}
+	mgr.CancelSync()
+
+	deadline := time.Now().Add(8 * time.Second)
+	var stPaused Status
+	for time.Now().Before(deadline) {
+		stPaused = mgr.Status(ctx, false)
+		if !stPaused.Sync.Running && stPaused.Sync.Stage == "paused" {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if stPaused.Sync.Stage != "paused" {
+		t.Fatalf("expected paused stage after CancelSync, got %+v", stPaused.Sync)
+	}
+	if stPaused.Counts.EmbeddedEpisodes != 16 || stPaused.Counts.PendingEpisodes != 4 {
+		t.Fatalf("expected 16 embedded and 4 pending episodes on pause, got %+v", stPaused.Counts)
+	}
+
+	// Unblock gate and resume from breakpoint: only the remaining 4 episodes should be embedded!
+	close(firstBatchGate)
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("resume StartSync failed: %v", err)
+	}
+	var stDone Status
+	for time.Now().Before(deadline) {
+		stDone = mgr.Status(ctx, false)
+		if !stDone.Sync.Running && stDone.Sync.Stage == "done" {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if stDone.Sync.Stage != "done" || stDone.Counts.EmbeddedEpisodes != 20 || stDone.Counts.PendingEpisodes != 0 {
+		t.Fatalf("expected all 20 episodes embedded with 0 pending after resume, got sync=%+v counts=%+v", stDone.Sync, stDone.Counts)
+	}
+}
+
+type memEmbedAdapter struct {
+	dim     int
+	badText string
+	dead    bool
+}
+
+func (m *memEmbedAdapter) Probe(context.Context) probeResult {
+	if m.dead {
+		return probeResult{Error: "unreachable"}
+	}
+	return probeResult{Healthy: true, ModelName: "mem-embed"}
+}
+func (m *memEmbedAdapter) ProbeWithAuthCheck(ctx context.Context) probeResult { return m.Probe(ctx) }
+func (m *memEmbedAdapter) FilterAssetModalities(_ context.Context, req []string) []string {
+	return req
+}
+func (m *memEmbedAdapter) MediaConcurrency() int { return 2 }
+func (m *memEmbedAdapter) EmbedTexts(_ context.Context, texts []string) ([][]float64, error) {
+	if m.dead {
+		return nil, errors.New("connection refused")
+	}
+	out := make([][]float64, len(texts))
+	for i, txt := range texts {
+		if m.badText != "" && txt == m.badText {
+			return nil, errors.New("prompt exceeds context slot")
+		}
+		out[i] = deterministicTestVec(txt, m.dim)
+	}
+	return out, nil
+}
+func (m *memEmbedAdapter) EmbedText(ctx context.Context, text string) ([]float64, error) {
+	vecs, err := m.EmbedTexts(ctx, []string{text})
+	if err != nil {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+func (m *memEmbedAdapter) EmbedTextBatchStream(
+	ctx context.Context,
+	items []textBatchItem,
+	onBatch func(encoded []encodedTextItem, batchLen int) error,
+) (string, error) {
+	return runTextBatchStream(ctx, 4, items, m.EmbedTexts, m.EmbedText, onBatch)
+}
+func (m *memEmbedAdapter) EmbedImageFile(_ context.Context, _, text string) ([]float64, error) {
+	return deterministicTestVec("img:"+text, m.dim), nil
+}
+func (m *memEmbedAdapter) EmbedAssetImage(ctx context.Context, path, hint string) ([]float64, error) {
+	return m.EmbedImageFile(ctx, path, hint)
+}
+func (m *memEmbedAdapter) EmbedImageBytes(_ context.Context, _ []byte, text string) ([]float64, error) {
+	return deterministicTestVec("bytes:"+text, m.dim), nil
+}
+func (m *memEmbedAdapter) EmbedAudioWAV(_ context.Context, path string) ([]float64, error) {
+	return deterministicTestVec("wav:"+path, m.dim), nil
+}
+func (m *memEmbedAdapter) EmbedVideoMP4(_ context.Context, path string) ([]float64, error) {
+	return deterministicTestVec("mp4:"+path, m.dim), nil
+}
+
+func TestEmbedderPortBatchFallbackAndLocalCapabilities(t *testing.T) {
+	var port embedderPort = &memEmbedAdapter{dim: 16, badText: "POISON_ITEM"}
+	items := []textBatchItem{
+		{ID: "1", Text: "正常架构评审记录"},
+		{ID: "2", Text: "POISON_ITEM"},
+		{ID: "3", Text: "整改进度双周同步"},
+	}
+	var recovered []encodedTextItem
+	warn, err := port.EmbedTextBatchStream(context.Background(), items, func(encoded []encodedTextItem, batchLen int) error {
+		if batchLen != 3 {
+			t.Fatalf("expected batchLen=3, got %d", batchLen)
+		}
+		recovered = append(recovered, encoded...)
+		return nil
+	})
+	if err != nil || len(recovered) != 2 || warn == "" {
+		t.Fatalf("expected single poison item recovery (2 ok + warning), got err=%v len=%d warn=%q", err, len(recovered), warn)
+	}
+
+	// Unreachable runtime must fail fast instead of silently succeeding with 0 vectors.
+	deadPort := &memEmbedAdapter{dim: 16, dead: true}
+	if _, derr := deadPort.EmbedTextBatchStream(context.Background(), items, nil); derr == nil {
+		t.Fatal("expected dead embedder to fail fast")
+	}
+
+	// Local llama adapter deterministically filters audio/video modalities without waking subprocess.
+	localPort := newLocalLlamaEmbedder(newLocalEmbedRunner(t.TempDir(), ""), 512, nil)
+	mods := localPort.FilterAssetModalities(context.Background(), []string{"image", "audio", "video", "file"})
+	if len(mods) != 2 || mods[0] != "image" || mods[1] != "file" {
+		t.Fatalf("unexpected local modalities: %v", mods)
 	}
 }

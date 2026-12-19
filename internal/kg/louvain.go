@@ -34,14 +34,6 @@ func asFloat64Slice(v any) []float64 {
 	return nil
 }
 
-func louvainCluster(n int, adj [][]weightedEdge, gamma float64) []int {
-	return graphalgo.Louvain(n, adj, gamma)
-}
-
-func brandesBetweenness(n int, adj [][]weightedEdge) []float64 {
-	return graphalgo.BrandesBetweenness(n, adj)
-}
-
 // sphericalKMeans performs deterministic farthest-first K-Means++ initialization + cosine Lloyd iterations
 // on unit-normalized vectors.
 func sphericalKMeans(vecs [][]float64, k, maxIter int) ([]int, [][]float64) {

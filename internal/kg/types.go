@@ -23,6 +23,7 @@ type Counts struct {
 	Episodes          int   `json:"episodes"`
 	Assets            int   `json:"assets"`
 	EmbeddedEpisodes  int   `json:"embeddedEpisodes"`
+	PendingEpisodes   int   `json:"pendingEpisodes"`
 	EmbeddedImages    int   `json:"embeddedImages"`
 	EmbeddedAudios    int   `json:"embeddedAudios"`
 	EmbeddedVideos    int   `json:"embeddedVideos"`
@@ -37,12 +38,13 @@ type Counts struct {
 // SyncProgress reports the live or last completed incremental KG synchronization status.
 type SyncProgress struct {
 	Running      bool   `json:"running"`
-	Stage        string `json:"stage"` // "idle"|"scan"|"graph"|"embed_episodes"|"embed_assets"|"embed_docs"|"precompute"|"checkpoint"|"done"|"canceled"|"error"
+	Stage        string `json:"stage"` // "idle"|"scan"|"graph"|"embed_episodes"|"embed_assets"|"embed_docs"|"precompute"|"checkpoint"|"done"|"paused"|"canceled"|"error"
 	StageLabel   string `json:"stageLabel"`
 	Percent      int    `json:"percent"`
 	Done         int    `json:"done"`
 	Total        int    `json:"total"`
 	Detail       string `json:"detail,omitempty"`
+	ETAText      string `json:"etaText,omitempty"`
 	LastSyncUnix int64  `json:"lastSyncUnix"`
 	LastSyncText string `json:"lastSyncText,omitempty"`
 	LastSyncedID int64  `json:"lastSyncedLid"`
@@ -104,6 +106,7 @@ type Status struct {
 	EndpointError    string         `json:"endpointError,omitempty"`
 	LocalAI          *LocalAIStatus `json:"localAi,omitempty"`
 	Counts              Counts         `json:"counts"`
+	AvailableYears      []string       `json:"availableYears,omitempty"`
 	Sync                SyncProgress   `json:"sync"`
 	NextAutoSyncText    string         `json:"nextAutoSyncText,omitempty"`
 	IndexMismatch       bool           `json:"indexMismatch,omitempty"`

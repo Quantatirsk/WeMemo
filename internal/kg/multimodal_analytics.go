@@ -6,6 +6,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"wememo/internal/wecom"
 )
 
 const (
@@ -23,53 +25,8 @@ const (
 	docResonanceEchoGuardSec = 1800 // ±30 min same-conv file-share echo guard
 )
 
-type archetypeAnchorSpec struct {
-	Key      string
-	Label    string
-	Subtitle string
-	Prompt   string
-}
-
-// Six general enterprise knowledge-worker archetype anchors validated in Track A:
-// +54% assigned coverage, lower anchor overlap (0.493), higher margin (0.0926).
-var enterpriseArchetypes = []archetypeAnchorSpec{
-	{
-		Key:      "investigation",
-		Label:    "专项攻坚",
-		Subtitle: "调研核查 · 数据比对 · 疑点分析",
-		Prompt:   "专项调研 线索核查 数据比对 疑点分析 深入排查 抽样验证 现场检查 问题发现",
-	},
-	{
-		Key:      "decision",
-		Label:    "方案评审",
-		Subtitle: "架构设计 · 拍板定稿 · 审批立项",
-		Prompt:   "方案评审 最终确定 拍板结论 架构设计 审批立项 技术选型 专家评审 决策意见",
-	},
-	{
-		Key:      "delivery",
-		Label:    "进度推进",
-		Subtitle: "节点督办 · 里程碑验收 · 上线交付",
-		Prompt:   "进度同步 节点督办 里程碑验收 上线发布 排期计划 按时完成 提测部署 交付清单",
-	},
-	{
-		Key:      "liaison",
-		Label:    "跨部沟通",
-		Subtitle: "外部对接 · 会议请示 · 汇报协调",
-		Prompt:   "跨部门协调 外部对接 会议报名 领导请示 汇报材料 邀请函 沟通衔接 配合支持",
-	},
-	{
-		Key:      "knowledge",
-		Label:    "材料撰写",
-		Subtitle: "报告方案 · 演讲稿 · 制度沉淀",
-		Prompt:   "报告撰写 演讲稿 案例申报 方案修改 终稿复核 制度修订 操作手册 经验总结沉淀",
-	},
-	{
-		Key:      "urgent",
-		Label:    "紧急响应",
-		Subtitle: "报错排查 · 权限故障 · 应急处置",
-		Prompt:   "紧急报错 异常故障 权限问题 无法访问 宕机排查 紧急修复 临时处置 系统崩溃",
-	},
-}
+// enterpriseArchetypes aliases the single canonical 6-axis WeCom work archetype definitions in internal/wecom.
+var enterpriseArchetypes = wecom.EnterpriseArchetypes[:]
 
 type visualCategorySpec struct {
 	Key      string

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"wememo/internal/redact"
+	"wememo/internal/wecom"
 )
 
 // cypherFilter splits equality predicates that RelateDB's vector indexes can push down
@@ -101,7 +104,7 @@ func buildSearchClause(
 }
 
 // search executes unified 5-modality vector, fulltext, or graph-constrained hybrid WRRF search.
-func search(ctx context.Context, client *relateClient, embedder *embedClient, ds DataSource, selfUID string, req SearchReq) (SearchResult, error) {
+func search(ctx context.Context, client *relateClient, embedder embedderPort, ds DataSource, selfUID string, req SearchReq) (SearchResult, error) {
 	t0 := time.Now()
 	if client == nil {
 		return SearchResult{}, errors.New("知识图谱引擎未启动")
@@ -400,7 +403,7 @@ func searchEpisodes(
 			MsgLID:      msgID,
 			SendTime:    ts,
 			TimeText:    timeText,
-			Snippet:     redactSnippet(snippet),
+			Snippet:     redact.Snippet(snippet),
 			IsFavorited: asBool(r["fav"]),
 			MatchReason: matchReason,
 		})
@@ -475,7 +478,7 @@ func searchAssets(
 			}
 		}
 		fname := asString(r["file_name"])
-		snippet := redactSnippet(asString(r["ctx_text"]))
+		snippet := redact.Snippet(asString(r["ctx_text"]))
 		if snippet == "" {
 			switch mod {
 			case "image":
@@ -603,7 +606,7 @@ func searchDocUnits(
 			MsgLID:      asString(r["msg_lid"]),
 			SendTime:    ts,
 			TimeText:    FormatUnixBeijing(ts),
-			Snippet:     redactSnippet(asString(r["snippet"])),
+			Snippet:     redact.Snippet(asString(r["snippet"])),
 			MediaURL:    mediaURL,
 			LocalPath:   localPath,
 			FileName:    asString(r["file_name"]),
@@ -619,21 +622,6 @@ func searchDocUnits(
 	return out, nil
 }
 
-// isBotExpertRow filters out WeCom system bots (e.g. 微盘 / 成员 11006 / 提醒 / 文件传输助手).
-func isBotExpertRow(uid, name, convTitle string, isBot bool) bool {
-	if isBot || uid == "" || uid == "11006" {
-		return true
-	}
-	for _, s := range []string{strings.ToLower(name), strings.ToLower(convTitle)} {
-		for _, kw := range []string{"微盘", "文件传输助手", "提醒", "小助手", "移动oa", "新版oa", "企业邮箱", "智能客服", "健康上报", "微信团队"} {
-			if strings.Contains(s, kw) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // findTopicExperts executes concurrent 3-modality recall across Episode (`ep_vec_idx`),
 // DocUnit (`doc_vec_idx`), and Asset (`asset_vec_idx`) with empirically calibrated guardrails:
 //   1. Bot & system conversation exclusion (blocks 微盘/11006 noise)
@@ -643,7 +631,7 @@ func isBotExpertRow(uid, name, convTitle string, isBot bool) bool {
 func findTopicExperts(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	selfUID string,
 	topic string,
 	year string,
@@ -655,7 +643,7 @@ func findTopicExperts(
 func findTopicExpertsWithVec(
 	ctx context.Context,
 	client *relateClient,
-	embedder *embedClient,
+	embedder embedderPort,
 	precomputedVec []float64,
 	selfUID string,
 	topic string,
@@ -869,7 +857,7 @@ func findTopicExpertsWithVec(
 			uid := asString(r["uid"])
 			name := asString(r["name"])
 			convTitle := asString(r["conv_title"])
-			if isBotExpertRow(uid, name, convTitle, asBool(r["is_bot"])) {
+			if wecom.IsBotParticipant(uid, name, convTitle, asBool(r["is_bot"])) {
 				continue
 			}
 			epID := asString(r["ep_id"])
@@ -890,7 +878,7 @@ func findTopicExpertsWithVec(
 			if len(acc.evidence) < 6 {
 				acc.evidence = append(acc.evidence, ExpertEvidence{
 					Kind:      "episode",
-					Title:     truncateRunes(redactSnippet(asString(r["snippet"])), 72),
+					Title:     truncateRunes(redact.Snippet(asString(r["snippet"])), 72),
 					ConvTitle: convTitle,
 					ConvLID:   asString(r["conv_id"]),
 					MsgLID:    asString(r["msg_lid"]),
@@ -916,7 +904,7 @@ func findTopicExpertsWithVec(
 			uid := asString(r["uid"])
 			name := asString(r["name"])
 			convTitle := asString(r["conv_title"])
-			if isBotExpertRow(uid, name, convTitle, asBool(r["is_bot"])) {
+			if wecom.IsBotParticipant(uid, name, convTitle, asBool(r["is_bot"])) {
 				continue
 			}
 			acc := getOrNew(uid, name, asString(r["dept"]), asString(r["l2_dept"]), asString(r["job"]))
@@ -970,7 +958,7 @@ func findTopicExpertsWithVec(
 			uid := asString(r["uid"])
 			name := asString(r["name"])
 			convTitle := asString(r["conv_title"])
-			if isBotExpertRow(uid, name, convTitle, asBool(r["is_bot"])) {
+			if wecom.IsBotParticipant(uid, name, convTitle, asBool(r["is_bot"])) {
 				continue
 			}
 			assetID := asString(r["asset_id"])
