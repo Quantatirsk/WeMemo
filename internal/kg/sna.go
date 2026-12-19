@@ -92,7 +92,7 @@ func classifyTrend(recentScore, priorScore float64) (trend, label string, ratio 
 // computeOrgSNA builds Ego-Centric Directed Collaboration, True Cross-Department Structural Brokerage
 // (excl. selfUID, dual group caps, Brandes weighted betweenness + L2 dept entropy), L2 Dept Matrix,
 // and Interactive Collaboration Network in ~60-120ms total across concurrent Cypher queries.
-func computeOrgSNA(ctx context.Context, client *relateClient, selfUID, year, scope string) OrgSNA {
+func computeOrgSNA(ctx context.Context, client graphQueryer, selfUID, year, scope string) OrgSNA {
 	sna := OrgSNA{
 		SelfUID:       selfUID,
 		Collaborators: []EgoCollaborator{},
@@ -152,7 +152,7 @@ func computeOrgSNA(ctx context.Context, client *relateClient, selfUID, year, sco
 	return sna
 }
 
-func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID, year string) []EgoCollaborator {
+func computeEgoCollaborators(ctx context.Context, client graphQueryer, selfUID, year string) []EgoCollaborator {
 	params := map[string]any{"suid": selfUID}
 	epYear := ""
 	astYear := ""
@@ -453,7 +453,7 @@ func computeEgoCollaborators(ctx context.Context, client *relateClient, selfUID,
 //  3. Combining weighted Brandes Betweenness + External L2-Dept Shannon Entropy + log(1+extDepts)*extRatio.
 func computeStructuralBrokers(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	selfUID, selfL2Dept, year string,
 ) ([]StructuralBroker, []CollabGraphEdge) {
 	params := map[string]any{
@@ -662,7 +662,7 @@ func computeStructuralBrokers(
 // rolling up distant subsidiaries to their L2 org unit while keeping same-L2 sibling divisions distinct.
 func computeDeptCollabMatrix(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	selfUID, selfDept, selfL2Dept, year, scope string,
 ) []DeptCollabRow {
 	if selfUID == "" {
@@ -932,7 +932,7 @@ func buildCollabNetwork(
 // from Single-Sender Broadcasts (`sender_cnt == 1`) and detecting same-MD5 renames.
 func computeAssetPropagations(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	selfUID, year string,
 ) (cascades []AssetPropagationChain, broadcasts []AssetPropagationChain) {
 	cascades = []AssetPropagationChain{}
@@ -1086,7 +1086,7 @@ func computeAssetPropagations(
 // and mutually exchanged files & images.
 func computePersonCollabProfile(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	selfUID, targetUID, year string,
 ) (PersonCollabResp, error) {
@@ -1109,15 +1109,51 @@ func computePersonCollabProfile(
 		return resp, nil
 	}
 
-	// 1. Target person metadata + optional on-demand DM reply latency.
+	// 1. Target person metadata (supports numeric Person.uid OR colleague name resolution).
 	if qr, err := client.Query(ctx, `
 		MATCH (p:Person {uid: $tuid})
-		RETURN p.name AS name, COALESCE(p.dept, '') AS dept, COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job
+		RETURN p.uid AS uid, p.name AS name, COALESCE(p.dept, '') AS dept, COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job
 	`, map[string]any{"tuid": targetUID}); err == nil && qr != nil && len(qr.Rows) > 0 {
+		resp.UID = asString(qr.Rows[0]["uid"])
 		resp.Name = asString(qr.Rows[0]["name"])
 		resp.Dept = asString(qr.Rows[0]["dept"])
 		resp.L2Dept = firstNonEmpty(asString(qr.Rows[0]["l2_dept"]), resp.Dept)
 		resp.Job = asString(qr.Rows[0]["job"])
+	} else {
+		// Fall back to resolving by Person.name: exact case-insensitive match first, then substring.
+		var matchedRow map[string]any
+		if qrExact, eerr := client.Query(ctx, `
+			MATCH (p:Person)
+			WHERE toLower(p.name) = toLower($q)
+			RETURN p.uid AS uid, p.name AS name, COALESCE(p.dept, '') AS dept, COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job
+			LIMIT 5
+		`, map[string]any{"q": targetUID}); eerr == nil && qrExact != nil && len(qrExact.Rows) > 0 {
+			matchedRow = qrExact.Rows[0]
+		} else if qrName, nerr := client.Query(ctx, `
+			MATCH (p:Person)
+			WHERE toLower(p.name) CONTAINS toLower($q)
+			RETURN p.uid AS uid, p.name AS name, COALESCE(p.dept, '') AS dept, COALESCE(p.l2_dept, '') AS l2_dept, COALESCE(p.job, '') AS job
+			LIMIT 20
+		`, map[string]any{"q": targetUID}); nerr == nil && qrName != nil && len(qrName.Rows) > 0 {
+			matchedRow = qrName.Rows[0]
+			needle := strings.ToLower(targetUID)
+			for _, row := range qrName.Rows {
+				if strings.ToLower(strings.TrimSpace(asString(row["name"]))) == needle {
+					matchedRow = row
+					break
+				}
+			}
+		}
+		if matchedRow == nil {
+			resp.ElapsedMs = time.Since(t0).Milliseconds()
+			return resp, nil
+		}
+		targetUID = asString(matchedRow["uid"])
+		resp.UID = targetUID
+		resp.Name = asString(matchedRow["name"])
+		resp.Dept = asString(matchedRow["dept"])
+		resp.L2Dept = firstNonEmpty(asString(matchedRow["l2_dept"]), resp.Dept)
+		resp.Job = asString(matchedRow["job"])
 	}
 	if ds != nil {
 		if tid, err := strconv.ParseInt(targetUID, 10, 64); err == nil && tid > 0 {

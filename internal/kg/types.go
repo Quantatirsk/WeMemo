@@ -3,17 +3,7 @@ package kg
 import (
 	"context"
 	"time"
-
-	"wememo/internal/platform"
 )
-
-// Config aliases platform.KGConfig so callers share one normalized configuration schema.
-type Config = platform.KGConfig
-
-// DefaultConfig returns the default Knowledge Graph & WeMM-Embedding-Omni-3B configuration.
-func DefaultConfig() Config {
-	return platform.DefaultKGConfig()
-}
 
 // Counts holds live entity, vector, and relationship counts inside the active RelateDB store.
 type Counts struct {
@@ -695,22 +685,6 @@ type PersonCollabResp struct {
 	ElapsedMs       int64                  `json:"elapsedMs"`
 }
 
-// MCPToolInfo describes one tool advertised by the local RelateDB read-only MCP endpoint.
-type MCPToolInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-}
-
-// MCPProbeResp reports live Streamable HTTP MCP handshake & tool discovery results.
-type MCPProbeResp struct {
-	Reachable bool          `json:"reachable"`
-	URL       string        `json:"url,omitempty"`
-	ReadOnly  bool          `json:"readOnly"`
-	LatencyMs int64         `json:"latencyMs"`
-	Tools     []MCPToolInfo `json:"tools"`
-	Error     string        `json:"error,omitempty"`
-}
-
 // SourceDepartment describes a node in the enterprise organizational tree from Session.db.
 type SourceDepartment struct {
 	DeptID   int64
@@ -836,6 +810,47 @@ type GraphExplorerResp struct {
 	Nodes           []GraphExplorerNode `json:"nodes"`
 	Edges           []GraphExplorerEdge `json:"edges"`
 	ElapsedMs       int64               `json:"elapsedMs"`
+}
+
+// GraphEdgeDetailReq requests the shared conversations and concrete episodes behind a graph edge or node pair.
+type GraphEdgeDetailReq struct {
+	SourceID string `json:"sourceId"`
+	TargetID string `json:"targetId"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+// GraphEdgeEpisode is one concrete chat episode snippet that supports direct jump-to-message penetration.
+type GraphEdgeEpisode struct {
+	EpisodeID string `json:"episodeId"`
+	ConvLID   string `json:"convLid"`
+	MsgLID    string `json:"msgLid"`
+	TimeText  string `json:"timeText"`
+	MsgCount  int    `json:"msgCount"`
+	Snippet   string `json:"snippet"`
+}
+
+// GraphEdgeConversation aggregates shared dialogue activity between two graph entities inside one conversation.
+type GraphEdgeConversation struct {
+	ConvLID       string             `json:"convLid"`
+	ConvTitle     string             `json:"convTitle"`
+	Category      string             `json:"category"` // "dm" | "group"
+	EpisodeCount  int                `json:"episodeCount"`
+	LastTimeText  string             `json:"lastTimeText"`
+	LatestMsgLID  string             `json:"latestMsgLid"`
+	SampleSnippet string             `json:"sampleSnippet,omitempty"`
+	Episodes      []GraphEdgeEpisode `json:"episodes,omitempty"`
+}
+
+// GraphEdgeDetailResp returns the drill-down conversation & episode list behind a graph relationship.
+type GraphEdgeDetailResp struct {
+	SourceID           string                  `json:"sourceId"`
+	TargetID           string                  `json:"targetId"`
+	TotalConversations int                     `json:"totalConversations"`
+	TotalEpisodes      int                     `json:"totalEpisodes"`
+	MentionCount       int                     `json:"mentionCount,omitempty"`
+	ReplyCount         int                     `json:"replyCount,omitempty"`
+	Conversations      []GraphEdgeConversation `json:"conversations"`
+	ElapsedMs          int64                   `json:"elapsedMs"`
 }
 
 // DataSource decouples internal/kg from internal/engine and internal/mirror.

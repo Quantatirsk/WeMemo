@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"wememo/internal/graphalgo"
-	"wememo/internal/platform"
+	"wememo/internal/localai"
 	"wememo/internal/redact"
 )
 
@@ -497,66 +497,12 @@ func TestManagerEndToEndWithRealRelateDB(t *testing.T) {
 		t.Fatalf("PersonCollab failed: err=%v pcol=%+v", err, pcol)
 	}
 
-	// 4c. Phase 3 Live Read-Only Streamable HTTP MCP Proxy Probe & Security Enforcement
-	mcpSt := mgr.Status(ctx, false)
-	if mcpSt.MCPURL == "" || mcpSt.MCPToken == "" {
-		t.Fatalf("expected MCPURL and MCPToken when EnableMCP=true, got %+v", mcpSt)
+	// 4c. Live Read-Only RelateDB Follower seam (consumed by internal/mcpgateway)
+	mcpURL, mcpUser, mcpPass, stopFollower, ferr := mgr.StartReadOnlyFollower(ctx)
+	if ferr != nil || mcpURL == "" || mcpUser == "" || mcpPass == "" || stopFollower == nil {
+		t.Fatalf("StartReadOnlyFollower failed: url=%q err=%v", mcpURL, ferr)
 	}
-	// Unauthenticated request must return 401
-	if resp, herr := http.Post(mcpSt.MCPURL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)); herr == nil {
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("expected 401 for unauthenticated MCP request, got %d", resp.StatusCode)
-		}
-	}
-	// Browser Origin header must be rejected with 403
-	if req, rerr := http.NewRequest(http.MethodPost, mcpSt.MCPURL, strings.NewReader(`{}`)); rerr == nil {
-		req.Header.Set("Origin", "https://evil.example")
-		req.Header.Set("Authorization", "Bearer "+mcpSt.MCPToken)
-		if resp, herr := http.DefaultClient.Do(req); herr == nil {
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("expected 403 for cross-origin MCP request, got %d", resp.StatusCode)
-			}
-		}
-	}
-	// DNS-rebinding Host header must be rejected with 403
-	if req, rerr := http.NewRequest(http.MethodPost, mcpSt.MCPURL, strings.NewReader(`{}`)); rerr == nil {
-		req.Host = "evil.example:17475"
-		req.Header.Set("Authorization", "Bearer "+mcpSt.MCPToken)
-		if resp, herr := http.DefaultClient.Do(req); herr == nil {
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("expected 403 for DNS-rebinding Host header, got %d", resp.StatusCode)
-			}
-		}
-	}
-
-	mcpRes := mgr.TestMCP(ctx)
-	if !mcpRes.Reachable || len(mcpRes.Tools) < 7 {
-		t.Fatalf("expected live read-only MCP endpoint with 7 gateway tools, got %+v", mcpRes)
-	}
-	toolMap := make(map[string]MCPToolInfo, len(mcpRes.Tools))
-	for _, tool := range mcpRes.Tools {
-		toolMap[tool.Name] = tool
-		if strings.Contains(strings.ToLower(tool.Name), "write") {
-			t.Fatalf("read-only MCP must NOT expose write tools, got %q", tool.Name)
-		}
-		if strings.Contains(tool.Description, "get_ontology") {
-			t.Fatalf("tool %q must not contain dangling get_ontology reference: %q", tool.Name, tool.Description)
-		}
-	}
-	for _, want := range []string{
-		"wememo_hybrid_search",
-		"wememo_find_experts",
-		"wememo_topic_dossier",
-		"wememo_person_profile",
-		"wememo_workspace_overview",
-	} {
-		if _, ok := toolMap[want]; !ok {
-			t.Fatalf("expected %s in real RelateDB MCP tools, got %+v", want, mcpRes.Tools)
-		}
-	}
+	stopFollower()
 }
 
 func TestV2TopicDiscoveryArchetypesLouvainAndRedaction(t *testing.T) {
@@ -628,16 +574,16 @@ func TestV2TopicDiscoveryArchetypesLouvainAndRedaction(t *testing.T) {
 }
 
 func TestNormalizeAutoSyncMinutes(t *testing.T) {
-	if got := platform.NormalizeKGConfig(platform.KGConfig{AutoSyncMinutes: 0}).AutoSyncMinutes; got != 30 {
+	if got := NormalizeConfig(Config{AutoSyncMinutes: 0}).AutoSyncMinutes; got != 30 {
 		t.Fatalf("unset/0 AutoSyncMinutes = %d, want 30", got)
 	}
-	if got := platform.NormalizeKGConfig(platform.KGConfig{AutoSyncMinutes: -1}).AutoSyncMinutes; got != -1 {
+	if got := NormalizeConfig(Config{AutoSyncMinutes: -1}).AutoSyncMinutes; got != -1 {
 		t.Fatalf("disabled AutoSyncMinutes = %d, want -1", got)
 	}
-	if got := platform.NormalizeKGConfig(platform.KGConfig{AutoSyncMinutes: 1}).AutoSyncMinutes; got != 5 {
+	if got := NormalizeConfig(Config{AutoSyncMinutes: 1}).AutoSyncMinutes; got != 5 {
 		t.Fatalf("too-small AutoSyncMinutes = %d, want 5", got)
 	}
-	if got := platform.NormalizeKGConfig(platform.KGConfig{AutoSyncMinutes: 60}).AutoSyncMinutes; got != 60 {
+	if got := NormalizeConfig(Config{AutoSyncMinutes: 60}).AutoSyncMinutes; got != 60 {
 		t.Fatalf("valid AutoSyncMinutes = %d, want 60", got)
 	}
 
@@ -979,27 +925,6 @@ func TestEmbedderNonV1ProvidersAndBatchValidation(t *testing.T) {
 	}
 }
 
-func TestProbeMCPServerRejectsJSONRPCErrorAndNeverReturnsNilTools(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"error":   map[string]any{"code": -32600, "message": "Invalid session"},
-		})
-	}))
-	defer srv.Close()
-
-	res := probeMCPServer(context.Background(), srv.URL, "")
-	if res.Reachable || !strings.Contains(res.Error, "Invalid session") {
-		t.Fatalf("expected JSON-RPC error to fail probe, got %+v", res)
-	}
-	raw, err := json.Marshal(res)
-	if err != nil || strings.Contains(string(raw), `"tools":null`) {
-		t.Fatalf("expected non-null tools JSON array, got %s (err=%v)", raw, err)
-	}
-}
-
 func TestBuildEpisodesSkipsEmptyMultiMessageBurst(t *testing.T) {
 	now := time.Now().Unix()
 	msgs := []SourceMessage{
@@ -1123,9 +1048,10 @@ func TestTopicDossierCypherEgoFilterAndOfflineAnchors(t *testing.T) {
 	for _, s := range enterpriseArchetypes {
 		seed[s.Key] = []float64{1, 0, 0, 0}
 	}
-	savePersistedAnchors(storeDir, key, seed)
+	ac := newAnchorCache()
+	ac.saveDiskLocked(storeDir, key, seed)
 
-	mgr := &Manager{storePath: storeDir}
+	mgr := &Manager{storePath: storeDir, anchors: newAnchorCache()}
 	loaded, err := mgr.resolveArchetypeAnchors(context.Background(), nil, cfg)
 	if err != nil || len(loaded) != len(enterpriseArchetypes) {
 		t.Fatalf("offline resolveArchetypeAnchors failed: err=%v len=%d", err, len(loaded))
@@ -1227,8 +1153,8 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 	if err := os.WriteFile(dest+".wememo.part", payload[:len(payload)/2], 0o644); err != nil {
 		t.Fatalf("seed .wememo.part: %v", err)
 	}
-	if err := downloadWithResume(context.Background(), dlSrv.Client(), []string{dlSrv.URL + "/test.bin"}, dest, wantSHA, nil); err != nil {
-		t.Fatalf("downloadWithResume failed: %v", err)
+	if err := localai.DownloadFileWithResume(context.Background(), []string{dlSrv.URL + "/test.bin"}, dest, wantSHA, nil); err != nil {
+		t.Fatalf("DownloadFileWithResume failed: %v", err)
 	}
 	gotBytes, err := os.ReadFile(dest)
 	if err != nil || !bytes.Equal(gotBytes, payload) {
@@ -1240,7 +1166,7 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 	fakeRoot := t.TempDir()
 	t.Setenv("HF_HUB_CACHE", filepath.Join(fakeRoot, "isolated-hf-hub"))
 	t.Setenv("MODELSCOPE_CACHE", filepath.Join(fakeRoot, "isolated-ms-hub"))
-	fakeRT := filepath.Join(fakeRoot, "runtime", pinnedLlamaVersion)
+	fakeRT := filepath.Join(fakeRoot, "runtime", localai.PinnedLlamaVersion)
 	fakeModelDir := filepath.Join(fakeRoot, "custom-models")
 	_ = os.MkdirAll(fakeRT, 0o755)
 	_ = os.MkdirAll(fakeModelDir, 0o755)
@@ -1260,24 +1186,7 @@ func TestLlamaServerProtocolAdapterAndLocalDownloadResume(t *testing.T) {
 		t.Fatal("DeleteLocalAI must not delete unrelated models")
 	}
 
-	// 3. Verify all 5 desktop runtime specs & lean runtime file filter
-	for _, pair := range [][2]string{
-		{"darwin", "arm64"},
-		{"windows", "amd64"},
-		{"windows", "arm64"},
-		{"linux", "amd64"},
-		{"linux", "arm64"},
-	} {
-		spec, ok := localRuntimeSpecFor(pair[0], pair[1])
-		if !ok || spec.ArchiveName == "" || len(spec.SHA256) != 64 {
-			t.Fatalf("invalid runtime spec for %v: ok=%v spec=%+v", pair, ok, spec)
-		}
-	}
-	if !shouldKeepLlamaRuntimeFile("llama-server.exe") || !shouldKeepLlamaRuntimeFile("ggml-vulkan.dll") || shouldKeepLlamaRuntimeFile("llama-cli.exe") {
-		t.Fatal("shouldKeepLlamaRuntimeFile filter mismatch")
-	}
-
-	// 4. Verify CPU fallback explicitly passes --device none so broken GPU/Vulkan drivers are bypassed.
+	// 3. Verify CPU fallback explicitly passes --device none so broken GPU/Vulkan drivers are bypassed.
 	cpuArgs, cpuMode := buildLocalLlamaArgs("/tmp/model.gguf", "/tmp/mmproj.gguf", 18080, false)
 	foundDevNone := false
 	for i := 0; i+1 < len(cpuArgs); i++ {
@@ -1473,11 +1382,10 @@ func TestClearStoreAndVectorSpaceMismatchRebuild(t *testing.T) {
 	}
 
 	// Seed an anchor cache file and in-memory anchor state to verify ClearStore purges both.
-	mgr.anchorMu.Lock()
-	mgr.anchorKey = "stale-key"
-	mgr.anchorVecs = map[string][]float64{"urgent": {1, 0}}
-	mgr.anchorMu.Unlock()
-	savePersistedAnchors(st.StorePath, "stale-key", map[string][]float64{"urgent": {1, 0}})
+	mgr.anchors.mu.Lock()
+	mgr.anchors.entries["stale-key"] = map[string][]float64{"urgent": {1, 0}}
+	mgr.anchors.saveDiskLocked(st.StorePath, "stale-key", map[string][]float64{"urgent": {1, 0}})
+	mgr.anchors.mu.Unlock()
 
 	// 1. Same dimension (16), different model -> must detect mismatch and block incremental sync!
 	cfgSameDimOtherModel := cfg
@@ -1521,11 +1429,11 @@ func TestClearStoreAndVectorSpaceMismatchRebuild(t *testing.T) {
 	if _, err := os.Stat(stClean.StorePath); !os.IsNotExist(err) {
 		t.Fatalf("expected storePath to be completely deleted on ClearStore, err=%v", err)
 	}
-	mgr.anchorMu.Lock()
-	staleAnchor := mgr.anchorKey
-	mgr.anchorMu.Unlock()
-	if staleAnchor != "" {
-		t.Fatalf("expected in-memory anchor cache cleared, got %q", staleAnchor)
+	mgr.anchors.mu.Lock()
+	remainingAnchors := len(mgr.anchors.entries)
+	mgr.anchors.mu.Unlock()
+	if remainingAnchors != 0 {
+		t.Fatalf("expected in-memory anchor cache cleared, got %d entries", remainingAnchors)
 	}
 
 	// Saving config while empty must keep disk at 0 B until user explicitly starts sync.
@@ -1973,5 +1881,298 @@ func TestIncrementalSync64BitSnowflakeWatermarkNoDuplicateResync(t *testing.T) {
 	st2 := waitDone()
 	if st2.Sync.StageLabel != "索引已是最新" || strings.Contains(st2.Sync.Detail, "新增 1 条消息") {
 		t.Fatalf("expected zero-waste no-op on second incremental sync, got label=%q detail=%q", st2.Sync.StageLabel, st2.Sync.Detail)
+	}
+}
+
+func TestLocalLlamaOpenAIImageEmbedAndVisionFiltering(t *testing.T) {
+	// 1. Mock llama-server b13494: accepts OpenAI multimodal content array on /v1/embeddings
+	//    and rejects legacy hardcoded "<__media__>" prompt_string (simulating randomized media_marker).
+	var seenContentParts [][]map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1/embeddings" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Input []map[string]any `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Input) == 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		item := body.Input[0]
+		if _, legacy := item["prompt_string"]; legacy {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"Failed to tokenize prompt","type":"server_error"}}`))
+			return
+		}
+		rawParts, ok := item["content"].([]any)
+		if !ok || len(rawParts) == 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		parts := make([]map[string]any, 0, len(rawParts))
+		for _, p := range rawParts {
+			if m, ok := p.(map[string]any); ok {
+				parts = append(parts, m)
+			}
+		}
+		seenContentParts = append(seenContentParts, parts)
+		vec := make([]float64, 1024)
+		vec[0] = 3.0
+		vec[1] = 4.0
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"index": 0, "embedding": vec}},
+		})
+	}))
+	defer srv.Close()
+
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+	jpegBytes, mimeType, err := prepareImageForEmbed(pngBuf.Bytes())
+	if err != nil {
+		t.Fatalf("prepareImageForEmbed: %v", err)
+	}
+
+	// Image-only call (e.g. PDF visual page)
+	vec1, err := doLlamaOpenAIImageEmbed(context.Background(), srv.Client(), srv.URL, "", "WeMM-Embedding-Omni-0.9B-GGUF", 512, mimeType, jpegBytes, "")
+	if err != nil || len(vec1) != 512 {
+		t.Fatalf("image-only doLlamaOpenAIImageEmbed failed: err=%v len=%d", err, len(vec1))
+	}
+	// Image + Chinese context text call (e.g. chat image asset)
+	vec2, err := doLlamaOpenAIImageEmbed(context.Background(), srv.Client(), srv.URL, "", "WeMM-Embedding-Omni-0.9B-GGUF", 512, mimeType, jpegBytes, "审计架构图")
+	if err != nil || len(vec2) != 512 {
+		t.Fatalf("image+text doLlamaOpenAIImageEmbed failed: err=%v len=%d", err, len(vec2))
+	}
+	if len(seenContentParts) != 2 || len(seenContentParts[0]) != 1 || len(seenContentParts[1]) != 2 {
+		t.Fatalf("unexpected content parts structure: %+v", seenContentParts)
+	}
+	if seenContentParts[0][0]["type"] != "image_url" {
+		t.Fatalf("expected first part type=image_url, got %+v", seenContentParts[0][0])
+	}
+	if seenContentParts[1][1]["type"] != "text" || seenContentParts[1][1]["text"] != "审计架构图" {
+		t.Fatalf("expected second part fused text, got %+v", seenContentParts[1][1])
+	}
+
+	// 2. Local llama adapter omits "image" when language model is installed without mmproj.gguf.
+	textOnlyRoot := t.TempDir()
+	t.Setenv("HF_HUB_CACHE", filepath.Join(textOnlyRoot, "hf-hub"))
+	t.Setenv("MODELSCOPE_CACHE", filepath.Join(textOnlyRoot, "ms-hub"))
+	modelDir := filepath.Join(textOnlyRoot, "custom")
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatalf("mkdir modelDir: %v", err)
+	}
+	langF, err := os.Create(filepath.Join(modelDir, localWeMMLangFile))
+	if err != nil {
+		t.Fatalf("create language gguf: %v", err)
+	}
+	_ = langF.Truncate(520 << 20)
+	_ = langF.Close()
+
+	textOnlyPort := newLocalLlamaEmbedder(newLocalEmbedRunner(textOnlyRoot, modelDir), 512, nil)
+	if mods := textOnlyPort.FilterAssetModalities(context.Background(), []string{"image", "audio", "video", "file"}); len(mods) != 1 || mods[0] != "file" {
+		t.Fatalf("expected text-only local model to filter out image/audio/video, got %v", mods)
+	}
+	if _, ierr := textOnlyPort.EmbedImageBytes(context.Background(), pngBuf.Bytes(), ""); !errors.Is(ierr, errModalityUnsupported) {
+		t.Fatalf("expected errModalityUnsupported without mmproj.gguf, got %v", ierr)
+	}
+	// Adding mmproj.gguf restores image support immediately.
+	mmF, err := os.Create(filepath.Join(modelDir, localWeMMVisionFile))
+	if err != nil {
+		t.Fatalf("create mmproj gguf: %v", err)
+	}
+	_ = mmF.Truncate(60 << 20)
+	_ = mmF.Close()
+	if mods := textOnlyPort.FilterAssetModalities(context.Background(), []string{"image", "audio", "video", "file"}); len(mods) != 2 || mods[0] != "image" || mods[1] != "file" {
+		t.Fatalf("expected vision-enabled local model to allow image+file, got %v", mods)
+	}
+
+	// 3. Remote llama-server restart with rotated media_marker auto-refreshes /props and retries once.
+	var activeMarker atomic.Value
+	activeMarker.Store("<__media_boot1__>")
+	var propsHits atomic.Int32
+	rotSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/props":
+			propsHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"media_marker": activeMarker.Load().(string),
+				"modalities":   map[string]any{"vision": true, "audio": false},
+			})
+		case "/v1/embeddings":
+			var body struct {
+				Input []map[string]any `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ps, _ := body.Input[0]["prompt_string"].(string)
+			if !strings.Contains(ps, activeMarker.Load().(string)) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"code":500,"message":"Failed to tokenize prompt"}}`))
+				return
+			}
+			vec := make([]float64, 512)
+			vec[0] = 1.0
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"index": 0, "embedding": vec}},
+			})
+		}
+	}))
+	defer rotSrv.Close()
+
+	ec := newCloudEmbedder(Config{Endpoint: rotSrv.URL, Dimensions: 512})
+	if _, err := ec.EmbedImageBytes(context.Background(), pngBuf.Bytes(), "首次"); err != nil {
+		t.Fatalf("initial remote llama image embed failed: %v", err)
+	}
+	// Simulate remote llama-server restart with a new randomized media_marker.
+	activeMarker.Store("<__media_boot2__>")
+	if _, err := ec.EmbedImageBytes(context.Background(), pngBuf.Bytes(), "重启后"); err != nil {
+		t.Fatalf("expected auto-refresh after remote media_marker rotation, got %v", err)
+	}
+	if propsHits.Load() < 2 {
+		t.Fatalf("expected /props refresh on rotated marker, got %d hits", propsHits.Load())
+	}
+}
+
+type testLocalLikeEmbedAdapter struct {
+	memEmbedAdapter
+	probeCalls atomic.Int32
+	imgErr     error
+	badImgPath string
+}
+
+func (a *testLocalLikeEmbedAdapter) Probe(ctx context.Context) probeResult {
+	a.probeCalls.Add(1)
+	return a.memEmbedAdapter.Probe(ctx)
+}
+
+func (a *testLocalLikeEmbedAdapter) FilterAssetModalities(_ context.Context, req []string) []string {
+	return filterLlamaModalities(req, true, false)
+}
+
+func (a *testLocalLikeEmbedAdapter) EmbedAssetImage(ctx context.Context, path, hint string) ([]float64, error) {
+	if a.imgErr != nil {
+		return nil, a.imgErr
+	}
+	if a.badImgPath != "" && path == a.badImgPath {
+		return nil, errors.New("embedding HTTP 400: failed to load image")
+	}
+	return a.memEmbedAdapter.EmbedAssetImage(ctx, path, hint)
+}
+
+func TestIncrementalSyncNoReindexWithUnsupportedModalitiesAndImageFailFast(t *testing.T) {
+	bin := resolveRelateBinary()
+	if bin == "" {
+		t.Skip("bundled relate binary not available in this environment")
+	}
+
+	mediaDir := t.TempDir()
+	goodImg := filepath.Join(mediaDir, "good.png")
+	badImg := filepath.Join(mediaDir, "corrupt.png")
+	wavFile := filepath.Join(mediaDir, "voice.wav")
+	mp4File := filepath.Join(mediaDir, "clip.mp4")
+
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+	_ = os.WriteFile(goodImg, pngBuf.Bytes(), 0o644)
+	_ = os.WriteFile(badImg, []byte("not-an-image"), 0o644)
+	_ = os.WriteFile(wavFile, []byte("RIFF0000WAVE"), 0o644)
+	_ = os.WriteFile(mp4File, []byte("0000ftypmp42"), 0o644)
+
+	ds := &mockDataSource{
+		selfUID:     10001,
+		cacheDigest: "v1:media",
+		msgs: []SourceMessage{
+			{LID: 101, ConvLID: 501, ConvTitle: "项目群", ConvCategory: "group", SenderUID: 10001, SenderName: "我", Kind: "图片", SendTime: 1735000000, Text: "[图片]", MediaName: "good.png", MediaPath: goodImg},
+			{LID: 102, ConvLID: 501, ConvTitle: "项目群", ConvCategory: "group", SenderUID: 20001, SenderName: "同事", Kind: "图片", SendTime: 1735000060, Text: "[图片]", MediaName: "corrupt.png", MediaPath: badImg},
+			{LID: 103, ConvLID: 501, ConvTitle: "项目群", ConvCategory: "group", SenderUID: 20001, SenderName: "同事", Kind: "语音", SendTime: 1735000120, Text: "[语音]", AudioWavPath: wavFile},
+			{LID: 104, ConvLID: 501, ConvTitle: "项目群", ConvCategory: "group", SenderUID: 20001, SenderName: "同事", Kind: "视频", SendTime: 1735000180, Text: "[视频]", MediaName: "clip.mp4", MediaPath: mp4File},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.EmbedMode = "remote"
+	cfg.Endpoint = "http://127.0.0.1:1"
+	cfg.Dimensions = 16
+	cfg.AutoSyncMinutes = -1
+	cfg.IndexImages = true
+	cfg.IndexAudio = true
+	cfg.IndexVideo = true
+
+	adapter := &testLocalLikeEmbedAdapter{
+		memEmbedAdapter: memEmbedAdapter{dim: 16},
+		badImgPath:      badImg,
+	}
+	mgr := NewManager(ManagerOptions{
+		BaseDir:         t.TempDir(),
+		DataSource:      ds,
+		InitialConfig:   cfg,
+		DisableAutoSync: true,
+	})
+	mgr.mu.Lock()
+	mgr.embedder = adapter
+	mgr.mu.Unlock()
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if err := mgr.OpenLive(ctx, "media_fastpath"); err != nil {
+		t.Fatalf("OpenLive failed: %v", err)
+	}
+	waitTerminal := func() Status {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			st := mgr.Status(ctx, false)
+			if !st.Sync.Running && (st.Sync.Stage == "done" || st.Sync.Stage == "error") {
+				return st
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for sync terminal state; status=%+v", mgr.Status(ctx, false))
+		return Status{}
+	}
+
+	// Sync 1: embeds good.png, marks corrupt.png embed_failed=true, ignores unsupported local audio/video.
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("sync 1 StartSync: %v", err)
+	}
+	st1 := waitTerminal()
+	if st1.Sync.Stage != "done" || st1.Counts.EmbeddedImages != 1 {
+		t.Fatalf("expected sync 1 done with 1 embedded image, got stage=%q err=%q counts=%+v", st1.Sync.Stage, st1.Sync.LastError, st1.Counts)
+	}
+
+	// Sync 2: with cached audio/video + permanently failed corrupt.png still in RelateDB,
+	// zero-waste fast-path MUST trigger immediately without even probing the embedder!
+	probesBefore := adapter.probeCalls.Load()
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("sync 2 StartSync: %v", err)
+	}
+	st2 := waitTerminal()
+	if st2.Sync.Stage != "done" || st2.Sync.StageLabel != "索引已是最新" {
+		t.Fatalf("expected zero-waste no-op on sync 2, got stage=%q label=%q detail=%q", st2.Sync.Stage, st2.Sync.StageLabel, st2.Sync.Detail)
+	}
+	if adapter.probeCalls.Load() != probesBefore {
+		t.Fatalf("expected zero-waste fast-path to skip embedder.Probe, probe calls increased %d -> %d", probesBefore, adapter.probeCalls.Load())
+	}
+
+	// Sync 3: add a new valid image while embedder fails with HTTP 500 -> MUST fail fast with Stage="error"
+	// instead of silently pretending sync succeeded with 0 embedded media!
+	newImg := filepath.Join(mediaDir, "new.png")
+	_ = os.WriteFile(newImg, pngBuf.Bytes(), 0o644)
+	ds.msgs = append(ds.msgs, SourceMessage{
+		LID: 105, ConvLID: 501, ConvTitle: "项目群", ConvCategory: "group", SenderUID: 10001, SenderName: "我", Kind: "图片", SendTime: 1735000900, Text: "[图片]", MediaName: "new.png", MediaPath: newImg,
+	})
+	adapter.imgErr = errors.New("embedding HTTP 500: Failed to tokenize prompt")
+	if err := mgr.StartSync(ctx, false); err != nil {
+		t.Fatalf("sync 3 StartSync: %v", err)
+	}
+	st3 := waitTerminal()
+	if st3.Sync.Stage != "error" || !strings.Contains(st3.Sync.LastError, "HTTP 500") {
+		t.Fatalf("expected sync 3 to fail fast on systemic HTTP 500, got stage=%q err=%q", st3.Sync.Stage, st3.Sync.LastError)
 	}
 }

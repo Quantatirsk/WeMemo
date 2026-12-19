@@ -104,7 +104,7 @@ func buildSearchClause(
 }
 
 // search executes unified 5-modality vector, fulltext, or graph-constrained hybrid WRRF search.
-func search(ctx context.Context, client *relateClient, embedder embedderPort, ds DataSource, selfUID string, req SearchReq) (SearchResult, error) {
+func search(ctx context.Context, client graphQueryer, embedder embedderPort, ds DataSource, selfUID string, req SearchReq) (SearchResult, error) {
 	t0 := time.Now()
 	if client == nil {
 		return SearchResult{}, errors.New("本地索引服务未启动")
@@ -311,7 +311,7 @@ func search(ctx context.Context, client *relateClient, embedder embedderPort, ds
 
 func searchEpisodes(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	selfUID string,
 	qVec []float64,
@@ -413,7 +413,7 @@ func searchEpisodes(
 
 func searchAssets(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	qVec []float64,
 	ftQuery string,
@@ -520,7 +520,7 @@ func searchAssets(
 
 func searchDocUnits(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	qVec []float64,
 	ftQuery string,
@@ -630,7 +630,7 @@ func searchDocUnits(
 //   4. Role classification splitting `output` (产出型) / `dual` (双核型) / `discuss` (推进型)
 func findTopicExperts(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	selfUID string,
 	topic string,
@@ -642,7 +642,7 @@ func findTopicExperts(
 
 func findTopicExpertsWithVec(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	precomputedVec []float64,
 	selfUID string,
@@ -1148,7 +1148,7 @@ func decodeBase64Payload(s string) ([]byte, error) {
 	return base64.RawStdEncoding.DecodeString(s)
 }
 
-func loadEgoConvIDs(ctx context.Context, client *relateClient, selfUID string) map[string]struct{} {
+func loadEgoConvIDs(ctx context.Context, client graphQueryer, selfUID string) map[string]struct{} {
 	convs := make(map[string]struct{})
 	if client == nil || selfUID == "" {
 		return convs

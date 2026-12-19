@@ -33,10 +33,11 @@ if [[ ",${PLATFORMS}," == *",windows/"* ]] && ! command -v makensis >/dev/null 2
   exit 1
 fi
 
-# 校验每个目标平台内置的 RelateDB 与 wememo-anydoc（含内置 hayro PDF 渲染器）是否就绪
+# 校验每个目标平台内置的 RelateDB、wememo-anydoc 与 wememo-agent 是否就绪
 ensure_bundled_engines() {
   local missing_relate=0
   local missing_anydoc=()
+  local missing_agent=()
   IFS=',' read -r -a _plats <<< "${PLATFORMS}"
   for plat in "${_plats[@]}"; do
     local pdir="${plat/\//-}"
@@ -47,6 +48,10 @@ ensure_bundled_engines() {
     fi
     if [[ ! -f "${APP_DIR}/resources/${pdir}/wememo-anydoc${ext}" ]]; then
       missing_anydoc+=("${plat}")
+    fi
+    local agent_bin="${APP_DIR}/resources/${pdir}/wememo-agent${ext}"
+    if [[ ! -f "${agent_bin}" ]] || [[ -n "$(find "${APP_DIR}/tools/wememo-agent/src" "${APP_DIR}/tools/wememo-agent/package.json" -newer "${agent_bin}" 2>/dev/null | head -n 1)" ]]; then
+      missing_agent+=("${plat}")
     fi
   done
 
@@ -59,6 +64,12 @@ ensure_bundled_engines() {
     joined="$(IFS=','; echo "${missing_anydoc[*]}")"
     echo "📦 检测到平台 [${joined}] 缺少内置 wememo-anydoc，自动编译..."
     "${SCRIPT_DIR}/build-anydoc.sh" "${joined}"
+  fi
+  if [[ "${#missing_agent[@]}" -gt 0 ]]; then
+    local joined
+    joined="$(IFS=','; echo "${missing_agent[*]}")"
+    echo "📦 检测到平台 [${joined}] 缺少内置 wememo-agent，自动编译..."
+    "${SCRIPT_DIR}/build-agent.sh" "${joined}"
   fi
 }
 

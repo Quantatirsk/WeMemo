@@ -18,6 +18,62 @@ const (
 	relateMaxResponseMem = 128 << 20 // 128 MiB ceiling (paged pulls stay well below 20 MiB)
 )
 
+// graphQueryer is the narrow Cypher query + checkpoint seam satisfied by *relateClient
+// and in-memory test stand-ins.
+type graphQueryer interface {
+	Query(ctx context.Context, statement string, params map[string]any) (*queryResult, error)
+	Checkpoint(ctx context.Context) error
+}
+
+// syncWatermark is the canonical persisted SyncMeta {key: 'watermark'} state.
+type syncWatermark struct {
+	LastLID      int64
+	LastSyncUnix int64
+	CacheDigest  string
+	SelfUID      string
+	UserPaused   bool
+}
+
+func readSyncWatermark(ctx context.Context, q graphQueryer) (syncWatermark, bool) {
+	if q == nil {
+		return syncWatermark{}, false
+	}
+	qr, err := q.Query(ctx, `
+		MATCH (m:SyncMeta {key: 'watermark'})
+		RETURN CASE
+		         WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str
+		         WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid)
+		         ELSE '0'
+		       END AS last_lid,
+		       COALESCE(m.last_sync_unix, 0) AS last_sync_unix,
+		       COALESCE(m.cache_digest, '') AS cache_digest,
+		       COALESCE(m.self_uid, '') AS self_uid,
+		       COALESCE(m.user_paused, false) AS user_paused
+	`, nil)
+	if err != nil || qr == nil || len(qr.Rows) == 0 {
+		return syncWatermark{}, false
+	}
+	r := qr.Rows[0]
+	return syncWatermark{
+		LastLID:      asInt64(r["last_lid"]),
+		LastSyncUnix: asInt64(r["last_sync_unix"]),
+		CacheDigest:  strings.TrimSpace(asString(r["cache_digest"])),
+		SelfUID:      strings.TrimSpace(asString(r["self_uid"])),
+		UserPaused:   asBool(r["user_paused"]),
+	}, true
+}
+
+func markSyncUserPaused(ctx context.Context, q graphQueryer) {
+	if q == nil {
+		return
+	}
+	_, _ = q.Query(ctx, `
+		MERGE (m:SyncMeta {key: 'watermark'})
+		SET m.user_paused = true
+	`, nil)
+	_ = q.Checkpoint(ctx)
+}
+
 // relateClient speaks RelateDB v1.7's loopback HTTP Query API v2.
 type relateClient struct {
 	baseURL string
@@ -171,6 +227,10 @@ func effectiveEmbedIdentity(cfg Config) (mode, model string, dim int, spec strin
 // and FLOAT16 cosine vector indexes (with pre-filter WITH properties) for WeMemo,
 // and verifies vector dimension + embedding-model compatibility against any existing data.
 func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta, error) {
+	return ensureSchema(ctx, c, cfg)
+}
+
+func ensureSchema(ctx context.Context, c graphQueryer, cfg Config) (schemaMeta, error) {
 	curMode, curModel, dim, curSpec := effectiveEmbedIdentity(cfg)
 
 	var (
@@ -182,8 +242,8 @@ func (c *relateClient) EnsureSchema(ctx context.Context, cfg Config) (schemaMeta
 		prevDim = asInt(qr.Rows[0]["dim"])
 		prevSpec = strings.TrimSpace(asString(qr.Rows[0]["spec"]))
 	}
-	if qr, err := c.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN CASE WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid) ELSE '0' END AS lid", nil); err == nil && len(qr.Rows) > 0 {
-		hasData = asInt64(qr.Rows[0]["lid"]) > 0
+	if wm, ok := readSyncWatermark(ctx, c); ok {
+		hasData = wm.LastLID > 0
 	}
 
 	if prevDim > 0 && prevDim != dim {

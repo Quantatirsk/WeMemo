@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,95 +17,69 @@ import (
 	"wememo/internal/platform"
 )
 
-// Manager owns the RelateDB child process lifecycle, WeMM-Embedding-Omni-3B client,
-// incremental sync worker, read-only MCP follower, and thread-safe query facade.
+const defaultAutoSyncInitialDelay = 60 * time.Second
+
+var errKGNotReady = errors.New("请先在「图谱与搜索」设置中启用知识图谱并完成同步")
+
+// Manager owns the RelateDB child process lifecycle, WeMM-Embedding-Omni client,
+// incremental sync coordinator, analytics/anchor caches, and thread-safe query facade.
 type Manager struct {
-	lifeMu sync.Mutex // serializes OpenLive / Configure / Close transitions
+	lifeMu sync.Mutex // serializes OpenLive / Configure / ClearStore / StartSync / Close transitions
 	mu     sync.Mutex // guards state fields and active process pointers
 
-	baseDir        string
-	ds             DataSource
-	persistConfig  func(Config) error
-	onProgress     func(SyncProgress)
-	onLocalInstall func(LocalAIInstallProgress)
-	cfg            Config
-	relateBin   string
-	relateVer   string
-	anydocBin   string
-	anydocVer   string
-	pdfRenderer docindex.PDFRenderer
+	baseDir             string
+	ds                  DataSource
+	persistConfig       func(Config) error
+	onLocalInstall      func(LocalAIInstallProgress)
+	onLifecycleChanged  func(ctx context.Context, cfg Config, ready bool)
+	customEmbedder      embedderPort
+	cfg                 Config
+	relateBin           string
+	relateVer           string
+	docExtractor        *docindex.Extractor
 	profileHash         string
 	storePath           string
 	indexMismatch       bool
 	indexMismatchReason string
 	indexedEmbedSpec    string
-	state               string // "disabled" | "starting" | "ready" | "error"
-	lastErr     string
-	mcpErr      string
+	state               string // "disabled" | "starting" | "ready" | "empty" | "error"
+	closed              bool
+	lastErr             string
 
 	proc        *serveProcess
-	mcpProc     *serveProcess // private ephemeral --read-only[=live] --safe follower with RELATE_AUTH
-	mcpGate     *mcpProxy     // hardened loopback proxy enforcing Host, no-Origin, and Bearer token
 	embedder    embedderPort
 	localRunner *localEmbedRunner
 	cache       *analyticsCache
+	anchors     *anchorCache
+	counts      *countsCache
+	syncer      *syncCoordinator
 
 	localInstallMu     sync.Mutex
 	localInstall       LocalAIInstallProgress
 	localInstallCancel context.CancelFunc
-
-	anchorMu     sync.Mutex
-	anchorKey    string
-	anchorVecs   map[string][]float64
-	visAnchorKey string
-	visAnchors   map[string][]float64
+	localInstallDone   chan struct{}
 
 	probeMu       sync.Mutex
 	probeAt       time.Time
 	probeOnline   bool
 	probeEndpoint string
-
-	countsMu        sync.Mutex
-	countsGen       uint64
-	countsValidGen  uint64
-	countsWhileSync bool
-	countsStore     string
-	countsCached    Counts
-	yearsCached     []string
-	countsCachedAt  time.Time
-
-	syncMu     sync.Mutex
-	syncState  SyncProgress
-	syncCancel context.CancelFunc
-	syncDone   chan struct{}
-	userPaused bool
-
-	precomputeMu     sync.Mutex
-	precomputeCancel context.CancelFunc
-	precomputeDone   chan struct{}
-
-	disableAutoSync  bool
-	autoInitialDelay time.Duration
-	autoIntervalTest time.Duration
-	autoCancel       context.CancelFunc
-	autoDone         chan struct{}
-	nextAutoSyncAt   time.Time
 }
 
 // ManagerOptions configures a Manager instance.
 type ManagerOptions struct {
 	BaseDir                  string
 	DataSource               DataSource
+	Embedder                 embedderPort // optional test seam overriding default local/cloud embedder
+	DocExtractor             *docindex.Extractor
 	InitialConfig            Config
 	PersistConfig            func(Config) error
 	OnSyncProgress           func(SyncProgress)
 	OnLocalInstallProgress   func(LocalAIInstallProgress)
+	OnLifecycleChanged       func(ctx context.Context, cfg Config, ready bool)
 	DisableAutoSync          bool
 	AutoSyncInitialDelay     time.Duration
 	AutoSyncIntervalOverride time.Duration
 }
-
-const defaultAutoSyncInitialDelay = 60 * time.Second
 
 // NewManager creates a dormant KG Manager (0 MiB RAM until enabled).
 func NewManager(opts ManagerOptions) *Manager {
@@ -114,7 +87,7 @@ func NewManager(opts ManagerOptions) *Manager {
 	if baseDir == "" {
 		baseDir = platform.KGDataDir()
 	}
-	cfg := platform.NormalizeKGConfig(opts.InitialConfig)
+	cfg := NormalizeConfig(opts.InitialConfig)
 	if cfg.EnableMCP && cfg.MCPToken == "" {
 		cfg.MCPToken = GenerateMCPToken()
 		if opts.PersistConfig != nil {
@@ -126,42 +99,111 @@ func NewManager(opts ManagerOptions) *Manager {
 	if bin != "" {
 		ver = probeRelateVersion(context.Background(), bin)
 	}
-	anydocBin := docindex.ResolveAnydocBinary()
-	anydocVer := ""
-	if anydocBin != "" {
-		anydocVer = docindex.ProbeAnydocVersion(context.Background(), anydocBin)
+	docExt := opts.DocExtractor
+	if docExt == nil {
+		docExt = docindex.NewExtractor()
 	}
-	pdfRend := docindex.DetectPDFRenderer()
 	m := &Manager{
-		baseDir:          baseDir,
-		ds:               opts.DataSource,
-		persistConfig:    opts.PersistConfig,
-		onProgress:       opts.OnSyncProgress,
-		onLocalInstall:   opts.OnLocalInstallProgress,
-		cfg:              cfg,
-		relateBin:        bin,
-		relateVer:        ver,
-		anydocBin:        anydocBin,
-		anydocVer:        anydocVer,
-		pdfRenderer:      pdfRend,
-		state:            "disabled",
-		localRunner:      newLocalEmbedRunner(platform.LocalAIDir(), cfg.LocalModelDir),
-		syncState:        SyncProgress{Stage: "idle", StageLabel: "未开始同步"},
-		localInstall:     LocalAIInstallProgress{Stage: "idle", StageLabel: "未开始下载"},
-		disableAutoSync:  opts.DisableAutoSync,
-		autoInitialDelay: opts.AutoSyncInitialDelay,
-		autoIntervalTest: opts.AutoSyncIntervalOverride,
+		baseDir:            baseDir,
+		ds:                 opts.DataSource,
+		persistConfig:      opts.PersistConfig,
+		onLocalInstall:     opts.OnLocalInstallProgress,
+		onLifecycleChanged: opts.OnLifecycleChanged,
+		customEmbedder:     opts.Embedder,
+		cfg:                cfg,
+		relateBin:          bin,
+		relateVer:          ver,
+		docExtractor:       docExt,
+		state:              "disabled",
+		localRunner:        newLocalEmbedRunner(platform.LocalAIDir(), cfg.LocalModelDir),
+		anchors:            newAnchorCache(),
+		counts:             newCountsCache(),
+		syncer:             newSyncCoordinator(opts.DisableAutoSync, opts.AutoSyncInitialDelay, opts.AutoSyncIntervalOverride, opts.OnSyncProgress),
+		localInstall:       LocalAIInstallProgress{Stage: "idle", StageLabel: "未开始下载"},
 	}
 	m.embedder = m.buildEmbedClient(cfg)
 	return m
 }
 
 func (m *Manager) buildEmbedClient(cfg Config) embedderPort {
-	if cfg.EmbedMode == platform.KGEmbedModeLocal && m.localRunner != nil {
+	if m.customEmbedder != nil {
+		return m.customEmbedder
+	}
+	if cfg.EmbedMode == EmbedModeLocal && m.localRunner != nil {
 		m.localRunner.SetCustomModelDir(cfg.LocalModelDir)
 		return newLocalLlamaEmbedder(m.localRunner, cfg.Dimensions, m.localInstallSnapshot)
 	}
 	return newCloudEmbedder(cfg)
+}
+
+func (m *Manager) notifyLifecycle(ctx context.Context) {
+	if m == nil || m.onLifecycleChanged == nil {
+		return
+	}
+	m.mu.Lock()
+	cfg := m.cfg
+	ready := !m.closed && m.proc != nil && m.state == "ready"
+	m.mu.Unlock()
+	m.onLifecycleChanged(ctx, cfg, ready)
+}
+
+// ConfigSnapshot returns a copy of the active KG Config.
+func (m *Manager) ConfigSnapshot() Config {
+	if m == nil {
+		return DefaultConfig()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg
+}
+
+// IsReady reports whether the live RelateDB writer store is open and accepting queries.
+func (m *Manager) IsReady() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.closed && m.proc != nil && m.state == "ready"
+}
+
+// HasIndexedEpisodes reports whether at least one Episode node exists in the live store.
+func (m *Manager) HasIndexedEpisodes(ctx context.Context) bool {
+	client, _, _, _, _ := m.snapshotRuntime()
+	if client == nil {
+		return false
+	}
+	qr, err := client.Query(ctx, `MATCH (e:Episode) RETURN e.ep_id AS id LIMIT 1`, nil)
+	return err == nil && qr != nil && len(qr.Rows) > 0
+}
+
+// StartReadOnlyFollower launches a dedicated --read-only=live --safe RelateDB follower
+// over the active store path for the standalone mcpgateway package.
+func (m *Manager) StartReadOnlyFollower(ctx context.Context) (mcpURL, user, pass string, stop func(), err error) {
+	if m == nil {
+		return "", "", "", nil, errors.New("知识图谱管理器未初始化")
+	}
+	m.mu.Lock()
+	if m.closed || m.proc == nil || m.relateBin == "" || m.storePath == "" {
+		m.mu.Unlock()
+		return "", "", "", nil, errKGNotReady
+	}
+	bin := m.relateBin
+	storePath := m.storePath
+	m.mu.Unlock()
+
+	f, ferr := startServeProcess(ctx, serveOptions{
+		BinPath:    bin,
+		DBPath:     storePath,
+		FollowLive: true,
+		EnableHTTP: false,
+		EnableMCP:  true,
+		MCPPort:    0,
+	})
+	if ferr != nil {
+		return "", "", "", nil, ferr
+	}
+	return f.mcpURL, f.user, f.pass, func() { f.Stop(false) }, nil
 }
 
 // OpenLive attaches the KG Manager to a live WeCom profile. If cfg.Enabled is false, it stays dormant (0 MiB RAM).
@@ -172,7 +214,7 @@ func (m *Manager) OpenLive(ctx context.Context, profileHash string) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 
-	m.stopAutoSyncLoop()
+	m.syncer.StopAutoLoop()
 	m.CancelSyncAndWait()
 	m.stopProcs(true)
 
@@ -186,17 +228,19 @@ func (m *Manager) OpenLive(ctx context.Context, profileHash string) error {
 	if !m.cfg.Enabled {
 		m.state = "disabled"
 		m.lastErr = ""
-		m.mcpErr = ""
 		m.mu.Unlock()
+		m.notifyLifecycle(ctx)
 		return nil
 	}
 	m.mu.Unlock()
 
-	return m.startActiveStoreLocked(ctx, true)
+	err := m.startActiveStoreLocked(ctx, true)
+	m.notifyLifecycle(ctx)
+	return err
 }
 
 func (m *Manager) normalizeAndPersistConfig(cfg Config) (Config, error) {
-	norm := platform.NormalizeKGConfig(cfg)
+	norm := NormalizeConfig(cfg)
 	m.mu.Lock()
 	prevToken := m.cfg.MCPToken
 	m.mu.Unlock()
@@ -228,7 +272,7 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 
-	m.stopAutoSyncLoop()
+	m.syncer.StopAutoLoop()
 	m.CancelSyncAndWait()
 	m.ensureRelateBinary(ctx)
 	m.stopProcs(true)
@@ -244,8 +288,8 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) error {
 		m.indexMismatchReason = ""
 		m.indexedEmbedSpec = ""
 		m.lastErr = ""
-		m.mcpErr = ""
 		m.mu.Unlock()
+		m.notifyLifecycle(ctx)
 		return nil
 	}
 	if m.storePath == "" {
@@ -266,20 +310,22 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) error {
 			m.indexMismatchReason = ""
 			m.indexedEmbedSpec = ""
 			m.lastErr = ""
-			m.mcpErr = ""
 			m.mu.Unlock()
+			m.notifyLifecycle(ctx)
 			return nil
 		}
 	}
 
-	return m.startActiveStoreLocked(ctx, true)
+	err = m.startActiveStoreLocked(ctx, true)
+	m.notifyLifecycle(ctx)
+	return err
 }
 
 // SaveConfig persists and applies updated KG settings, probing the active embedding runtime
-// and tolerating ErrIndexMismatch (which is surfaced via Status.IndexMismatch for UI rebuild prompts).
+// and tolerating ErrIndexMismatch (surfaced via Status.IndexMismatch for UI rebuild prompts).
 func (m *Manager) SaveConfig(ctx context.Context, cfg Config) (Status, error) {
 	if m == nil {
-		norm := platform.NormalizeKGConfig(cfg)
+		norm := NormalizeConfig(cfg)
 		return Status{State: "disabled", Config: norm}, errors.New("知识图谱管理器未初始化")
 	}
 	if err := m.Configure(ctx, cfg); err != nil && !errors.Is(err, ErrIndexMismatch) {
@@ -289,7 +335,7 @@ func (m *Manager) SaveConfig(ctx context.Context, cfg Config) (Status, error) {
 }
 
 // RotateMCPToken mints a fresh 256-bit persistent MCP Bearer token, saves it via PersistConfig,
-// and reloads the read-only MCP gateway.
+// and reloads the KG + MCP gateway lifecycle.
 func (m *Manager) RotateMCPToken(ctx context.Context) (Status, error) {
 	if m == nil {
 		return Status{State: "disabled"}, errors.New("知识图谱管理器未初始化")
@@ -316,11 +362,11 @@ func (m *Manager) ImportLocalModelDir(ctx context.Context, dir string) (Status, 
 	m.mu.Lock()
 	next := m.cfg
 	m.mu.Unlock()
-	next.EmbedMode = platform.KGEmbedModeLocal
+	next.EmbedMode = EmbedModeLocal
 	next.LocalModelDir = strings.TrimSpace(dir)
 	next.Enabled = true
 	if next.Dimensions <= 0 || next.Dimensions > 1024 {
-		next.Dimensions = platform.DefaultKGDimensions
+		next.Dimensions = DefaultDimensions
 	}
 	if err := m.Configure(ctx, next); err != nil && !errors.Is(err, ErrIndexMismatch) {
 		return m.Status(ctx, false), err
@@ -379,17 +425,14 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context, allowAutoSync bool
 	m.indexMismatchReason = ""
 	m.indexedEmbedSpec = ""
 	m.lastErr = ""
-	m.mcpErr = ""
 	m.mu.Unlock()
 
-	opts := serveOptions{
+	sp, err := startServeProcess(ctx, serveOptions{
 		BinPath:    bin,
 		DBPath:     storePath,
 		EnableHTTP: true,
 		EnableMCP:  false,
-	}
-
-	sp, err := startServeProcess(ctx, opts)
+	})
 	if err != nil {
 		m.mu.Lock()
 		m.state = "error"
@@ -413,205 +456,75 @@ func (m *Manager) startActiveStoreLocked(ctx context.Context, allowAutoSync bool
 			m.mu.Unlock()
 			return serr
 		}
-		if qr, qerr := sp.client.Query(ctx, "MATCH (m:SyncMeta {key:'watermark'}) RETURN CASE WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid) ELSE '0' END AS lid, m.last_sync_unix AS ts, COALESCE(m.user_paused, false) AS paused", nil); qerr == nil && len(qr.Rows) > 0 {
-			lid := asInt64(qr.Rows[0]["lid"])
-			ts := asInt64(qr.Rows[0]["ts"])
-			paused := asBool(qr.Rows[0]["paused"])
-			m.syncMu.Lock()
-			m.syncState.LastSyncedID = lid
-			m.syncState.LastSyncUnix = ts
-			m.syncState.LastSyncText = FormatUnixBeijing(ts)
-			m.userPaused = paused
-			if paused {
-				m.syncState.Stage = "paused"
-				m.syncState.StageLabel = "已暂停"
-				m.syncState.Detail = "上次任务已暂停，点击继续即可从断点恢复"
-			}
-			m.syncMu.Unlock()
-		}
-	}
-
-	// Dedicated private read-only MCP process (with private RELATE_AUTH) fronted by a hardened
-	// Go loopback proxy (Host check + Origin rejection + 256-bit Bearer token).
-	var mcpFollower *serveProcess
-	var gate *mcpProxy
-	var mcpErrText string
-	if cfg.EnableMCP {
-		f, ferr := startServeProcess(ctx, serveOptions{
-			BinPath:    bin,
-			DBPath:     storePath,
-			FollowLive: true,
-			EnableHTTP: false,
-			EnableMCP:  true,
-			MCPPort:    0, // always bind private ephemeral port behind mcpProxy
-		})
-		if ferr != nil {
-			mcpErrText = fmt.Sprintf("只读 MCP 服务启动失败: %v", ferr)
-		} else {
-			p, perr := startMCPProxy(cfg.MCPPort, cfg.MCPToken, f.mcpURL, f.user, f.pass, mcpGatewayHooks{
-				Search:            m.Search,
-				FindExperts:       m.FindExperts,
-				QueryTopicDossier: m.QueryTopicDossier,
-				PersonCollab:      m.PersonCollab,
-				Intelligence:      m.Intelligence,
-			})
-			if perr != nil {
-				f.Stop(false)
-				mcpErrText = fmt.Sprintf("只读 MCP 代理端口绑定失败: %v", perr)
-			} else {
-				mcpFollower = f
-				gate = p
-			}
+		if wm, ok := readSyncWatermark(ctx, sp.client); ok {
+			m.syncer.HydrateWatermark(wm)
 		}
 	}
 
 	m.stopProcs(false)
 	m.mu.Lock()
 	m.proc = sp
-	m.mcpProc = mcpFollower
-	m.mcpGate = gate
-	m.mcpErr = mcpErrText
 	m.cache = newAnalyticsCache(storePath)
 	m.state = "ready"
 	m.indexMismatch = smeta.Mismatch
 	m.indexMismatchReason = smeta.MismatchReason
 	m.indexedEmbedSpec = smeta.IndexedSpec
 	m.lastErr = ""
-	shouldAutoSync := allowAutoSync && !m.disableAutoSync && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 && !smeta.Mismatch
+	shouldAutoSync := allowAutoSync && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 && !smeta.Mismatch
+	activeCfg := m.cfg
 	m.mu.Unlock()
-	m.invalidateCountsCache()
+	m.counts.Invalidate()
 	if sp != nil && sp.client != nil && storePath != "" {
-		go func(cl *relateClient, spath string) {
+		go func(cl graphQueryer, spath string) {
 			wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = m.getOrQueryCounts(wctx, cl, spath, false)
+			_, _ = m.counts.GetOrQuery(wctx, cl, spath, m.syncer.IsActive)
 		}(sp.client, storePath)
 	}
 	if shouldAutoSync {
-		m.startAutoSyncLoop()
+		m.syncer.StartAutoLoop(activeCfg, m.tryAutoSync)
 	}
 	return nil
-}
-
-func (m *Manager) stopAutoSyncLoop() {
-	m.mu.Lock()
-	cancel := m.autoCancel
-	done := m.autoDone
-	m.autoCancel = nil
-	m.autoDone = nil
-	m.nextAutoSyncAt = time.Time{}
-	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-}
-
-func (m *Manager) startAutoSyncLoop() {
-	m.stopAutoSyncLoop()
-
-	m.mu.Lock()
-	if m.disableAutoSync || !m.cfg.Enabled || m.cfg.AutoSyncMinutes <= 0 {
-		m.mu.Unlock()
-		return
-	}
-	interval := time.Duration(m.cfg.AutoSyncMinutes) * time.Minute
-	if m.autoIntervalTest > 0 {
-		interval = m.autoIntervalTest
-	}
-	initialDelay := m.autoInitialDelay
-	if initialDelay <= 0 {
-		initialDelay = defaultAutoSyncInitialDelay
-	}
-	if initialDelay > interval {
-		initialDelay = interval
-	}
-	autoCtx, cancel := context.WithCancel(context.Background())
-	doneCh := make(chan struct{})
-	m.autoCancel = cancel
-	m.autoDone = doneCh
-	m.nextAutoSyncAt = time.Now().Add(initialDelay)
-	m.mu.Unlock()
-
-	go func() {
-		defer close(doneCh)
-		firstTimer := time.NewTimer(initialDelay)
-		defer firstTimer.Stop()
-		select {
-		case <-autoCtx.Done():
-			return
-		case <-firstTimer.C:
-		}
-
-		m.tryAutoSync()
-		m.mu.Lock()
-		m.nextAutoSyncAt = time.Now().Add(interval)
-		m.mu.Unlock()
-
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-autoCtx.Done():
-				return
-			case <-ticker.C:
-				m.tryAutoSync()
-				m.mu.Lock()
-				m.nextAutoSyncAt = time.Now().Add(interval)
-				m.mu.Unlock()
-			}
-		}
-	}()
 }
 
 func (m *Manager) tryAutoSync() {
 	m.mu.Lock()
 	ready := m.state == "ready" && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 && !m.indexMismatch
 	m.mu.Unlock()
-	if !ready {
+	if !ready || m.syncer.IsPaused() {
 		return
 	}
-	m.syncMu.Lock()
-	paused := m.userPaused
-	m.syncMu.Unlock()
-	if paused {
-		return
-	}
-	client, emb, cfg, ds, docOpts := m.snapshotRuntime()
+	client, emb, cfg, ds, docExt := m.snapshotRuntime()
 	if client == nil || ds == nil {
 		return
 	}
-	_ = m.launchSync(client, emb, cfg, ds, docOpts, false, true)
+	_ = m.launchSync(client, emb, cfg, ds, docExt, false, true)
 }
 
-// stopProcs detaches the MCP gateway and RelateDB child processes under m.mu, then stops them
-// outside m.mu so active MCP HTTP handlers calling m.Search()/m.FindExperts() never deadlock.
 func (m *Manager) stopProcs(checkpoint bool) {
-	m.cancelPrecomputeAndWait()
-	m.invalidateCountsCache()
+	m.syncer.CancelPrecomputeAndWait()
+	m.counts.Invalidate()
 	m.mu.Lock()
-	gate := m.mcpGate
-	mcpProc := m.mcpProc
 	proc := m.proc
-	m.mcpGate = nil
-	m.mcpProc = nil
 	m.proc = nil
 	m.mu.Unlock()
 
-	if gate != nil {
-		gate.Close()
-	}
-	if mcpProc != nil {
-		mcpProc.Stop(false)
-	}
+	var wg sync.WaitGroup
 	if proc != nil {
-		proc.Stop(checkpoint)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			proc.Stop(checkpoint)
+		}()
 	}
 	if m.localRunner != nil {
-		m.localRunner.Stop()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.localRunner.Stop()
+		}()
 	}
+	wg.Wait()
 }
 
 // Close cancels any active sync, checkpoints the live store, and terminates child processes cleanly.
@@ -623,13 +536,17 @@ func (m *Manager) Close() {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 
-	m.stopAutoSyncLoop()
-	m.CancelSyncAndWait()
+	m.syncer.StopAutoLoop()
+	m.syncer.CancelAndWait(1200 * time.Millisecond)
 	m.stopProcs(true)
+	if m.localRunner != nil {
+		m.localRunner.Close()
+	}
 	m.mu.Lock()
+	m.closed = true
 	m.state = "disabled"
-	m.mcpErr = ""
 	m.mu.Unlock()
+	m.notifyLifecycle(context.Background())
 }
 
 // Status returns the current runtime status, live entity counts, and endpoint health probe.
@@ -638,43 +555,36 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 		return Status{State: "disabled", Config: DefaultConfig()}
 	}
 	m.ensureRelateBinary(ctx)
+	anydocBin, anydocVer, pdfRend := m.docExtractor.Status(ctx)
 	m.mu.Lock()
 	st := Status{
-		State:           m.state,
-		Config:          m.cfg,
-		RelateBin:       m.relateBin,
-		RelateAvailable: m.relateBin != "",
-		RelateVersion:   m.relateVer,
-		AnydocAvailable: m.anydocBin != "",
-		AnydocVersion:   m.anydocVer,
-		PDFRenderer:     m.pdfRenderer.Kind,
-		StorePath:       m.storePath,
+		State:               m.state,
+		Config:              m.cfg,
+		RelateBin:           m.relateBin,
+		RelateAvailable:     m.relateBin != "",
+		RelateVersion:       m.relateVer,
+		AnydocAvailable:     anydocBin != "",
+		AnydocVersion:       anydocVer,
+		PDFRenderer:         pdfRend.Kind,
+		StorePath:           m.storePath,
 		MCPReadOnly:         true,
-		MCPError:            m.mcpErr,
+		MCPToken:            m.cfg.MCPToken,
 		IndexMismatch:       m.indexMismatch,
 		IndexMismatchReason: m.indexMismatchReason,
 		IndexedEmbedSpec:    m.indexedEmbedSpec,
 		LastError:           m.lastErr,
 	}
-	if !m.nextAutoSyncAt.IsZero() && m.cfg.Enabled && m.cfg.AutoSyncMinutes > 0 {
-		st.NextAutoSyncText = FormatUnixBeijing(m.nextAutoSyncAt.Unix())
-	}
-	if m.mcpGate != nil {
-		st.MCPURL = m.mcpGate.url
-		st.MCPToken = m.mcpGate.token
-	} else if m.cfg.MCPToken != "" {
-		st.MCPToken = m.cfg.MCPToken
-	}
-	var client *relateClient
+	var client graphQueryer
 	if m.proc != nil {
 		client = m.proc.client
 	}
 	emb := m.embedder
 	m.mu.Unlock()
 
-	m.syncMu.Lock()
-	st.Sync = m.syncState
-	m.syncMu.Unlock()
+	if nextAt := m.syncer.NextAutoSyncTime(); !nextAt.IsZero() && st.Config.Enabled && st.Config.AutoSyncMinutes > 0 {
+		st.NextAutoSyncText = FormatUnixBeijing(nextAt.Unix())
+	}
+	st.Sync = m.syncer.Snapshot()
 
 	if m.localRunner != nil {
 		loc := m.localRunner.Status(m.localInstallSnapshot())
@@ -682,7 +592,9 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 	}
 
 	if client != nil && st.State == "ready" {
-		st.Counts, st.AvailableYears = m.getOrQueryCounts(ctx, client, st.StorePath, st.Sync.Running)
+		st.Counts, st.AvailableYears = m.counts.GetOrQuery(ctx, client, st.StorePath, func() bool {
+			return st.Sync.Running || m.syncer.IsActive()
+		})
 	} else if st.StorePath != "" {
 		st.Counts.StoreBytes = dirOrFileSize(st.StorePath)
 	}
@@ -693,7 +605,7 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 		st.EndpointModel = pr.ModelName
 		st.EndpointLatency = pr.LatencyMs
 		st.EndpointError = pr.Error
-	} else if emb != nil && st.Config.EmbedMode == platform.KGEmbedModeLocal {
+	} else if emb != nil && st.Config.EmbedMode == EmbedModeLocal {
 		pr := emb.Probe(ctx)
 		st.EndpointHealthy = pr.Healthy
 		st.EndpointModel = pr.ModelName
@@ -704,162 +616,7 @@ func (m *Manager) Status(ctx context.Context, probeEndpoint bool) Status {
 	return st
 }
 
-func (m *Manager) invalidateCountsCache() {
-	if m == nil {
-		return
-	}
-	m.countsMu.Lock()
-	m.countsGen++
-	m.countsValidGen = 0
-	m.countsMu.Unlock()
-}
-
-func (m *Manager) hasActiveSync() bool {
-	m.syncMu.Lock()
-	defer m.syncMu.Unlock()
-	return m.syncDone != nil || m.syncState.Running
-}
-
-func (m *Manager) getOrQueryCounts(ctx context.Context, client *relateClient, storePath string, syncRunning bool) (Counts, []string) {
-	syncActive := syncRunning || m.hasActiveSync()
-	m.countsMu.Lock()
-	if m.countsGen == 0 {
-		m.countsGen = 1
-	}
-	gen := m.countsGen
-	if m.countsValidGen == gen && m.countsStore == storePath {
-		if !syncActive && !m.countsWhileSync {
-			c := m.countsCached
-			yrs := slices.Clone(m.yearsCached)
-			m.countsMu.Unlock()
-			return c, yrs
-		}
-		if syncActive && m.countsWhileSync && time.Since(m.countsCachedAt) < 1200*time.Millisecond {
-			c := m.countsCached
-			yrs := slices.Clone(m.yearsCached)
-			m.countsMu.Unlock()
-			return c, yrs
-		}
-	}
-	m.countsMu.Unlock()
-
-	storeBytes := dirOrFileSize(storePath)
-	qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	counts, ok1 := m.queryCounts(qctx, client, storeBytes)
-	years, ok2 := m.queryAvailableYears(qctx, client)
-	qErr := qctx.Err()
-	cancel()
-
-	if ok1 && ok2 && qErr == nil {
-		nowActive := syncRunning || m.hasActiveSync()
-		m.countsMu.Lock()
-		if m.countsGen == gen {
-			m.countsValidGen = gen
-			m.countsWhileSync = nowActive
-			m.countsStore = storePath
-			m.countsCached = counts
-			m.yearsCached = slices.Clone(years)
-			m.countsCachedAt = time.Now()
-		}
-		m.countsMu.Unlock()
-	}
-	return counts, years
-}
-
-func (m *Manager) queryCounts(ctx context.Context, client *relateClient, storeBytes int64) (Counts, bool) {
-	c := Counts{StoreBytes: storeBytes}
-	qr1, err1 := client.Query(ctx, `
-		CALL db.stats.retrieve('GRAPH COUNTS') YIELD data
-		RETURN data
-	`, nil)
-	if err1 == nil && qr1 != nil && len(qr1.Rows) > 0 {
-		if data, ok := qr1.Rows[0]["data"].(map[string]any); ok {
-			if nodes, ok := data["nodes"].([]any); ok {
-				for _, item := range nodes {
-					mp, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					cnt := asInt(mp["count"])
-					switch asString(mp["label"]) {
-					case "Person":
-						c.Persons = cnt
-					case "Department":
-						c.Departments = cnt
-					case "Conversation":
-						c.Conversations = cnt
-					case "Episode":
-						c.Episodes = cnt
-					case "Asset":
-						c.Assets = cnt
-					}
-				}
-			}
-			if rels, ok := data["relationships"].([]any); ok {
-				for _, item := range rels {
-					mp, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					if asString(mp["relationshipType"]) == "" {
-						c.Edges = asInt(mp["count"])
-					}
-				}
-			}
-		}
-	}
-	qr2, err2 := client.Query(ctx, `
-		OPTIONAL MATCH (e:Episode)
-		WITH sum(CASE WHEN e.embedding IS NOT NULL THEN 1 ELSE 0 END) AS ep_emb,
-		     sum(CASE WHEN e.embedding IS NULL AND COALESCE(e.embed_skip, false) = false AND COALESCE(e.snippet, '') <> '' THEN 1 ELSE 0 END) AS ep_pend
-		OPTIONAL MATCH (a:Asset) WHERE a.embedding IS NOT NULL
-		WITH ep_emb, ep_pend,
-		     sum(CASE WHEN a.modality = 'image' THEN 1 ELSE 0 END) AS img_emb,
-		     sum(CASE WHEN a.modality = 'audio' THEN 1 ELSE 0 END) AS aud_emb,
-		     sum(CASE WHEN a.modality = 'video' THEN 1 ELSE 0 END) AS vid_emb
-		OPTIONAL MATCH (u:DocUnit) WHERE u.embedding IS NOT NULL
-		RETURN ep_emb, ep_pend, img_emb, aud_emb, vid_emb,
-		       count(u) AS doc_units,
-		       sum(CASE WHEN u.unit_kind = 'text' THEN 1 ELSE 0 END) AS doc_txt,
-		       sum(CASE WHEN u.unit_kind = 'visual_page' THEN 1 ELSE 0 END) AS doc_vpage,
-		       sum(CASE WHEN u.unit_kind = 'embedded_image' THEN 1 ELSE 0 END) AS doc_eimg
-	`, nil)
-	if err2 == nil && qr2 != nil && len(qr2.Rows) > 0 {
-		r := qr2.Rows[0]
-		c.EmbeddedEpisodes = asInt(r["ep_emb"])
-		c.PendingEpisodes = asInt(r["ep_pend"])
-		c.EmbeddedImages = asInt(r["img_emb"])
-		c.EmbeddedAudios = asInt(r["aud_emb"])
-		c.EmbeddedVideos = asInt(r["vid_emb"])
-		c.DocUnits = asInt(r["doc_units"])
-		c.DocTextChunks = asInt(r["doc_txt"])
-		c.DocVisualPages = asInt(r["doc_vpage"])
-		c.DocEmbeddedImages = asInt(r["doc_eimg"])
-	}
-	return c, err1 == nil && err2 == nil
-}
-
-func (m *Manager) queryAvailableYears(ctx context.Context, client *relateClient) ([]string, bool) {
-	qr, err := client.Query(ctx, `
-		MATCH (e:Episode)
-		WHERE COALESCE(e.ym, '') <> ''
-		RETURN DISTINCT substring(e.ym, 0, 4) AS yr
-		ORDER BY yr DESC
-	`, nil)
-	if err != nil || qr == nil {
-		return nil, false
-	}
-	years := make([]string, 0, len(qr.Rows))
-	for _, r := range qr.Rows {
-		if yr := strings.TrimSpace(asString(r["yr"])); len(yr) == 4 {
-			years = append(years, yr)
-		}
-	}
-	return years, true
-}
-
-// wipeStoreLocked stops all background loops/processes, clears all in-memory & on-disk graph,
-// vector, analytics, and anchor caches for the active profile, and deletes storePath completely.
+// wipeStoreLocked stops all background loops/processes, clears caches, and deletes storePath completely.
 // Caller must hold m.lifeMu.
 func (m *Manager) wipeStoreLocked() (string, error) {
 	m.mu.Lock()
@@ -873,16 +630,10 @@ func (m *Manager) wipeStoreLocked() (string, error) {
 	storePath := m.storePath
 	m.mu.Unlock()
 
-	m.stopAutoSyncLoop()
+	m.syncer.StopAutoLoop()
 	m.CancelSyncAndWait()
 	m.stopProcs(false)
-
-	m.anchorMu.Lock()
-	m.anchorKey = ""
-	m.anchorVecs = nil
-	m.visAnchorKey = ""
-	m.visAnchors = nil
-	m.anchorMu.Unlock()
+	m.anchors.Clear()
 
 	m.mu.Lock()
 	m.cache = nil
@@ -890,7 +641,6 @@ func (m *Manager) wipeStoreLocked() (string, error) {
 	m.indexMismatchReason = ""
 	m.indexedEmbedSpec = ""
 	m.lastErr = ""
-	m.mcpErr = ""
 	if m.cfg.Enabled {
 		m.state = "empty"
 	} else {
@@ -903,19 +653,13 @@ func (m *Manager) wipeStoreLocked() (string, error) {
 			return storePath, fmt.Errorf("清理旧图谱目录失败: %w", err)
 		}
 	}
-	m.invalidateCountsCache()
-
-	m.syncMu.Lock()
-	m.userPaused = false
-	m.syncState = SyncProgress{Stage: "idle"}
-	m.syncMu.Unlock()
-	m.emitSync(SyncProgress{Stage: "idle"})
+	m.counts.Invalidate()
+	m.syncer.ResetIdle()
 	return storePath, nil
 }
 
-// ClearStore deletes the active profile's RelateDB graph, HNSW vector indexes, analytics cache,
-// and anchor caches completely (0 B on disk, no RelateDB process running). A fresh store is
-// created on demand when the user next starts a sync or full rebuild.
+// ClearStore deletes the active profile's RelateDB graph, vector indexes, analytics cache,
+// and anchor caches completely.
 func (m *Manager) ClearStore(ctx context.Context) error {
 	if m == nil {
 		return errors.New("知识图谱管理器未初始化")
@@ -924,6 +668,7 @@ func (m *Manager) ClearStore(ctx context.Context) error {
 	defer m.lifeMu.Unlock()
 
 	_, err := m.wipeStoreLocked()
+	m.notifyLifecycle(ctx)
 	return err
 }
 
@@ -966,6 +711,7 @@ func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 
 	if fullRebuild {
 		if _, err := m.wipeStoreLocked(); err != nil {
+			m.notifyLifecycle(ctx)
 			return err
 		}
 		needStart = true
@@ -973,11 +719,13 @@ func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 
 	if needStart {
 		if err := m.startActiveStoreLocked(ctx, true); err != nil {
+			m.notifyLifecycle(ctx)
 			return err
 		}
+		m.notifyLifecycle(ctx)
 	}
 
-	client, emb, cfg, ds, docOpts := m.snapshotRuntime()
+	client, emb, cfg, ds, docExt := m.snapshotRuntime()
 	if client == nil {
 		return errors.New("本地索引服务尚未就绪")
 	}
@@ -985,208 +733,63 @@ func (m *Manager) StartSync(ctx context.Context, fullRebuild bool) error {
 		return errors.New("数据源未就绪")
 	}
 
-	m.syncMu.Lock()
-	m.userPaused = false
-	m.syncMu.Unlock()
-
-	return m.launchSync(client, emb, cfg, ds, docOpts, fullRebuild, false)
+	m.syncer.ClearPaused()
+	return m.launchSync(client, emb, cfg, ds, docExt, fullRebuild, false)
 }
 
 func (m *Manager) launchSync(
-	client *relateClient,
+	client graphQueryer,
 	emb embedderPort,
 	cfg Config,
 	ds DataSource,
-	docOpts docindex.Options,
+	docExtractor *docindex.Extractor,
 	fullRebuild bool,
 	isAuto bool,
 ) error {
-	m.syncMu.Lock()
-	if m.syncDone != nil || m.syncState.Running {
-		m.syncMu.Unlock()
-		return errors.New("索引正在同步中，请稍候")
-	}
-	sctx, cancel := context.WithCancel(context.Background())
-	doneCh := make(chan struct{})
-	m.syncCancel = cancel
-	m.syncDone = doneCh
-	prevState := m.syncState
-	var initProg SyncProgress
-	if !isAuto {
-		stageLabel := "正在准备同步数据"
-		if fullRebuild {
-			stageLabel = "正在清空旧数据并重新构建"
-		}
-		initProg = SyncProgress{
-			Running:      true,
-			Stage:        "scan",
-			StageLabel:   stageLabel,
-			Percent:      1,
-			LastSyncUnix: m.syncState.LastSyncUnix,
-			LastSyncText: m.syncState.LastSyncText,
-			LastSyncedID: m.syncState.LastSyncedID,
-		}
-		m.syncState = initProg
-	}
-	m.syncMu.Unlock()
-	m.invalidateCountsCache()
-
-	if !isAuto {
-		m.emitSync(initProg)
-	}
-
-	go func() {
-		defer close(doneCh)
-		defer cancel()
-
-		var lastEmit time.Time
-		var lastStage string
-		var lastLabel string
-		finalProg, noOp, err := runIncrementalSync(sctx, client, emb, ds, cfg, docOpts, fullRebuild, isAuto, func(p SyncProgress) {
-			now := time.Now()
-			m.syncMu.Lock()
-			if p.LastSyncUnix == 0 {
-				p.LastSyncUnix = m.syncState.LastSyncUnix
-				p.LastSyncText = m.syncState.LastSyncText
-				p.LastSyncedID = m.syncState.LastSyncedID
+	return m.syncer.Launch(syncRunDeps{
+		client:           client,
+		embedder:         emb,
+		cfg:              cfg,
+		ds:               ds,
+		docExtractor:     docExtractor,
+		fullRebuild:      fullRebuild,
+		isAuto:           isAuto,
+		invalidateCounts: m.counts.Invalidate,
+		stopLocalRunner: func() {
+			if m.localRunner != nil {
+				m.localRunner.Stop()
 			}
-			m.syncState = p
-			stageChanged := p.Stage != lastStage
-			labelChanged := p.StageLabel != lastLabel
-			shouldEmit := !p.Running || stageChanged || labelChanged || p.Percent == 100 || now.Sub(lastEmit) >= 250*time.Millisecond
-			if shouldEmit {
-				lastStage = p.Stage
-				lastLabel = p.StageLabel
-				lastEmit = now
-			}
-			m.syncMu.Unlock()
-
-			if stageChanged {
-				m.invalidateCountsCache()
-			}
-			if shouldEmit {
-				m.emitSync(p)
-			}
-		})
-
-		if err != nil {
-			m.syncMu.Lock()
-			pausedByUser := m.userPaused
-			m.syncMu.Unlock()
-
-			if isAuto && errors.Is(err, context.Canceled) && !pausedByUser {
-				m.invalidateCountsCache()
-				m.syncMu.Lock()
-				wasRunning := m.syncState.Running
-				m.syncState = prevState
-				m.syncCancel = nil
-				m.syncDone = nil
-				m.syncMu.Unlock()
-				if wasRunning {
-					m.emitSync(prevState)
-				}
-				return
-			}
-			stage := "error"
-			label := "同步失败"
-			detail := err.Error()
-			lastErr := err.Error()
-			if errors.Is(err, context.Canceled) {
-				if pausedByUser {
-					stage = "paused"
-					label = "已暂停"
-					detail = "进度已保存并释放模型内存，可随时继续"
-					lastErr = ""
-					cpCtx, cpCancel := context.WithTimeout(context.Background(), 3*time.Second)
-					_, _ = client.Query(cpCtx, `
-						MERGE (m:SyncMeta {key: 'watermark'})
-						SET m.user_paused = true
-					`, nil)
-					_ = client.Checkpoint(cpCtx)
-					cpCancel()
-					if m.localRunner != nil {
-						m.localRunner.Stop()
-					}
-				} else {
-					stage = "canceled"
-					label = "已取消同步"
-				}
-			}
-			m.invalidateCountsCache()
-			m.syncMu.Lock()
-			errProg := SyncProgress{
-				Running:      false,
-				Stage:        stage,
-				StageLabel:   label,
-				Percent:      m.syncState.Percent,
-				Done:         m.syncState.Done,
-				Total:        m.syncState.Total,
-				Detail:       detail,
-				LastError:    lastErr,
-				LastSyncUnix: m.syncState.LastSyncUnix,
-				LastSyncText: m.syncState.LastSyncText,
-				LastSyncedID: m.syncState.LastSyncedID,
-			}
-			m.syncState = errProg
-			m.syncCancel = nil
-			m.syncDone = nil
-			m.syncMu.Unlock()
-			m.emitSync(errProg)
-			return
-		}
-
-		m.invalidateCountsCache()
-		m.syncMu.Lock()
-		if !(isAuto && noOp) {
-			m.syncState = finalProg
-		}
-		m.syncCancel = nil
-		m.syncDone = nil
-		m.syncMu.Unlock()
-
-		// Invalidate stale analytics cache & warm current-year ego intelligence in background for 0ms UI open.
-		if !noOp {
+		},
+		onDataChanged: func() {
 			m.mu.Lock()
 			c := m.cache
 			m.mu.Unlock()
 			if c != nil {
 				c.Invalidate()
 			}
-			m.launchBackgroundPrecompute()
-		}
-	}()
-
-	return nil
+			m.syncer.LaunchPrecompute(func(pctx context.Context, curYear string) {
+				_, _ = m.Intelligence(pctx, curYear, "ego", false)
+			})
+		},
+	})
 }
 
-func (m *Manager) snapshotRuntime() (*relateClient, embedderPort, Config, DataSource, docindex.Options) {
+func (m *Manager) snapshotRuntime() (graphQueryer, embedderPort, Config, DataSource, *docindex.Extractor) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var client *relateClient
+	var client graphQueryer
 	if m.proc != nil {
 		client = m.proc.client
 	}
-	return client, m.embedder, m.cfg, m.ds, docindex.Options{
-		AnydocBin:      m.anydocBin,
-		PDFRenderer:    m.pdfRenderer,
-		MaxVisualPages: m.cfg.MaxDocVisualPages,
-	}
+	return client, m.embedder, m.cfg, m.ds, m.docExtractor
 }
 
-// CancelSync pauses an active background sync if running, saving already-flushed batches and sleeping local llama-server.
+// CancelSync pauses an active background sync if running.
 func (m *Manager) CancelSync() {
 	if m == nil {
 		return
 	}
-	m.syncMu.Lock()
-	cancel := m.syncCancel
-	if cancel != nil || m.syncState.Running {
-		m.userPaused = true
-	}
-	m.syncMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	m.syncer.Pause()
 }
 
 // CancelSyncAndWait cancels any running sync and waits for it to finish.
@@ -1194,87 +797,19 @@ func (m *Manager) CancelSyncAndWait() {
 	if m == nil {
 		return
 	}
-	m.syncMu.Lock()
-	cancel := m.syncCancel
-	done := m.syncDone
-	m.syncMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
+	m.syncer.CancelAndWait(0)
 }
 
-func (m *Manager) emitSync(p SyncProgress) {
-	if m.onProgress != nil {
-		m.onProgress(p)
-	}
-}
-
-func (m *Manager) cancelPrecomputeAndWait() {
-	m.precomputeMu.Lock()
-	cancel := m.precomputeCancel
-	done := m.precomputeDone
-	m.precomputeCancel = nil
-	m.precomputeDone = nil
-	m.precomputeMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-}
-
-func (m *Manager) launchBackgroundPrecompute() {
-	m.precomputeMu.Lock()
-	if m.precomputeDone != nil {
-		m.precomputeMu.Unlock()
-		return
-	}
-	pctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	doneCh := make(chan struct{})
-	m.precomputeCancel = cancel
-	m.precomputeDone = doneCh
-	m.precomputeMu.Unlock()
-
-	go func() {
-		defer close(doneCh)
-		defer cancel()
-		defer func() {
-			m.precomputeMu.Lock()
-			if m.precomputeDone == doneCh {
-				m.precomputeCancel = nil
-				m.precomputeDone = nil
-			}
-			m.precomputeMu.Unlock()
-		}()
-		curYear := strconv.Itoa(time.Now().In(time.FixedZone("CST", 8*3600)).Year())
-		_, _ = m.Intelligence(pctx, curYear, "ego", false)
-	}()
-}
-
-func (m *Manager) resolveSelfUID(ctx context.Context, client *relateClient, ds DataSource) string {
+func (m *Manager) resolveSelfUID(ctx context.Context, client graphQueryer, ds DataSource) string {
 	if ds != nil {
 		if uid := ds.SelfUID(); uid > 0 {
 			return strconv.FormatInt(uid, 10)
 		}
 	}
-	if client != nil {
-		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN COALESCE(m.self_uid, '') AS suid", nil); err == nil && qr != nil && len(qr.Rows) > 0 {
-			if s := strings.TrimSpace(asString(qr.Rows[0]["suid"])); s != "" && s != "0" {
-				return s
-			}
-		}
+	if wm, ok := readSyncWatermark(ctx, client); ok && wm.SelfUID != "" && wm.SelfUID != "0" {
+		return wm.SelfUID
 	}
 	return ""
-}
-
-func (m *Manager) currentWatermark() (int64, int64) {
-	m.syncMu.Lock()
-	defer m.syncMu.Unlock()
-	return m.syncState.LastSyncedID, m.syncState.LastSyncUnix
 }
 
 // Search executes unified 5-modality & inline-prefiltered hybrid WRRF search across Episodes, DocUnits, and Assets.
@@ -1284,7 +819,7 @@ func (m *Manager) Search(ctx context.Context, req SearchReq) (SearchResult, erro
 	}
 	client, emb, _, ds, _ := m.snapshotRuntime()
 	if client == nil {
-		return SearchResult{}, errors.New("请先在「图谱与搜索」设置中启用知识图谱并完成同步")
+		return SearchResult{}, errKGNotReady
 	}
 	selfUID := m.resolveSelfUID(ctx, client, ds)
 	return search(ctx, client, emb, ds, selfUID, req)
@@ -1303,7 +838,7 @@ func (m *Manager) FindExperts(ctx context.Context, topic, year string, limit int
 	return findTopicExperts(ctx, client, emb, selfUID, topic, year, limit)
 }
 
-// QueryTopicDossier builds a real-time (<120ms) cross-modal dossier (timeline, docs, images, media, experts) for any topic.
+// QueryTopicDossier builds a real-time (<120ms) cross-modal dossier for any topic.
 func (m *Manager) QueryTopicDossier(ctx context.Context, req TopicDossierReq) (TopicDossierResp, error) {
 	if m == nil {
 		return TopicDossierResp{}, errors.New("知识图谱未初始化")
@@ -1316,7 +851,7 @@ func (m *Manager) QueryTopicDossier(ctx context.Context, req TopicDossierReq) (T
 	return queryTopicDossier(ctx, client, emb, ds, selfUID, req)
 }
 
-// PersonCollab builds a real-time (<15ms DB) colleague relationship intelligence card with shared semantic workstreams.
+// PersonCollab builds a real-time (<15ms DB) colleague relationship intelligence card.
 func (m *Manager) PersonCollab(ctx context.Context, uid, year string) (PersonCollabResp, error) {
 	if m == nil {
 		return PersonCollabResp{}, errors.New("知识图谱未初始化")
@@ -1329,8 +864,7 @@ func (m *Manager) PersonCollab(ctx context.Context, uid, year string) (PersonCol
 	return computePersonCollabProfile(ctx, client, ds, selfUID, uid, year)
 }
 
-// GraphExplorer builds a bounded interactive entity/relationship graph for the "协作生态" ("ego") or
-// "存储模型" ("schema") view, or expands 1-hop real neighbors around req.FocusNodeID.
+// GraphExplorer builds a bounded interactive entity/relationship graph for "协作生态" ("ego") or "存储模型" ("schema").
 func (m *Manager) GraphExplorer(ctx context.Context, req GraphExplorerReq) (GraphExplorerResp, error) {
 	if m == nil {
 		return GraphExplorerResp{}, errors.New("知识图谱未初始化")
@@ -1343,9 +877,19 @@ func (m *Manager) GraphExplorer(ctx context.Context, req GraphExplorerReq) (Grap
 	return buildGraphExplorer(ctx, client, ds, selfUID, req)
 }
 
-// Intelligence returns the unified v2 analytics payload (Louvain cross-modal Topic Dossiers,
-// 6-axis Enterprise Work Archetypes + monthly evolution, Zero-OCR Visual Taxonomy, DocUnit Resonance
-// & Semantic Lineages, Multi-Sender File Cascades, and Ego/L2-Dept SNA), backed by sync-versioned caching.
+// GraphEdgeDetail queries the concrete shared conversations and dialogue episodes behind a graph edge.
+func (m *Manager) GraphEdgeDetail(ctx context.Context, req GraphEdgeDetailReq) (GraphEdgeDetailResp, error) {
+	if m == nil {
+		return GraphEdgeDetailResp{}, errors.New("知识图谱未初始化")
+	}
+	client, _, _, ds, _ := m.snapshotRuntime()
+	if client == nil {
+		return GraphEdgeDetailResp{}, errors.New("请先启用并同步知识图谱")
+	}
+	return buildGraphEdgeDetail(ctx, client, ds, req)
+}
+
+// Intelligence returns the unified v2 analytics payload, backed by sync-versioned caching.
 func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRefresh bool) (IntelligenceResp, error) {
 	t0 := time.Now()
 	year = strings.TrimSpace(year)
@@ -1358,7 +902,7 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 	}
 	selfUID := m.resolveSelfUID(ctx, client, ds)
 	normScope := normalizeScope(scope, selfUID)
-	lastLID, lastSyncUnix := m.currentWatermark()
+	lastLID, lastSyncUnix := m.syncer.Watermark()
 
 	m.mu.Lock()
 	cache := m.cache
@@ -1409,7 +953,6 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 		preprocessEpisodeVectors(corpus.Episodes, corpus.Dim)
 	}
 
-	// Execute independent heavy intelligence tracks concurrently!
 	var (
 		wg         sync.WaitGroup
 		months     []string
@@ -1438,7 +981,6 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 		orgSNA     OrgSNA
 	)
 
-	// Track 1: Louvain Topic Evolution + Cross-Modal Dossier Attachment
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -1449,14 +991,12 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 		attachDossierAssets(ctx, client, ds, corpus.Episodes, topics, topicMetas, corpus.EgoConvs, selfUID, year, normScope)
 	}()
 
-	// Track 2: 6-Axis Enterprise Work Archetypes + Monthly Evolution
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		if len(corpus.Episodes) == 0 || corpus.Dim == 0 {
 			return
 		}
-		// Compute local sorted months directly so we don't wait on Track 1.
 		mSet := make(map[string]struct{})
 		for _, e := range corpus.Episodes {
 			if e.YM != "" {
@@ -1478,7 +1018,6 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 		}
 	}()
 
-	// Track 3: Zero-OCR Image Visual Taxonomy
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -1490,21 +1029,18 @@ func (m *Manager) Intelligence(ctx context.Context, year, scope string, forceRef
 		)
 	}()
 
-	// Track 4: DocUnit Semantic Version Lineage + Document Resonance
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		lineages, resSummary, resonances = computeDocLineageAndResonance(ctx, client, ds, corpus.Episodes, corpus.EgoConvs, year, normScope)
 	}()
 
-	// Track 5: Multi-Sender File Propagation Chains
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		cascades, broadcasts = computeAssetPropagations(ctx, client, selfUID, year)
 	}()
 
-	// Track 6: Ego-Centric Directed SNA + Structural Brokers + L2 Dept Matrix
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -1559,8 +1095,7 @@ func (m *Manager) storePathSnapshot() string {
 	return m.storePath
 }
 
-// InvalidateProbeCache clears the cached embedding reachability result so the
-// next ProbeEmbeddingFast performs a live check.
+// InvalidateProbeCache clears the cached embedding reachability result.
 func (m *Manager) InvalidateProbeCache() {
 	if m == nil {
 		return
@@ -1570,8 +1105,7 @@ func (m *Manager) InvalidateProbeCache() {
 	m.probeMu.Unlock()
 }
 
-// ProbeEmbeddingFast checks embedding service reachability with a short bounded timeout (<=1.8s)
-// and caches the result for 20s per endpoint so switching Glimmer scopes offline stays instant.
+// ProbeEmbeddingFast checks embedding service reachability with a short bounded timeout (<=1.8s).
 func (m *Manager) ProbeEmbeddingFast(ctx context.Context) (kgState string, embeddingOnline bool) {
 	if m == nil {
 		return "disabled", false
@@ -1580,7 +1114,7 @@ func (m *Manager) ProbeEmbeddingFast(ctx context.Context) (kgState string, embed
 	state := m.state
 	emb := m.embedder
 	endpoint := m.cfg.Endpoint
-	if m.cfg.EmbedMode == platform.KGEmbedModeLocal {
+	if m.cfg.EmbedMode == EmbedModeLocal {
 		endpoint = "local://" + m.cfg.LocalModelDir
 	}
 	m.mu.Unlock()
@@ -1608,114 +1142,23 @@ func (m *Manager) ProbeEmbeddingFast(ctx context.Context) (kgState string, embed
 }
 
 func (m *Manager) resolveArchetypeAnchors(ctx context.Context, emb embedderPort, cfg Config) (map[string][]float64, error) {
+	names := make([]string, len(enterpriseArchetypes))
 	prompts := make([]string, len(enterpriseArchetypes))
 	for i, spec := range enterpriseArchetypes {
+		names[i] = spec.Key
 		prompts[i] = spec.Prompt
 	}
-	cacheKey := anchorPromptKey("arch", cfg, prompts)
-	m.anchorMu.Lock()
-	if m.anchorKey == cacheKey && len(m.anchorVecs) == len(enterpriseArchetypes) {
-		cached := m.anchorVecs
-		m.anchorMu.Unlock()
-		return cached, nil
-	}
-	m.anchorMu.Unlock()
-
-	storePath := m.storePathSnapshot()
-	if diskVecs, ok := loadPersistedAnchors(storePath, cacheKey, len(enterpriseArchetypes)); ok {
-		m.anchorMu.Lock()
-		m.anchorKey = cacheKey
-		m.anchorVecs = diskVecs
-		m.anchorMu.Unlock()
-		return diskVecs, nil
-	}
-
-	if emb == nil {
-		return nil, errors.New("向量客户端未初始化")
-	}
-	vecs, err := emb.EmbedTexts(ctx, prompts)
-	if err != nil {
-		return nil, err
-	}
-	if len(vecs) != len(enterpriseArchetypes) {
-		return nil, errors.New("原型锚点向量数量不匹配")
-	}
-	res := make(map[string][]float64, len(enterpriseArchetypes))
-	for i, spec := range enterpriseArchetypes {
-		res[spec.Key] = normalizeVec(vecs[i], 0)
-	}
-	savePersistedAnchors(storePath, cacheKey, res)
-	m.anchorMu.Lock()
-	m.anchorKey = cacheKey
-	m.anchorVecs = res
-	m.anchorMu.Unlock()
-	return res, nil
+	return m.anchors.Resolve(ctx, m.storePathSnapshot(), "arch", cfg, names, prompts, emb)
 }
 
 func (m *Manager) resolveVisualAnchors(ctx context.Context, emb embedderPort, cfg Config) (map[string][]float64, error) {
+	names := make([]string, len(visualTaxonomySpecs))
 	prompts := make([]string, len(visualTaxonomySpecs))
 	for i, spec := range visualTaxonomySpecs {
+		names[i] = spec.Key
 		prompts[i] = spec.Prompt
 	}
-	cacheKey := anchorPromptKey("vis", cfg, prompts)
-	m.anchorMu.Lock()
-	if m.visAnchorKey == cacheKey && len(m.visAnchors) == len(visualTaxonomySpecs) {
-		cached := m.visAnchors
-		m.anchorMu.Unlock()
-		return cached, nil
-	}
-	m.anchorMu.Unlock()
-
-	storePath := m.storePathSnapshot()
-	if diskVecs, ok := loadPersistedAnchors(storePath, cacheKey, len(visualTaxonomySpecs)); ok {
-		m.anchorMu.Lock()
-		m.visAnchorKey = cacheKey
-		m.visAnchors = diskVecs
-		m.anchorMu.Unlock()
-		return diskVecs, nil
-	}
-
-	if emb == nil {
-		return nil, errors.New("向量客户端未初始化")
-	}
-	vecs, err := emb.EmbedTexts(ctx, prompts)
-	if err != nil {
-		return nil, err
-	}
-	if len(vecs) != len(visualTaxonomySpecs) {
-		return nil, errors.New("视觉分类锚点数量不匹配")
-	}
-	res := make(map[string][]float64, len(visualTaxonomySpecs))
-	for i, spec := range visualTaxonomySpecs {
-		res[spec.Key] = normalizeVec(vecs[i], 0)
-	}
-	savePersistedAnchors(storePath, cacheKey, res)
-	m.anchorMu.Lock()
-	m.visAnchorKey = cacheKey
-	m.visAnchors = res
-	m.anchorMu.Unlock()
-	return res, nil
-}
-
-// TestMCP probes the running local hardened RelateDB read-only Streamable HTTP MCP proxy with `initialize` + `tools/list`.
-func (m *Manager) TestMCP(ctx context.Context) MCPProbeResp {
-	if m == nil {
-		return MCPProbeResp{ReadOnly: true, Tools: []MCPToolInfo{}, Error: "知识图谱未初始化"}
-	}
-	m.mu.Lock()
-	mcpURL := ""
-	mcpToken := ""
-	if m.mcpGate != nil {
-		mcpURL = m.mcpGate.url
-		mcpToken = m.mcpGate.token
-	}
-	mcpErr := m.mcpErr
-	m.mu.Unlock()
-
-	if mcpURL == "" && mcpErr != "" {
-		return MCPProbeResp{ReadOnly: true, Tools: []MCPToolInfo{}, Error: mcpErr}
-	}
-	return probeMCPServer(ctx, mcpURL, mcpToken)
+	return m.anchors.Resolve(ctx, m.storePathSnapshot(), "vis", cfg, names, prompts, emb)
 }
 
 func (m *Manager) localInstallSnapshot() LocalAIInstallProgress {
@@ -1734,8 +1177,7 @@ func (m *Manager) emitLocalInstall(p LocalAIInstallProgress) {
 	}
 }
 
-// StartLocalAIInstall downloads the pinned llama-server runtime (Cloudflare R2) and
-// WeMM-Embedding-Omni-0.9B-GGUF (Q4_K_M + mmproj.gguf from ModelScope) with resumable progress.
+// StartLocalAIInstall downloads the pinned llama-server runtime and WeMM-Embedding-Omni-0.9B-GGUF weights.
 func (m *Manager) StartLocalAIInstall(_ context.Context) error {
 	if m == nil {
 		return errors.New("知识图谱未初始化")
@@ -1746,7 +1188,9 @@ func (m *Manager) StartLocalAIInstall(_ context.Context) error {
 		return errors.New("本地模型正在下载中，请稍候")
 	}
 	dlCtx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
 	m.localInstallCancel = cancel
+	m.localInstallDone = doneCh
 	initProg := LocalAIInstallProgress{
 		Running:    true,
 		Stage:      "runtime",
@@ -1768,14 +1212,24 @@ func (m *Manager) StartLocalAIInstall(_ context.Context) error {
 	}
 	m.mu.Unlock()
 
+	clearHandle := func() {
+		m.localInstallMu.Lock()
+		if m.localInstallDone == doneCh {
+			m.localInstallCancel = nil
+		}
+		m.localInstallMu.Unlock()
+	}
+
 	go func() {
 		defer func() {
-			m.localInstallMu.Lock()
-			m.localInstallCancel = nil
-			m.localInstallMu.Unlock()
+			clearHandle()
 			cancel()
+			close(doneCh)
 		}()
 		err := installLocalAI(dlCtx, localRoot, customDir, func(p LocalAIInstallProgress) {
+			if !p.Running {
+				clearHandle()
+			}
 			m.emitLocalInstall(p)
 		})
 		if err != nil {
@@ -1785,6 +1239,7 @@ func (m *Manager) StartLocalAIInstall(_ context.Context) error {
 				stage = "canceled"
 				label = "已暂停下载（保留断点续传进度）"
 			}
+			clearHandle()
 			m.emitLocalInstall(LocalAIInstallProgress{
 				Running:    false,
 				Stage:      stage,
@@ -1798,7 +1253,7 @@ func (m *Manager) StartLocalAIInstall(_ context.Context) error {
 	return nil
 }
 
-// CancelLocalAIInstall cancels an in-progress local AI download while preserving `.wememo.part` files for resume.
+// CancelLocalAIInstall cancels an in-progress local AI download while preserving `.wememo.part` files.
 func (m *Manager) CancelLocalAIInstall() error {
 	if m == nil {
 		return nil
@@ -1812,13 +1267,33 @@ func (m *Manager) CancelLocalAIInstall() error {
 	return nil
 }
 
-// ClearLocalAI stops the managed llama-server, removes WeMemo's private runtime (~25 MB),
-// and optionally removes only the WeMM-0.9B-GGUF weights from the active/shared model cache.
+func (m *Manager) cancelLocalAIInstallAndWait() {
+	if m == nil {
+		return
+	}
+	m.localInstallMu.Lock()
+	cancel := m.localInstallCancel
+	doneCh := m.localInstallDone
+	m.localInstallMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if doneCh != nil {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-doneCh:
+		case <-timer.C:
+		}
+	}
+}
+
+// ClearLocalAI stops the managed llama-server, removes private runtime if unused, and optionally deletes weights.
 func (m *Manager) ClearLocalAI(deleteModel bool) error {
 	if m == nil {
 		return nil
 	}
-	_ = m.CancelLocalAIInstall()
+	m.cancelLocalAIInstallAndWait()
 	m.CancelSyncAndWait()
 	if m.localRunner != nil {
 		m.localRunner.Stop()

@@ -282,7 +282,7 @@ func scoreEnterpriseArchetypes(
 // Double-Centering (`X_c @ P_desc_c^T`) + Abstention Gate (`s_dbl >= 0.16 && margin >= 0.05 && s_raw >= 0.35`).
 func computeVisualTaxonomy(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	egoConvs map[string]struct{},
 	year, scope string,
@@ -561,7 +561,7 @@ type docCentroidRecord struct {
 //     and deduplicated by lineage cluster so sibling versions don't hog Top-K).
 func computeDocLineageAndResonance(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	eps []episodeRecord,
 	egoConvs map[string]struct{},
@@ -1042,7 +1042,7 @@ func computeDocLineageAndResonance(
 
 func mergeFallbackStemLineages(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	egoConvs map[string]struct{},
 	year, scope string,
 	existing []SemanticLineage,

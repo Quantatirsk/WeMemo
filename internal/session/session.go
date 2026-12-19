@@ -11,10 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"wememo/internal/assistant"
 	"wememo/internal/crypto"
+	"wememo/internal/docindex"
 	"wememo/internal/engine"
 	"wememo/internal/glimmer"
 	"wememo/internal/kg"
+	"wememo/internal/mcpgateway"
 	"wememo/internal/media"
 	"wememo/internal/mirror"
 	"wememo/internal/openexport"
@@ -78,9 +81,11 @@ type Options struct {
 	RevealPath           func(string) error
 	OnLiveUpdate         func(LiveUpdate)
 	OnOpenExportProgress func(openexport.OpenExportProgress)
-	OnKGSyncProgress         func(kg.SyncProgress)
-	OnKGLocalInstallProgress func(kg.LocalAIInstallProgress)
-	OnGlimmerEnriched        func(glimmer.Archive)
+	OnKGSyncProgress               func(kg.SyncProgress)
+	OnKGLocalInstallProgress       func(kg.LocalAIInstallProgress)
+	OnGlimmerEnriched              func(glimmer.Archive)
+	OnAssistantStream              func(assistant.StreamEvent)
+	OnAssistantModelInstall        func(assistant.ModelInstallProgress)
 }
 
 // Controller is the single deep runtime session module owning live mirror lifecycle,
@@ -88,16 +93,17 @@ type Options struct {
 // path-sandboxed file actions, and cancellable open-data / HTML export.
 type Controller struct {
 	mu                   sync.Mutex
-	configMu             sync.Mutex
 	mgr                  *mirror.Manager
 	eng                  *engine.Engine
 	kgMgr                *kg.Manager
+	mcpGW                *mcpgateway.Gateway
+	asstMgr              *assistant.Manager
 	openExporter         *OpenExportRunner
 	watchCancel          context.CancelFunc
 	watchDone            chan struct{}
 	disableWatch         bool
 	watchPeriod          time.Duration
-	configPath           string
+	configStore          *platform.ConfigStore
 	probeCache           platform.ClientStatus
 	probeCacheAt         time.Time
 	doctorCacheKey       string
@@ -112,35 +118,44 @@ type Controller struct {
 	onOpenExportProgress func(openexport.OpenExportProgress)
 	onGlimmerEnriched    func(glimmer.Archive)
 
-	glimmerMu     sync.Mutex
-	glimmerCancel context.CancelFunc
+	glimmerMu        sync.Mutex
+	glimmerCancel    context.CancelFunc
+	glimmerCachePath string
+	glimmerBase      *glimmer.BaseStore
+	glimmerEpoch     uint64
 }
 
 // New creates a session Controller wired to a fresh mirror.Manager and engine.Engine.
 func New(opts Options) *Controller {
 	mgr := mirror.NewManager(opts.MirrorOpts)
 	eng := engine.New(engine.Options{
-		Manager:           mgr,
-		InsightsCachePath: opts.InsightsCachePath,
-		AvatarCacheDir:    opts.AvatarCacheDir,
+		Manager:        mgr,
+		AvatarCacheDir: opts.AvatarCacheDir,
 	})
+	glimmerCachePath := strings.TrimSpace(opts.InsightsCachePath)
+	if glimmerCachePath == "" {
+		glimmerCachePath = glimmer.DefaultBaseCachePath()
+	}
 	period := opts.WatchInterval
 	if period <= 0 {
 		period = 30 * time.Second
 	}
-	cfgPath := strings.TrimSpace(opts.ConfigPath)
-	if cfgPath == "" {
-		cfgPath = platform.AppConfigPath()
+	cfgStore := platform.NewConfigStore(opts.ConfigPath)
+	initialKG := kg.DefaultConfig()
+	if ok, err := cfgStore.LoadSection("kg", &initialKG); err == nil && ok {
+		initialKG = kg.NormalizeConfig(initialKG)
 	}
-	initialCfg := platform.LoadAppConfigFrom(cfgPath)
-	initialKG := initialCfg.EffectiveKG()
+	initialAsst := assistant.DefaultConfig()
+	if ok, err := cfgStore.LoadSection("assistant", &initialAsst); err == nil && ok {
+		initialAsst = assistant.NormalizeConfig(initialAsst)
+	}
 	ctrl := &Controller{
 		mgr:                  mgr,
 		eng:                  eng,
 		openExporter:         NewOpenExportRunner(),
 		disableWatch:         opts.DisableWatch,
 		watchPeriod:          period,
-		configPath:           cfgPath,
+		configStore:          cfgStore,
 		customSourceRoot:     strings.TrimSpace(opts.MirrorOpts.CustomRoot),
 		targetPID:            opts.MirrorOpts.TargetPID,
 		clientProbe:          opts.ClientProbe,
@@ -149,19 +164,46 @@ func New(opts Options) *Controller {
 		onLiveUpdate:         opts.OnLiveUpdate,
 		onOpenExportProgress: opts.OnOpenExportProgress,
 		onGlimmerEnriched:    opts.OnGlimmerEnriched,
+		glimmerCachePath:     glimmerCachePath,
 	}
+	sharedDocExtractor := docindex.NewExtractor()
 	ctrl.kgMgr = kg.NewManager(kg.ManagerOptions{
-		DataSource:    eng,
+		DataSource:    NewKGDataSource(eng),
+		DocExtractor:  sharedDocExtractor,
 		InitialConfig: initialKG,
 		PersistConfig: func(next kg.Config) error {
-			return ctrl.updateAppConfig(func(appCfg *platform.AppConfig) {
-				cp := next
-				appCfg.KG = &cp
-			})
+			return cfgStore.SaveSection("kg", kg.NormalizeConfig(next))
 		},
 		OnSyncProgress:         opts.OnKGSyncProgress,
 		OnLocalInstallProgress: opts.OnKGLocalInstallProgress,
-		DisableAutoSync:        opts.DisableWatch,
+		OnLifecycleChanged: func(ctx context.Context, cfg kg.Config, ready bool) {
+			if ctrl.mcpGW != nil {
+				ctrl.mcpGW.ReconcileExternal(ctx, cfg.Enabled && cfg.EnableMCP && ready, cfg.MCPPort, cfg.MCPToken)
+			}
+		},
+		DisableAutoSync: opts.DisableWatch,
+	})
+	ctrl.mcpGW = mcpgateway.New(mcpgateway.Options{
+		Archive:      eng,
+		KG:           newMCPKGAdapter(ctrl.kgMgr),
+		DocExtractor: sharedDocExtractor,
+	})
+	ctrl.asstMgr = assistant.NewManager(assistant.ManagerOptions{
+		InitialConfig: initialAsst,
+		PersistConfig: func(next assistant.Config) error {
+			return cfgStore.SaveSection("assistant", assistant.NormalizeConfig(next))
+		},
+		EnsureMCP: func(ctx context.Context) (string, string, error) {
+			return ctrl.mcpGW.EnsureInternal(ctx)
+		},
+		SelfUserName: func() string {
+			if u := ctrl.eng.SelfUser(); u != nil {
+				return u.Name
+			}
+			return ""
+		},
+		OnStreamEvent:          opts.OnAssistantStream,
+		OnModelInstallProgress: opts.OnAssistantModelInstall,
 	})
 	return ctrl
 }
@@ -179,12 +221,35 @@ func (c *Controller) KG() *kg.Manager {
 	return c.kgMgr
 }
 
-func (c *Controller) updateAppConfig(fn func(*platform.AppConfig)) error {
-	c.configMu.Lock()
-	defer c.configMu.Unlock()
-	cfg := c.loadAppConfig()
-	fn(&cfg)
-	return c.saveAppConfig(cfg)
+// Assistant returns the built-in Pi Agent Assistant Manager.
+func (c *Controller) Assistant() *assistant.Manager {
+	if c == nil {
+		return nil
+	}
+	return c.asstMgr
+}
+
+// MCP returns the standalone read-only MCP Gateway.
+func (c *Controller) MCP() *mcpgateway.Gateway {
+	if c == nil {
+		return nil
+	}
+	return c.mcpGW
+}
+
+// EnrichKGStatus attaches the live external MCP gateway URL, token, and startup error onto a kg.Status snapshot.
+func (c *Controller) EnrichKGStatus(st kg.Status) kg.Status {
+	if c == nil || c.mcpGW == nil {
+		return st
+	}
+	ext := c.mcpGW.ExternalStatus()
+	st.MCPReadOnly = true
+	st.MCPURL = ext.URL
+	if ext.Token != "" {
+		st.MCPToken = ext.Token
+	}
+	st.MCPError = ext.Error
+	return st
 }
 
 // CustomSourceRoot returns the custom source root configured via --source (if any).
@@ -192,12 +257,36 @@ func (c *Controller) CustomSourceRoot() string {
 	return c.customSourceRoot
 }
 
-func (c *Controller) loadAppConfig() platform.AppConfig {
-	return platform.LoadAppConfigFrom(c.configPath)
+// TargetPID returns the explicit WeCom process ID configured via --pid (0 = auto-detect).
+func (c *Controller) TargetPID() int {
+	if c == nil {
+		return 0
+	}
+	return c.targetPID
 }
 
-func (c *Controller) saveAppConfig(cfg platform.AppConfig) error {
-	return platform.SaveAppConfigTo(c.configPath, cfg)
+// CachedDoctor runs crypto.RunDoctor with the controller's 5s TTL cache and configured targetPID.
+func (c *Controller) CachedDoctor(lockedPaths []string) crypto.DoctorReport {
+	sorted := append([]string(nil), lockedPaths...)
+	sort.Strings(sorted)
+	cacheKey := strings.Join(sorted, "\x00")
+	if c == nil {
+		return crypto.RunDoctor(sorted, 0)
+	}
+	c.mu.Lock()
+	useCached := c.doctorCacheKey == cacheKey && !c.doctorCacheAt.IsZero() && time.Since(c.doctorCacheAt) < statusProbeCacheTTL
+	cachedRep := c.doctorCacheReport
+	c.mu.Unlock()
+	if useCached {
+		return cachedRep
+	}
+	rep := crypto.RunDoctor(sorted, c.targetPID)
+	c.mu.Lock()
+	c.doctorCacheKey = cacheKey
+	c.doctorCacheReport = rep
+	c.doctorCacheAt = time.Now()
+	c.mu.Unlock()
+	return rep
 }
 
 func (c *Controller) emitLiveUpdate(payload LiveUpdate) {
@@ -208,11 +297,19 @@ func (c *Controller) emitLiveUpdate(payload LiveUpdate) {
 
 // Init opens live WeCom read-only mirrors, starts the periodic watcher, and opens the KG manager.
 func (c *Controller) Init(ctx context.Context) error {
+	// Reap any orphaned (PPID==1) child processes left behind by a previous SIGKILL / crash / dev hot-restart
+	// before opening RelateDB or local AI runtimes so `.relate.writer` locks and GPU/RAM are reclaimed immediately.
+	platform.ReapOrphanedChildProcesses(platform.KGDataDir(), platform.LocalAIDir())
+
 	if err := c.eng.Open(ctx); err != nil {
 		return err
 	}
 	c.StartWatcher()
-	_ = c.kgMgr.OpenLive(ctx, c.eng.MirrorStatus().ProfileHash)
+	profileHash := c.eng.MirrorStatus().ProfileHash
+	_ = c.kgMgr.OpenLive(ctx, profileHash)
+	if c.asstMgr != nil {
+		c.asstMgr.OpenProfile(profileHash)
+	}
 	return nil
 }
 
@@ -266,9 +363,29 @@ func (c *Controller) Shutdown() {
 	c.cancelGlimmerEnrich()
 	c.StopWatcher()
 	c.openExporter.CancelAndWait()
-	if c.kgMgr != nil {
-		c.kgMgr.Close()
+	var wg sync.WaitGroup
+	if c.asstMgr != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.asstMgr.Close()
+		}()
 	}
+	if c.mcpGW != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.mcpGW.Close()
+		}()
+	}
+	if c.kgMgr != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.kgMgr.Close()
+		}()
+	}
+	wg.Wait()
 	_ = c.eng.Close()
 	_ = c.mgr.Close()
 }
@@ -304,7 +421,6 @@ func (c *Controller) probeClient() platform.ClientStatus {
 func (c *Controller) GetAppStatus() AppStatus {
 	client := c.probeClient()
 	ms := c.eng.MirrorStatus()
-	appCfg := c.loadAppConfig()
 
 	exePath := "./wememo"
 	if p, err := os.Executable(); err == nil && p != "" {
@@ -327,7 +443,7 @@ func (c *Controller) GetAppStatus() AppStatus {
 		SelfUser:        c.eng.SelfUser(),
 		DBStatuses:      ms.DBStatuses,
 		LastError:       ms.LastError,
-		LastExportDir:   appCfg.LastExportDir,
+		LastExportDir:   c.configStore.GetString("lastExportDir"),
 	}
 
 	if ms.NeedsKey {
@@ -338,27 +454,10 @@ func (c *Controller) GetAppStatus() AppStatus {
 			}
 		}
 		if len(lockedPaths) > 0 {
-			sort.Strings(lockedPaths)
-			cacheKey := strings.Join(lockedPaths, "\x00")
-			c.mu.Lock()
-			useCached := c.doctorCacheKey == cacheKey && !c.doctorCacheAt.IsZero() && time.Since(c.doctorCacheAt) < statusProbeCacheTTL
-			cachedRep := c.doctorCacheReport
-			c.mu.Unlock()
-			if useCached {
-				st.KeyHint = cachedRep.Advice
-				st.SIPStatus = cachedRep.SIPStatus
-				st.SIPBlocking = cachedRep.SIPBlocking
-			} else {
-				rep := crypto.RunDoctor(lockedPaths, c.targetPID)
-				c.mu.Lock()
-				c.doctorCacheKey = cacheKey
-				c.doctorCacheReport = rep
-				c.doctorCacheAt = time.Now()
-				c.mu.Unlock()
-				st.KeyHint = rep.Advice
-				st.SIPStatus = rep.SIPStatus
-				st.SIPBlocking = rep.SIPBlocking
-			}
+			rep := c.CachedDoctor(lockedPaths)
+			st.KeyHint = rep.Advice
+			st.SIPStatus = rep.SIPStatus
+			st.SIPBlocking = rep.SIPBlocking
 		}
 	}
 	return st
@@ -378,8 +477,12 @@ func (c *Controller) RefreshLive(ctx context.Context) (RefreshResult, error) {
 			return RefreshResult{}, err
 		}
 		c.StartWatcher()
+		profileHash := c.eng.MirrorStatus().ProfileHash
 		if c.kgMgr != nil {
-			_ = c.kgMgr.OpenLive(ctx, c.eng.MirrorStatus().ProfileHash)
+			_ = c.kgMgr.OpenLive(ctx, profileHash)
+		}
+		if c.asstMgr != nil {
+			c.asstMgr.OpenProfile(profileHash)
 		}
 		changed = []string{mirror.DBInfo}
 	} else {

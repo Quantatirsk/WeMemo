@@ -140,10 +140,10 @@ func runTextBatchStream(
 	return warnNote, nil
 }
 
-func filterNonAudioVideoModalities(requested []string, keepAudio bool) []string {
+func filterLlamaModalities(requested []string, keepImage, keepAudio bool) []string {
 	out := make([]string, 0, len(requested))
 	for _, m := range requested {
-		if m == "video" || (m == "audio" && !keepAudio) {
+		if m == "video" || (m == "audio" && !keepAudio) || (m == "image" && !keepImage) {
 			continue
 		}
 		out = append(out, m)
@@ -224,7 +224,14 @@ func (l *localLlamaEmbedAdapter) ProbeWithAuthCheck(ctx context.Context) probeRe
 }
 
 func (l *localLlamaEmbedAdapter) FilterAssetModalities(_ context.Context, requested []string) []string {
-	return filterNonAudioVideoModalities(requested, false)
+	keepImage := true
+	if l != nil && l.runner != nil {
+		st := l.runner.Status(l.currentInstallProgress())
+		if st.ModelInstalled && !st.VisionInstalled {
+			keepImage = false
+		}
+	}
+	return filterLlamaModalities(requested, keepImage, false)
 }
 
 func (l *localLlamaEmbedAdapter) MediaConcurrency() int {
@@ -238,6 +245,8 @@ func (l *localLlamaEmbedAdapter) EmbedTexts(ctx context.Context, texts []string)
 	if l == nil || l.runner == nil {
 		return nil, errors.New("本地向量运行器未初始化")
 	}
+	l.runner.AcquireOp()
+	defer l.runner.ReleaseOp()
 	endpoint, apiKey, err := l.runner.EnsureRunning(ctx)
 	if err != nil {
 		return nil, err
@@ -277,15 +286,20 @@ func (l *localLlamaEmbedAdapter) EmbedImageBytes(ctx context.Context, raw []byte
 	if l == nil || l.runner == nil {
 		return nil, errors.New("本地向量运行器未初始化")
 	}
-	jpegBytes, _, err := prepareImageForEmbed(raw)
+	if !l.runner.VisionSupportedCached() {
+		return nil, errModalityUnsupported
+	}
+	jpegBytes, mimeType, err := prepareImageForEmbed(raw)
 	if err != nil {
 		return nil, err
 	}
+	l.runner.AcquireOp()
+	defer l.runner.ReleaseOp()
 	endpoint, apiKey, err := l.runner.EnsureRunning(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return doLlamaImageEmbed(ctx, l.http, endpoint, apiKey, l.model, l.dimensions, "<__media__>", jpegBytes, fusedText)
+	return doLlamaOpenAIImageEmbed(ctx, l.http, endpoint, apiKey, l.model, l.dimensions, mimeType, jpegBytes, fusedText)
 }
 
 func (l *localLlamaEmbedAdapter) EmbedAudioWAV(_ context.Context, _ string) ([]float64, error) {
@@ -498,11 +512,11 @@ func (e *cloudEmbedAdapter) probe(ctx context.Context, verifyEmbedAuth bool) pro
 }
 
 func (e *cloudEmbedAdapter) FilterAssetModalities(ctx context.Context, requested []string) []string {
-	isLlama, _, _, audioOK := e.detectProtocol(ctx)
+	isLlama, _, visionOK, audioOK := e.detectProtocol(ctx)
 	if !isLlama {
 		return requested
 	}
-	return filterNonAudioVideoModalities(requested, audioOK)
+	return filterLlamaModalities(requested, visionOK, audioOK)
 }
 
 func (e *cloudEmbedAdapter) MediaConcurrency() int {
@@ -585,7 +599,17 @@ func (e *cloudEmbedAdapter) EmbedImageBytes(ctx context.Context, raw []byte, fus
 		if !visionOK {
 			return nil, errModalityUnsupported
 		}
-		return doLlamaImageEmbed(ctx, e.http, e.endpoint, e.apiKey, e.model, e.dimensions, marker, jpegBytes, fusedText)
+		vec, ierr := doLlamaImageEmbed(ctx, e.http, e.endpoint, e.apiKey, e.model, e.dimensions, marker, jpegBytes, fusedText)
+		if ierr != nil && strings.Contains(strings.ToLower(ierr.Error()), "tokenize") {
+			// Remote llama-server randomizes media_marker on restart; refresh /props once and retry.
+			e.protoMu.Lock()
+			e.protoChecked = false
+			e.protoMu.Unlock()
+			if retryLlama, retryMarker, retryVision, _ := e.detectProtocol(ctx); retryLlama && retryVision && retryMarker != marker {
+				return doLlamaImageEmbed(ctx, e.http, e.endpoint, e.apiKey, e.model, e.dimensions, retryMarker, jpegBytes, fusedText)
+			}
+		}
+		return vec, ierr
 	}
 	dataURI := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(jpegBytes)
 	content := []map[string]any{
@@ -777,6 +801,41 @@ func doLlamaTextEmbed(
 		return nil, fmt.Errorf("向量数量不匹配: got %d want %d", len(vecs), len(texts))
 	}
 	return vecs, nil
+}
+
+// doLlamaOpenAIImageEmbed encodes an image (with optional fused context text) via llama-server's
+// OpenAI multimodal content array on /v1/embeddings, avoiding per-process randomized media_marker
+// coupling while letting llama-server apply the model's exact vision prompt template.
+func doLlamaOpenAIImageEmbed(
+	ctx context.Context,
+	httpClient *http.Client,
+	endpoint, apiKey, model string,
+	dimensions int,
+	mimeType string,
+	imgBytes []byte,
+	fusedText string,
+) ([]float64, error) {
+	if mimeType == "" {
+		mimeType = "image/jpeg"
+	}
+	dataURI := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(imgBytes)
+	content := []map[string]any{
+		{"type": "image_url", "image_url": map[string]any{"url": dataURI}},
+	}
+	if trimmed := strings.TrimSpace(fusedText); trimmed != "" {
+		content = append(content, map[string]any{"type": "text", "text": trimmed})
+	}
+	vecs, _, err := doHTTPEmbed(ctx, httpClient, endpoint, apiKey, dimensions, map[string]any{
+		"model": model,
+		"input": []map[string]any{{"content": content}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) == 0 {
+		return nil, errors.New("图片向量返回为空")
+	}
+	return vecs[0], nil
 }
 
 func doLlamaImageEmbed(

@@ -12,8 +12,10 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -105,7 +107,7 @@ func main() {
 
 	// Preserve `MYGO_GENERATE=src/mygo.ts go run .` code generation path unconditionally.
 	if os.Getenv("MYGO_GENERATE") != "" {
-		if err := runDesktopApp(*flagSource, *flagPID, *flagGlimmer); err != nil {
+		if err := runDesktopApp(ctx, *flagSource, *flagPID, *flagGlimmer); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -116,7 +118,7 @@ func main() {
 		os.Exit(runUnsupportedGUIFallback(ctx, reason, exportReq))
 	}
 
-	if err := runDesktopApp(*flagSource, *flagPID, *flagGlimmer); err != nil {
+	if err := runDesktopApp(ctx, *flagSource, *flagPID, *flagGlimmer); err != nil {
 		if runtime.GOOS == "linux" && isDesktopGUIUnsupportedErr(err) {
 			os.Exit(runUnsupportedGUIFallback(ctx, err.Error(), exportReq))
 		}
@@ -137,7 +139,7 @@ func preflightDesktopGUISupport() string {
 	return ""
 }
 
-func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error {
+func runDesktopApp(ctx context.Context, sourceRoot string, targetPID int, openGlimmerOnly bool) error {
 	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 	if web, err := fs.Sub(distFS, "dist"); err == nil {
@@ -147,13 +149,13 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 	app := mygo.App
 	app.SetName(platform.AppName)
 
-	svc := newNativeService(nativeServiceConfig{
-		mirrorOpts: mirror.Options{
+	svc := newDesktopShell(session.Options{
+		MirrorOpts: mirror.Options{
 			CustomRoot: sourceRoot,
 			TargetPID:  targetPID,
 		},
 	})
-	mygo.Bind(svc)
+	svc.bindAll()
 
 	openMain := func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -172,7 +174,10 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 		svc.setMainWindow(win)
 	}
 
-	var tray *mygo.Tray
+	var (
+		trayMu sync.Mutex
+		tray   *mygo.Tray
+	)
 
 	showOrOpenMain := func() {
 		if mw := svc.mainWindow(); mw != nil && !mw.IsDestroyed() {
@@ -202,7 +207,7 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 			}},
 			{Label: "立即刷新实时数据", Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
-					_, _ = svc.RefreshLive(context.Background())
+					_, _ = svc.ctrl.RefreshLive(context.Background())
 				}()
 			}},
 		}))
@@ -217,12 +222,12 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 			}},
 			{Label: "立即刷新实时数据", Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
-					_, _ = svc.RefreshLive(context.Background())
+					_, _ = svc.ctrl.RefreshLive(context.Background())
 				}()
 			}},
 			mygo.Separator(),
 			{Label: revealDataDirMenuLabel(), Click: func(*mygo.MenuItem, *mygo.Window) {
-				_ = svc.OpenWeComContainerDir()
+				_ = svc.ctrl.OpenWeComContainerDir()
 			}},
 			mygo.Separator(),
 			{Label: "退出" + platform.AppName, Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -238,7 +243,9 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 				Removable:      true,
 				Menu:           trayMenu,
 			}); err == nil {
+				trayMu.Lock()
 				tray = tr
+				trayMu.Unlock()
 			}
 		}
 
@@ -247,7 +254,7 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 			{Label: "文件", Submenu: []*mygo.MenuItem{
 				{Label: "立即刷新实时数据", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
 					go func() {
-						_, _ = svc.RefreshLive(context.Background())
+						_, _ = svc.ctrl.RefreshLive(context.Background())
 					}()
 				}},
 				{Label: "打开拾光", Accelerator: "CmdOrCtrl+Y", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -255,7 +262,7 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 				}},
 				mygo.Separator(),
 				{Label: revealDataDirMenuLabel(), Click: func(*mygo.MenuItem, *mygo.Window) {
-					_ = svc.OpenWeComContainerDir()
+					_ = svc.ctrl.OpenWeComContainerDir()
 				}},
 				mygo.Separator(),
 				{Role: mygo.RoleClose},
@@ -326,11 +333,33 @@ func runDesktopApp(sourceRoot string, targetPID int, openGlimmerOnly bool) error
 	app.OnQuitCanceled(func() {
 		quitConfirmed.Store(false)
 	})
-	app.OnQuit(func() {
-		if tray != nil {
-			tray.Destroy()
-			tray = nil
+	destroyTray := func() {
+		trayMu.Lock()
+		tr := tray
+		tray = nil
+		trayMu.Unlock()
+		if tr != nil {
+			tr.Destroy()
 		}
+	}
+
+	// Handle SIGINT/SIGTERM (e.g. `mygo dev` hot-restart or Ctrl+C) cleanly so relate serve,
+	// llama-server, and wememo-agent children are terminated and `.relate.writer` is released
+	// immediately instead of being orphaned when the dev runner sends SIGKILL.
+	if ctx != nil {
+		go func() {
+			<-ctx.Done()
+			quitConfirmed.Store(true)
+			svc.shutdown()
+			destroyTray()
+			app.Quit()
+			time.Sleep(1500 * time.Millisecond)
+			os.Exit(0)
+		}()
+	}
+
+	app.OnQuit(func() {
+		destroyTray()
 		svc.shutdown()
 	})
 

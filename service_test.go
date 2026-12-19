@@ -19,6 +19,7 @@ import (
 	"wememo/internal/mirror"
 	"wememo/internal/openexport"
 	"wememo/internal/platform"
+	"wememo/internal/session"
 )
 
 const (
@@ -105,23 +106,23 @@ func seedMinimalPlainFixture(t *testing.T) (containerRoot, zipInside, outsideFil
 	return containerRoot, zipInside, outsideFile
 }
 
-func TestNativeServiceLifecycleAndSecurity(t *testing.T) {
+func TestDesktopShellLifecycleAndSecurity(t *testing.T) {
 	containerRoot, zipInside, outsideFile := seedMinimalPlainFixture(t)
 	cacheDir := filepath.Join(t.TempDir(), "mirror")
 	insightsCache := filepath.Join(t.TempDir(), "insights.json")
 
 	var openedPath, revealedPath string
-	svc := newNativeService(nativeServiceConfig{
-		mirrorOpts: mirror.Options{
+	shell := newDesktopShell(session.Options{
+		MirrorOpts: mirror.Options{
 			CustomRoot: containerRoot,
 			CacheDir:   cacheDir,
 			KeyStore:   crypto.NewKeyStoreWithPaths(filepath.Join(t.TempDir(), "keys.json")),
 		},
-		insightsCachePath: insightsCache,
-		avatarCacheDir:    filepath.Join(t.TempDir(), "avatars"),
-		configPath:        filepath.Join(t.TempDir(), "config.json"),
-		disableWatch:      true,
-		clientProbe: func() platform.ClientStatus {
+		InsightsCachePath: insightsCache,
+		AvatarCacheDir:    filepath.Join(t.TempDir(), "avatars"),
+		ConfigPath:        filepath.Join(t.TempDir(), "config.json"),
+		DisableWatch:      true,
+		ClientProbe: func() platform.ClientStatus {
 			return platform.ClientStatus{
 				State:     platform.ClientLoggedIn,
 				Installed: true,
@@ -131,22 +132,24 @@ func TestNativeServiceLifecycleAndSecurity(t *testing.T) {
 				Message:   "ok",
 			}
 		},
-		openPathFn: func(p string) error {
+		OpenPath: func(p string) error {
 			openedPath = p
 			return nil
 		},
-		revealPathFn: func(p string) error {
+		RevealPath: func(p string) error {
 			revealedPath = p
 			return nil
 		},
 	})
-	t.Cleanup(svc.shutdown)
+	t.Cleanup(shell.shutdown)
+	sessSvc := SessionService{sessionRPC: shell.ctrl}
+	archSvc := ArchiveService{archiveRPC: shell.ctrl.Engine()}
 
-	if err := svc.initRuntime(context.Background()); err != nil {
+	if err := shell.initRuntime(context.Background()); err != nil {
 		t.Fatalf("initRuntime: %v", err)
 	}
 
-	st := svc.GetAppStatus()
+	st := sessSvc.GetAppStatus()
 	if !st.Ready || st.NeedsKey || !st.Client.LoggedIn || st.MediaBaseURL == "" {
 		t.Fatalf("unexpected GetAppStatus: %+v", st)
 	}
@@ -155,7 +158,7 @@ func TestNativeServiceLifecycleAndSecurity(t *testing.T) {
 	}
 
 	// Conversations & Messages RPCs with JSON round-trip verifying lossless 63-bit string IDs
-	convsRaw, err := json.Marshal(svc.ListConversations(engine.ConvFilter{Tab: "all", Limit: 20}))
+	convsRaw, err := json.Marshal(archSvc.ListConversations(engine.ConvFilter{Tab: "all", Limit: 20}))
 	if err != nil {
 		t.Fatalf("marshal ListConversations: %v", err)
 	}
@@ -166,81 +169,81 @@ func TestNativeServiceLifecycleAndSecurity(t *testing.T) {
 	if convs.Total != 3 || convs.Items[0].LID != svcConvLID1 || convs.Items[1].LID != svcConvLID2 || convs.Items[2].LID != svcConvLID3 {
 		t.Fatalf("ListConversations 63-bit LID mismatch: %+v", convs)
 	}
-	win := svc.GetMessageWindow(engine.MessageWindowReq{ConvLID: convs.Items[0].LID, AnchorLID: svcMsgLID1, Offset: 0, Limit: 20})
+	win := archSvc.GetMessageWindow(engine.MessageWindowReq{ConvLID: convs.Items[0].LID, AnchorLID: svcMsgLID1, Offset: 0, Limit: 20})
 	if win.Total != 2 || len(win.Items) != 2 || win.Items[0].LID != svcMsgLID1 || win.Items[1].LID != svcMsgLID2 {
 		t.Fatalf("GetMessageWindow mismatch: %+v", win)
 	}
-	if meta := svc.GetConvFilterMeta(svcConvLID1); len(meta.Years) != 1 || meta.Years[0] != 2026 {
+	if meta := archSvc.GetConvFilterMeta(svcConvLID1); len(meta.Years) != 1 || meta.Years[0] != 2026 {
 		t.Fatalf("GetConvFilterMeta mismatch: %+v", meta)
 	}
-	if gmeta := svc.GetGlobalFilterMeta(); len(gmeta.Years) != 1 {
+	if gmeta := archSvc.GetGlobalFilterMeta(); len(gmeta.Years) != 1 {
 		t.Fatalf("GetGlobalFilterMeta mismatch: %+v", gmeta)
 	}
-	if hits := svc.SearchMessages(engine.GlobalSearchReq{Query: "直读服务", Limit: 10}); len(hits) != 1 || hits[0].ConvLID != svcConvLID1 || hits[0].MsgLID != svcMsgLID1 {
+	if hits := archSvc.SearchMessages(engine.GlobalSearchReq{Query: "直读服务", Limit: 10}); len(hits) != 1 || hits[0].ConvLID != svcConvLID1 || hits[0].MsgLID != svcMsgLID1 {
 		t.Fatalf("SearchMessages mismatch: %+v", hits)
 	}
-	if rc := svc.GetReadReceipts(svcMsgLID1); rc.MsgLID != svcMsgLID1 {
+	if rc := archSvc.GetReadReceipts(svcMsgLID1); rc.MsgLID != svcMsgLID1 {
 		t.Fatalf("GetReadReceipts mismatch: %+v", rc)
 	}
-	if insp, err := svc.GetConversationInspector(svcConvLID1); err != nil || insp.Conv.LID != svcConvLID1 {
+	if insp, err := archSvc.GetConversationInspector(svcConvLID1); err != nil || insp.Conv.LID != svcConvLID1 {
 		t.Fatalf("GetConversationInspector mismatch: err=%v insp=%+v", err, insp)
 	}
-	if hot := svc.GetHotContacts(10); len(hot) != 1 || hot[0].UID != svcBotUID || hot[0].DMConvLID != svcConvLID1 {
+	if hot := archSvc.GetHotContacts(10); len(hot) != 1 || hot[0].UID != svcBotUID || hot[0].DMConvLID != svcConvLID1 {
 		t.Fatalf("GetHotContacts fallback mismatch: %+v", hot)
 	}
-	if org := svc.GetOrgChildren(""); len(org.Departments) != 1 {
+	if org := archSvc.GetOrgChildren(""); len(org.Departments) != 1 {
 		t.Fatalf("GetOrgChildren mismatch: %+v", org)
 	}
-	if cs := svc.SearchContacts("林知夏", 10); len(cs.Users) != 1 || cs.Users[0].UID != svcBotUID {
+	if cs := archSvc.SearchContacts("林知夏", 10); len(cs.Users) != 1 || cs.Users[0].UID != svcBotUID {
 		t.Fatalf("SearchContacts mismatch: %+v", cs)
 	}
-	if prof, err := svc.GetUserProfile(svcBotUID); err != nil || prof.UID != svcBotUID || prof.DMConvLID != svcConvLID1 {
+	if prof, err := archSvc.GetUserProfile(svcBotUID); err != nil || prof.UID != svcBotUID || prof.DMConvLID != svcConvLID1 {
 		t.Fatalf("GetUserProfile mismatch: err=%v prof=%+v", err, prof)
 	}
-	if favs := svc.ListFavorites("", ""); len(favs) != 0 {
+	if favs := archSvc.ListFavorites("", ""); len(favs) != 0 {
 		t.Fatalf("expected empty favorites on minimal fixture")
 	}
-	if arc := svc.GetGlimmerArchive(context.Background(), "all", false); !arc.HasData || len(arc.Years) == 0 {
+	if arc := sessSvc.GetGlimmerArchive(context.Background(), "all", false); !arc.HasData || len(arc.Years) == 0 {
 		t.Fatalf("GetGlimmerArchive failed: %+v", arc)
 	}
 
 	// RefreshLive
-	ref, err := svc.RefreshLive(context.Background())
+	ref, err := sessSvc.RefreshLive(context.Background())
 	if err != nil || ref.Counts.Messages != 2 {
 		t.Fatalf("RefreshLive failed: err=%v ref=%+v", err, ref)
 	}
 
 	// Security boundaries: InspectZip / OpenLocalFile / RevealLocalFile
-	listing, err := svc.InspectZip(zipInside)
+	listing, err := sessSvc.InspectZip(zipInside)
 	if err != nil || listing.TotalFiles != 1 || listing.Entries[0].Name != "报告.txt" {
 		t.Fatalf("InspectZip inside container failed: err=%v listing=%+v", err, listing)
 	}
-	if _, err := svc.InspectZip(outsideFile); err == nil {
+	if _, err := sessSvc.InspectZip(outsideFile); err == nil {
 		t.Fatalf("expected InspectZip to reject path outside container")
 	}
-	if err := svc.OpenLocalFile(outsideFile); err == nil {
+	if err := sessSvc.OpenLocalFile(outsideFile); err == nil {
 		t.Fatalf("expected OpenLocalFile to reject path outside container")
 	}
-	if err := svc.RevealLocalFile(outsideFile); err == nil {
+	if err := sessSvc.RevealLocalFile(outsideFile); err == nil {
 		t.Fatalf("expected RevealLocalFile to reject path outside container")
 	}
-	if err := svc.OpenLocalFile(zipInside); err != nil || !strings.HasSuffix(openedPath, "demo.zip") {
+	if err := sessSvc.OpenLocalFile(zipInside); err != nil || !strings.HasSuffix(openedPath, "demo.zip") {
 		t.Fatalf("OpenLocalFile valid path failed: err=%v opened=%q", err, openedPath)
 	}
-	if err := svc.RevealLocalFile(zipInside); err != nil || !strings.HasSuffix(revealedPath, "demo.zip") {
+	if err := sessSvc.RevealLocalFile(zipInside); err != nil || !strings.HasSuffix(revealedPath, "demo.zip") {
 		t.Fatalf("RevealLocalFile valid path failed: err=%v revealed=%q", err, revealedPath)
 	}
-	if err := svc.OpenWeComContainerDir(); err != nil || !strings.Contains(openedPath, "com.tencent.wecom") {
+	if err := sessSvc.OpenWeComContainerDir(); err != nil || !strings.Contains(openedPath, "com.tencent.wecom") {
 		t.Fatalf("OpenWeComContainerDir failed: err=%v opened=%q", err, openedPath)
 	}
-	if err := svc.JumpToChatWindow(svcConvLID1, svcMsgLID1); err != nil {
+	if err := shell.JumpToChatWindow(svcConvLID1, svcMsgLID1); err != nil {
 		t.Fatalf("JumpToChatWindow failed: %v", err)
 	}
 	for _, invalid := range []string{"", "0", "-1", "bad-id"} {
-		if err := svc.JumpToChatWindow(invalid, ""); err == nil {
+		if err := shell.JumpToChatWindow(invalid, ""); err == nil {
 			t.Fatalf("expected error on invalid convLID=%q", invalid)
 		}
-		if err := svc.OpenForwardWindow(context.Background(), invalid); err == nil {
+		if err := shell.OpenForwardWindow(context.Background(), invalid); err == nil {
 			t.Fatalf("expected error on invalid OpenForwardWindow msgLID=%q", invalid)
 		}
 	}
@@ -289,23 +292,23 @@ func TestNativeServiceNeedsKeyStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := newNativeService(nativeServiceConfig{
-		mirrorOpts: mirror.Options{
+	shell := newDesktopShell(session.Options{
+		MirrorOpts: mirror.Options{
 			CustomRoot: containerRoot,
 			CacheDir:   filepath.Join(root, "mirror"),
 			KeyStore:   crypto.NewKeyStoreWithPaths(filepath.Join(root, "empty_keys.json")),
 		},
-		avatarCacheDir: filepath.Join(root, "avatars"),
-		configPath:     filepath.Join(root, "config.json"),
-		disableWatch:   true,
-		clientProbe:       func() platform.ClientStatus { return platform.ClientStatus{State: platform.ClientNotRunning} },
+		AvatarCacheDir: filepath.Join(root, "avatars"),
+		ConfigPath:     filepath.Join(root, "config.json"),
+		DisableWatch:   true,
+		ClientProbe:    func() platform.ClientStatus { return platform.ClientStatus{State: platform.ClientNotRunning} },
 	})
-	t.Cleanup(svc.shutdown)
+	t.Cleanup(shell.shutdown)
 
-	if err := svc.initRuntime(context.Background()); err != nil {
+	if err := shell.initRuntime(context.Background()); err != nil {
 		t.Fatalf("initRuntime should not hard-fail on missing key: %v", err)
 	}
-	st := svc.GetAppStatus()
+	st := shell.ctrl.GetAppStatus()
 	if !st.NeedsKey || st.Ready || st.MirrorState != mirror.StateNeedsKeyExtraction || st.KeyExtractCmd == "" {
 		t.Fatalf("expected NeedsKey status, got %+v", st)
 	}
@@ -318,35 +321,36 @@ func TestOpenExportStandaloneViewerLifecycle(t *testing.T) {
 	exportDir := filepath.Join(root, "open_export_out")
 
 	var openedPath string
-	svc := newNativeService(nativeServiceConfig{
-		mirrorOpts: mirror.Options{
+	shell := newDesktopShell(session.Options{
+		MirrorOpts: mirror.Options{
 			CustomRoot:  containerRoot,
 			CacheDir:    filepath.Join(root, "mirror_cache"),
 			KeyStore:    crypto.NewKeyStoreWithPaths(filepath.Join(root, "keys.json")),
 			GracePeriod: 20 * time.Millisecond,
 		},
-		insightsCachePath: filepath.Join(root, "insights.json"),
-		avatarCacheDir:    filepath.Join(root, "avatars"),
-		configPath:        filepath.Join(root, "config.json"),
-		disableWatch:      true,
-		clientProbe: func() platform.ClientStatus {
+		InsightsCachePath: filepath.Join(root, "insights.json"),
+		AvatarCacheDir:    filepath.Join(root, "avatars"),
+		ConfigPath:        filepath.Join(root, "config.json"),
+		DisableWatch:      true,
+		ClientProbe: func() platform.ClientStatus {
 			return platform.ClientStatus{State: platform.ClientLoggedIn, Installed: true, Running: true, LoggedIn: true}
 		},
-		openPathFn: func(p string) error {
+		OpenPath: func(p string) error {
 			openedPath = p
 			return nil
 		},
 	})
-	t.Cleanup(svc.shutdown)
+	t.Cleanup(shell.shutdown)
+	sessSvc := SessionService{sessionRPC: shell.ctrl}
 
-	if err := svc.initRuntime(ctx); err != nil {
+	if err := shell.initRuntime(ctx); err != nil {
 		t.Fatalf("initRuntime: %v", err)
 	}
-	if st := svc.GetAppStatus(); !st.Ready {
+	if st := sessSvc.GetAppStatus(); !st.Ready {
 		t.Fatalf("expected live ready status, got %+v", st)
 	}
 
-	if err := svc.StartOpenExport(ctx, openexport.OpenExportRequest{
+	if err := sessSvc.StartOpenExport(ctx, openexport.OpenExportRequest{
 		TargetDir:     exportDir,
 		IncludeHTML:   true,
 		IncludeCSV:    true,
@@ -358,7 +362,7 @@ func TestOpenExportStandaloneViewerLifecycle(t *testing.T) {
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		st := svc.GetOpenExportState()
+		st := sessSvc.OpenExportState()
 		if !st.Running {
 			if st.Stage != "done" || st.MessageCount != 2 || st.ConvCount != 1 {
 				t.Fatalf("open export ended unsuccessfully: %+v", st)
@@ -386,20 +390,20 @@ func TestOpenExportStandaloneViewerLifecycle(t *testing.T) {
 	}
 
 	// OpenExportedPath opens both viewer.html and directory, while rejecting .app and arbitrary directories.
-	if err := svc.OpenExportedPath("", true); err != nil || !strings.HasSuffix(openedPath, "viewer.html") {
+	if err := sessSvc.OpenExportedPath("", true); err != nil || !strings.HasSuffix(openedPath, "viewer.html") {
 		t.Fatalf("OpenExportedPath(viewer) failed: err=%v opened=%q", err, openedPath)
 	}
-	if err := svc.OpenExportedPath("", false); err != nil || !strings.HasSuffix(openedPath, "open_export_out") {
+	if err := sessSvc.OpenExportedPath("", false); err != nil || !strings.HasSuffix(openedPath, "open_export_out") {
 		t.Fatalf("OpenExportedPath(dir) failed: err=%v opened=%q", err, openedPath)
 	}
 	fakeAppDir := filepath.Join(root, "Evil.app")
 	_ = os.MkdirAll(fakeAppDir, 0o755)
-	if err := svc.OpenExportedPath(fakeAppDir, false); err == nil {
+	if err := sessSvc.OpenExportedPath(fakeAppDir, false); err == nil {
 		t.Fatal("expected OpenExportedPath to reject .app bundle")
 	}
 	arbitraryDir := filepath.Join(root, "arbitrary_folder")
 	_ = os.MkdirAll(arbitraryDir, 0o755)
-	if err := svc.OpenExportedPath(arbitraryDir, false); err == nil {
+	if err := sessSvc.OpenExportedPath(arbitraryDir, false); err == nil {
 		t.Fatal("expected OpenExportedPath to reject unvalidated directory")
 	}
 }
@@ -410,24 +414,25 @@ func TestRefreshLiveRecoversFromStateError(t *testing.T) {
 
 	// Startup with missing WeCom container enters StateError; creating fixture + RefreshLive recovers cleanly
 	delayedContainer := filepath.Join(root, "DelayedContainer", "Data")
-	svc := newNativeService(nativeServiceConfig{
-		mirrorOpts: mirror.Options{
+	shell := newDesktopShell(session.Options{
+		MirrorOpts: mirror.Options{
 			CustomRoot: delayedContainer,
 			CacheDir:   filepath.Join(root, "cache_recover"),
 			KeyStore:   crypto.NewKeyStoreWithPaths(filepath.Join(root, "keys_recover.json")),
 		},
-		configPath:   filepath.Join(root, "cfg_recover.json"),
-		disableWatch: true,
-		clientProbe: func() platform.ClientStatus {
+		ConfigPath:   filepath.Join(root, "cfg_recover.json"),
+		DisableWatch: true,
+		ClientProbe: func() platform.ClientStatus {
 			return platform.ClientStatus{State: platform.ClientLoggedIn, Installed: true, Running: true, LoggedIn: true}
 		},
 	})
-	t.Cleanup(svc.shutdown)
+	t.Cleanup(shell.shutdown)
+	sessSvc := SessionService{sessionRPC: shell.ctrl}
 
-	if err := svc.initRuntime(ctx); err == nil {
+	if err := shell.initRuntime(ctx); err == nil {
 		t.Fatal("expected initial initRuntime to fail before WeCom container exists")
 	}
-	if st := svc.GetAppStatus(); st.MirrorState != mirror.StateError || st.Ready {
+	if st := sessSvc.GetAppStatus(); st.MirrorState != mirror.StateError || st.Ready {
 		t.Fatalf("expected StateError before recovery, got %+v", st)
 	}
 
@@ -440,14 +445,14 @@ func TestRefreshLiveRecoversFromStateError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := svc.RefreshLive(ctx)
+	res, err := sessSvc.RefreshLive(ctx)
 	if err != nil {
 		t.Fatalf("RefreshLive failed to recover from StateError: %v", err)
 	}
 	if res.Counts.Conversations != 3 || res.Counts.Messages != 2 {
 		t.Fatalf("unexpected recovered counts: %+v", res.Counts)
 	}
-	if st := svc.GetAppStatus(); !st.Ready || st.MirrorState != mirror.StateReady {
+	if st := sessSvc.GetAppStatus(); !st.Ready || st.MirrorState != mirror.StateReady {
 		t.Fatalf("expected Ready after StateError recovery, got %+v", st)
 	}
 }

@@ -126,17 +126,15 @@ func RunHeadlessHTMLExport(
 		return nil, targetDir, fmt.Errorf("打开数据库镜像失败：%w", err)
 	}
 
-	for _, protected := range eng.ProtectedRoots() {
-		if protected != "" && storage.IsWithinDir(protected, targetDir) {
-			return nil, targetDir, fmt.Errorf("导出目录不能位于企微原始数据目录内部（%s）", protected)
-		}
+	if err := storage.RejectProtectedRoots(targetDir, eng.ProtectedRoots()); err != nil {
+		return nil, targetDir, err
 	}
 
 	mediaMode := strings.TrimSpace(req.MediaMode)
 	if mediaMode == "" {
 		mediaMode = openexport.MediaModeLight
 	}
-	manifest, outDir, err := openexport.Export(ctx, eng, openexport.OpenExportRequest{
+	manifest, outDir, err := openexport.Export(ctx, NewOpenExportSource(eng), openexport.OpenExportRequest{
 		TargetDir:     targetDir,
 		IncludeHTML:   true,
 		MediaMode:     mediaMode,

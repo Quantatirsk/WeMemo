@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,8 +248,9 @@ func formatTotalETA(remSec float64) string {
 	return fmt.Sprintf("预计约剩 %d 小时 %d 分钟", hrs, remMins)
 }
 
-func planEmbeddingWorkload(ctx context.Context, client *relateClient, embedder embedderPort, cfg Config) (nTextEp, nMixedEp, nFileAsset, nMediaAsset, nDocs int) {
+func planEmbeddingWorkload(ctx context.Context, client graphQueryer, embedder embedderPort, cfg Config) (nTextEp, nMixedEp, nFileAsset, nMediaAsset, nDocs int) {
 	allowedMods := embedder.FilterAssetModalities(ctx, allowedAssetModalities(cfg))
+	canIndexImages := cfg.IndexImages && slices.Contains(allowedMods, "image")
 	qr, err := client.Query(ctx, `
 		OPTIONAL MATCH (e:Episode)
 		WHERE e.embedding IS NULL AND COALESCE(e.embed_skip, false) = false AND COALESCE(e.snippet, '') <> ''
@@ -268,7 +270,7 @@ func planEmbeddingWorkload(ctx context.Context, client *relateClient, embedder e
 		WHERE $idx_docs AND d.modality = 'file' AND COALESCE(d.local_path, '') <> '' AND COALESCE(d.doc_indexed, false) = false
 		RETURN n_text, n_mixed, n_file, n_media, count(d) AS n_docs
 	`, map[string]any{
-		"idx_img":  cfg.IndexImages,
+		"idx_img":  canIndexImages,
 		"idx_docs": cfg.IndexDocs,
 		"mods":     allowedMods,
 	})
@@ -281,11 +283,11 @@ func planEmbeddingWorkload(ctx context.Context, client *relateClient, embedder e
 
 func runIncrementalSync(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	ds DataSource,
 	cfg Config,
-	docOpts docindex.Options,
+	docExtractor *docindex.Extractor,
 	fullRebuild bool,
 	isAuto bool,
 	report func(SyncProgress),
@@ -314,7 +316,7 @@ func runIncrementalSync(
 	if !isAuto {
 		emit("init", "准备索引环境", 2, 0, 0, "初始化本地索引结构")
 	}
-	smeta, err := client.EnsureSchema(ctx, cfg)
+	smeta, err := ensureSchema(ctx, client, cfg)
 	if err != nil {
 		return SyncProgress{}, false, err
 	}
@@ -327,10 +329,10 @@ func runIncrementalSync(
 		prevSyncUnix    int64
 	)
 	if !fullRebuild {
-		if qr, err := client.Query(ctx, "MATCH (m:SyncMeta {key: 'watermark'}) RETURN CASE WHEN COALESCE(m.last_lid_str, '') <> '' THEN m.last_lid_str WHEN m.last_lid IS NOT NULL THEN toString(m.last_lid) ELSE '0' END AS last_lid, m.cache_digest AS cache_digest, m.last_sync_unix AS last_sync_unix", nil); err == nil && len(qr.Rows) > 0 {
-			afterLID = asInt64(qr.Rows[0]["last_lid"])
-			prevCacheDigest = asString(qr.Rows[0]["cache_digest"])
-			prevSyncUnix = asInt64(qr.Rows[0]["last_sync_unix"])
+		if wm, ok := readSyncWatermark(ctx, client); ok {
+			afterLID = wm.LastLID
+			prevCacheDigest = wm.CacheDigest
+			prevSyncUnix = wm.LastSyncUnix
 		}
 	}
 
@@ -384,7 +386,7 @@ func runIncrementalSync(
 	// Zero-waste fast-path: skip probing/embedding/checkpointing when no new messages,
 	// no newly cached local files/images, and no pending unembedded nodes exist.
 	if !fullRebuild && len(msgs) == 0 && newlyCachedCount == 0 {
-		hasPending, perr := hasPendingVectorOrDocWork(ctx, client, cfg)
+		hasPending, perr := hasPendingVectorOrDocWork(ctx, client, embedder, cfg)
 		if perr == nil && !hasPending {
 			if curCacheDigest != "" && curCacheDigest != prevCacheDigest {
 				_, _ = client.Query(ctx, `
@@ -484,11 +486,17 @@ func runIncrementalSync(
 		} else if note != "" {
 			embedErrNote = note
 		}
-		if err := embedPendingAssets(ctx, client, embedder, cfg, &eta, emit); err != nil {
+		if assetNote, err := embedPendingAssets(ctx, client, embedder, cfg, &eta, emit); err != nil {
 			return SyncProgress{}, false, err
+		} else if assetNote != "" {
+			if embedErrNote != "" {
+				embedErrNote += "；" + assetNote
+			} else {
+				embedErrNote = assetNote
+			}
 		}
 		if cfg.IndexDocs {
-			if err := indexPendingDocuments(ctx, client, embedder, cfg, docOpts, &eta, emit); err != nil {
+			if err := indexPendingDocuments(ctx, client, embedder, cfg, docExtractor, &eta, emit); err != nil {
 				return SyncProgress{}, false, err
 			}
 		}
@@ -559,7 +567,7 @@ func allowedAssetModalities(cfg Config) []string {
 	return mods
 }
 
-func hasPendingVectorOrDocWork(ctx context.Context, client *relateClient, cfg Config) (bool, error) {
+func hasPendingVectorOrDocWork(ctx context.Context, client graphQueryer, embedder embedderPort, cfg Config) (bool, error) {
 	if qr, err := client.Query(ctx, `MATCH (e:Episode) WHERE e.embedding IS NULL AND COALESCE(e.embed_skip, false) = false AND COALESCE(e.snippet, '') <> '' RETURN e.ep_id AS id LIMIT 1`, nil); err != nil {
 		return false, err
 	} else if qr != nil && len(qr.Rows) > 0 {
@@ -567,19 +575,24 @@ func hasPendingVectorOrDocWork(ctx context.Context, client *relateClient, cfg Co
 	}
 
 	mods := allowedAssetModalities(cfg)
-	if qr, err := client.Query(ctx, `
-		MATCH (a:Asset)
-		WHERE a.embedding IS NULL
-		  AND COALESCE(a.embed_failed, false) = false
-		  AND a.modality IN $mods
-		  AND (a.modality = 'file'
-		       OR (a.modality = 'audio' AND COALESCE(a.audio_wav_path, '') <> '')
-		       OR (a.modality IN ['image', 'video'] AND COALESCE(a.local_path, '') <> ''))
-		RETURN a.asset_id AS id LIMIT 1
-	`, map[string]any{"mods": mods}); err != nil {
-		return false, err
-	} else if qr != nil && len(qr.Rows) > 0 {
-		return true, nil
+	if embedder != nil {
+		mods = embedder.FilterAssetModalities(ctx, mods)
+	}
+	if len(mods) > 0 {
+		if qr, err := client.Query(ctx, `
+			MATCH (a:Asset)
+			WHERE a.embedding IS NULL
+			  AND COALESCE(a.embed_failed, false) = false
+			  AND a.modality IN $mods
+			  AND (a.modality = 'file'
+			       OR (a.modality = 'audio' AND COALESCE(a.audio_wav_path, '') <> '')
+			       OR (a.modality IN ['image', 'video'] AND COALESCE(a.local_path, '') <> ''))
+			RETURN a.asset_id AS id LIMIT 1
+		`, map[string]any{"mods": mods}); err != nil {
+			return false, err
+		} else if qr != nil && len(qr.Rows) > 0 {
+			return true, nil
+		}
 	}
 
 	if cfg.IndexDocs {
@@ -603,7 +616,7 @@ func hasPendingVectorOrDocWork(ctx context.Context, client *relateClient, cfg Co
 // and clears embed_failed / doc_indexed flags so the subsequent embedding & doc passes pick them up.
 func refreshNewlyCachedAssets(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	afterLID int64,
 ) (int, error) {
@@ -758,7 +771,7 @@ func refreshNewlyCachedAssets(
 
 func upsertGraphDelta(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	msgs []SourceMessage,
 	members []SourceConvMember,
 	episodes []builtEpisode,
@@ -1054,7 +1067,7 @@ func upsertGraphDelta(
 // Conversation hygiene flags (is_bot, is_broadcast, self_msg_ratio), and favorited badges.
 func syncMetadata(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	meta SourceMetadata,
 ) error {
 	if len(meta.Departments) > 0 {
@@ -1197,7 +1210,7 @@ func syncMetadata(
 
 func embedPendingEpisodes(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	episodes []builtEpisode,
 	cfg Config,
@@ -1227,8 +1240,9 @@ func embedPendingEpisodes(
 
 	type mixedItem struct{ epID, imgPath, text string }
 	var (
-		textItems  []textBatchItem
-		mixedItems []mixedItem
+		textItems      []textBatchItem
+		mixedItems     []mixedItem
+		canEmbedImages = cfg.IndexImages && slices.Contains(embedder.FilterAssetModalities(ctx, []string{"image"}), "image")
 	)
 
 	for _, row := range pendingEpRes.Rows {
@@ -1246,7 +1260,7 @@ func embedPendingEpisodes(
 		if txt == "" {
 			txt = asString(row["snippet"])
 		}
-		if fusedPath != "" && cfg.IndexImages {
+		if fusedPath != "" && canEmbedImages {
 			mixedItems = append(mixedItems, mixedItem{epID: epID, imgPath: fusedPath, text: txt})
 			continue
 		}
@@ -1325,7 +1339,10 @@ func embedPendingEpisodes(
 			}
 			chunkEnd := min(chunkStart+embedFlushChunk, len(mixedItems))
 			sem := make(chan struct{}, imgWorkers)
-			var wg sync.WaitGroup
+			var (
+				wg        sync.WaitGroup
+				skipEpIDs []map[string]any
+			)
 			for _, item := range mixedItems[chunkStart:chunkEnd] {
 				if ctx.Err() != nil {
 					break
@@ -1343,6 +1360,10 @@ func embedPendingEpisodes(
 						vecMu.Lock()
 						vecWriteRows = append(vecWriteRows, map[string]any{"ep_id": it.epID, "emb": vec})
 						vecMu.Unlock()
+					} else if ctx.Err() == nil && strings.TrimSpace(it.text) == "" && isPermanentAssetEmbedErr(eerr) {
+						vecMu.Lock()
+						skipEpIDs = append(skipEpIDs, map[string]any{"ep_id": it.epID})
+						vecMu.Unlock()
 					}
 					eta.advance(time.Now(), etaWeightVision)
 					d := int(doneEp.Add(1))
@@ -1351,6 +1372,15 @@ func embedPendingEpisodes(
 				}(item)
 			}
 			wg.Wait()
+			if len(skipEpIDs) > 0 {
+				flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = unwindBatches(flushCtx, client, skipEpIDs, `
+					UNWIND $rows AS r
+					MATCH (e:Episode {ep_id: r.ep_id})
+					SET e.embed_skip = true, e.embed_text = ''
+				`)
+				flushCancel()
+			}
 			if ferr := flushEpisodeVecs(); ferr != nil {
 				return embedErrNote, ferr
 			}
@@ -1365,13 +1395,16 @@ func embedPendingEpisodes(
 
 func embedPendingAssets(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	cfg Config,
 	eta *workloadETATracker,
 	emit progressEmitter,
-) error {
+) (string, error) {
 	allowedMods := embedder.FilterAssetModalities(ctx, allowedAssetModalities(cfg))
+	if len(allowedMods) == 0 {
+		return "", nil
+	}
 
 	pendingAssetsRes, err := client.Query(ctx, `
 		MATCH (a:Asset)
@@ -1388,32 +1421,41 @@ func embedPendingAssets(
 		ORDER BY a.send_time DESC
 	`, map[string]any{"mods": allowedMods})
 	if err != nil {
-		return fmt.Errorf("查询待编码媒体资产失败: %w", err)
+		return "", fmt.Errorf("查询待索引媒体资产失败: %w", err)
 	}
 	if pendingAssetsRes == nil || len(pendingAssetsRes.Rows) == 0 {
-		return nil
+		return "", nil
 	}
 
 	totalAssets := len(pendingAssetsRes.Rows)
 	emit("embed_assets", "建立图片与媒体索引", 62, 0, totalAssets,
-		fmt.Sprintf("正在为 %d 个多模态媒体资产生成统一 %d 维向量", totalAssets, cfg.Dimensions))
+		fmt.Sprintf("正在为 %d 个图片与媒体建立智能索引", totalAssets))
 
-	var doneAssets atomic.Int64
+	var (
+		doneAssets         atomic.Int64
+		totalTransientErrs int
+		firstTransientErr  error
+	)
 
 	// Process in periodic flush chunks so memory stays bounded and canceling mid-run
 	// preserves every already-encoded chunk inside RelateDB.
 	for chunkStart := 0; chunkStart < totalAssets; chunkStart += embedFlushChunk {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 		chunkEnd := min(chunkStart+embedFlushChunk, totalAssets)
 		chunkRows := pendingAssetsRes.Rows[chunkStart:chunkEnd]
 
 		var (
-			assetVecRows = make([]map[string]any, 0, len(chunkRows))
-			failedIDs    = make([]map[string]any, 0, 8)
-			aMu          sync.Mutex
-			wg           sync.WaitGroup
+			assetVecRows       = make([]map[string]any, 0, len(chunkRows))
+			failedIDs          = make([]map[string]any, 0, 8)
+			chunkTransientErrs int
+			chunkFirstErr      error
+			modOK              = make(map[string]int, 4)
+			modTransientErrs   = make(map[string]int, 4)
+			modFirstErr        = make(map[string]error, 4)
+			aMu                sync.Mutex
+			wg                 sync.WaitGroup
 		)
 		sem := make(chan struct{}, embedder.MediaConcurrency())
 
@@ -1471,10 +1513,22 @@ func embedPendingAssets(
 				if eerr == nil && len(vec) > 0 {
 					aMu.Lock()
 					assetVecRows = append(assetVecRows, map[string]any{"asset_id": assetID, "emb": vec})
+					modOK[mod]++
 					aMu.Unlock()
 				} else if ctx.Err() == nil && (permanent || isPermanentAssetEmbedErr(eerr)) {
 					aMu.Lock()
 					failedIDs = append(failedIDs, map[string]any{"asset_id": assetID})
+					aMu.Unlock()
+				} else if ctx.Err() == nil && eerr != nil && !errors.Is(eerr, errModalityUnsupported) {
+					aMu.Lock()
+					chunkTransientErrs++
+					modTransientErrs[mod]++
+					if chunkFirstErr == nil {
+						chunkFirstErr = eerr
+					}
+					if modFirstErr[mod] == nil {
+						modFirstErr[mod] = eerr
+					}
 					aMu.Unlock()
 				}
 				if mod == "file" {
@@ -1523,12 +1577,35 @@ func embedPendingAssets(
 				    a.embed_failed = false
 			`); err != nil {
 				flushCancel()
-				return err
+				return "", err
 			}
 		}
 		flushCancel()
+
+		if chunkTransientErrs > 0 {
+			totalTransientErrs += chunkTransientErrs
+			if firstTransientErr == nil {
+				firstTransientErr = chunkFirstErr
+			}
+			// Fail fast if every non-canceled asset in this chunk failed with a systemic/runtime error,
+			// OR if an entire modality (e.g. vision on images) failed >= 8 times with 0 successes in a mixed chunk.
+			if ctx.Err() == nil {
+				if len(assetVecRows) == 0 && len(failedIDs) == 0 {
+					return "", fmt.Errorf("图片与媒体索引建立失败: %w", chunkFirstErr)
+				}
+				for mod, errCnt := range modTransientErrs {
+					if errCnt >= 8 && modOK[mod] == 0 {
+						return "", fmt.Errorf("图片与媒体索引建立失败: %w", modFirstErr[mod])
+					}
+				}
+			}
+		}
 	}
-	return ctx.Err()
+	var warnNote string
+	if totalTransientErrs > 0 && firstTransientErr != nil {
+		warnNote = fmt.Sprintf("有 %d 个图片或媒体暂未能建立索引（%v）", totalTransientErrs, truncateRunes(firstTransientErr.Error(), 80))
+	}
+	return warnNote, ctx.Err()
 }
 
 func isPermanentAssetEmbedErr(err error) bool {
@@ -1539,6 +1616,7 @@ func isPermanentAssetEmbedErr(err error) bool {
 		return true
 	}
 	s := err.Error()
+	low := strings.ToLower(s)
 	return strings.Contains(s, "no such file") ||
 		strings.Contains(s, "cannot find the file") ||
 		strings.Contains(s, "超出") ||
@@ -1546,15 +1624,21 @@ func isPermanentAssetEmbedErr(err error) bool {
 		strings.Contains(s, "非标准") ||
 		strings.Contains(s, "无效图片尺寸") ||
 		strings.Contains(s, "图片解码失败") ||
-		strings.Contains(s, "图片数据为空")
+		strings.Contains(s, "图片数据为空") ||
+		strings.Contains(low, "embedding http 413") ||
+		strings.Contains(low, "embedding http 415") ||
+		strings.Contains(low, "failed to load image") ||
+		strings.Contains(low, "invalid image") ||
+		strings.Contains(low, "unsupported image") ||
+		strings.Contains(low, "cannot decode image")
 }
 
 func indexPendingDocuments(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	cfg Config,
-	docOpts docindex.Options,
+	docExtractor *docindex.Extractor,
 	eta *workloadETATracker,
 	emit progressEmitter,
 ) error {
@@ -1578,7 +1662,9 @@ func indexPendingDocuments(
 	emit("embed_docs", "解析文档与 PDF 内容", 80, 0, totalDocs,
 		fmt.Sprintf("正在按路线 1C 解析 %d 份本地文档", totalDocs))
 
-	docOpts.MaxVisualPages = cfg.MaxDocVisualPages
+	if docExtractor == nil {
+		docExtractor = docindex.NewExtractor()
+	}
 	totalUnits := 0
 	for idx, row := range pendingDocsRes.Rows {
 		if ctx.Err() != nil {
@@ -1608,9 +1694,10 @@ func indexPendingDocuments(
 		emit("embed_docs", "解析文档与 PDF 内容", startPct, idx, totalDocs,
 			fmt.Sprintf("正在解析第 %d / %d 份文档：%s（累计 %d 切片）", idx+1, totalDocs, truncateRunes(fileName, 24), totalUnits))
 
-		callDocOpts := docOpts
-		callDocOpts.FileName = fileName
-		extracted, derr := docindex.Extract(ctx, localPath, callDocOpts)
+		extracted, derr := docExtractor.Extract(ctx, localPath, docindex.Options{
+			FileName:       fileName,
+			MaxVisualPages: cfg.MaxDocVisualPages,
+		})
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1673,7 +1760,9 @@ func indexPendingDocuments(
 			}
 			vec, eerr := embedder.EmbedImageBytes(ctx, vp.Data, "")
 			if eerr != nil || len(vec) == 0 {
-				hadEmbedFailure = true
+				if !errors.Is(eerr, errModalityUnsupported) && !isPermanentAssetEmbedErr(eerr) {
+					hadEmbedFailure = true
+				}
 				continue
 			}
 			snip := fmt.Sprintf("第 %d 页视觉扫描/图表内容 · %s", vp.PageNum, fileName)
@@ -1705,7 +1794,9 @@ func indexPendingDocuments(
 			}
 			vec, eerr := embedder.EmbedImageBytes(ctx, embImg.Data, "")
 			if eerr != nil || len(vec) == 0 {
-				hadEmbedFailure = true
+				if !errors.Is(eerr, errModalityUnsupported) && !isPermanentAssetEmbedErr(eerr) {
+					hadEmbedFailure = true
+				}
 				continue
 			}
 			snip := fmt.Sprintf("文档内嵌图表 #%d · %s", eIdx+1, fileName)
@@ -2141,11 +2232,11 @@ func absInt64(x int64) int64 {
 	return x
 }
 
-func unwindBatches(ctx context.Context, client *relateClient, rows []map[string]any, cypher string) error {
+func unwindBatches(ctx context.Context, client graphQueryer, rows []map[string]any, cypher string) error {
 	return unwindBatchesWithParams(ctx, client, rows, nil, cypher)
 }
 
-func unwindBatchesWithParams(ctx context.Context, client *relateClient, rows []map[string]any, extra map[string]any, cypher string) error {
+func unwindBatchesWithParams(ctx context.Context, client graphQueryer, rows []map[string]any, extra map[string]any, cypher string) error {
 	if len(rows) == 0 {
 		return nil
 	}

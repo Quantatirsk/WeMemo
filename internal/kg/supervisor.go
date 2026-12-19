@@ -3,19 +3,29 @@ package kg
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"wememo/internal/localai"
+	"wememo/internal/platform"
 )
+
+func resolveRelateBinary() string {
+	return platform.ResolveBundledBinary("relate", "WEMEMO_RELATE_BIN")
+}
+
+func probeRelateVersion(ctx context.Context, binPath string) string {
+	return platform.ProbeBinaryVersion(ctx, binPath, "--version")
+}
 
 var (
 	reRelateHTTP = regexp.MustCompile(`HTTP enabled on (127\.0\.0\.1:\d+)`)
@@ -24,7 +34,7 @@ var (
 
 type serveProcess struct {
 	cmd      *exec.Cmd
-	handle   *procHandle
+	handle   *platform.ChildProcHandle
 	waitDone chan struct{}
 	httpURL  string
 	mcpURL   string
@@ -42,15 +52,46 @@ type serveOptions struct {
 	MCPPort    int
 }
 
-func randomSecretHex(nBytes int) string {
-	buf := make([]byte, nBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("fallback-%d", time.Now().UnixNano())
+func isRelateStorageLockedErr(err error) bool {
+	if err == nil {
+		return false
 	}
-	return hex.EncodeToString(buf)
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "storage locked") || strings.Contains(low, ".relate.writer")
 }
 
 func startServeProcess(ctx context.Context, opts serveOptions) (*serveProcess, error) {
+	if !opts.FollowLive && strings.TrimSpace(opts.DBPath) != "" {
+		// If a previous crash or dev hot-restart SIGKILL left an orphaned (PPID==1) `relate serve`
+		// holding `.relate.writer`, reap it cleanly before attempting to acquire the writer lock.
+		if _, err := os.Stat(filepath.Join(opts.DBPath, ".relate.writer")); err == nil {
+			if platform.ReapOrphanedRelateForDB(opts.DBPath) > 0 {
+				time.Sleep(120 * time.Millisecond)
+			}
+		}
+	}
+
+	sp, err := startServeProcessOnce(ctx, opts)
+	if err == nil || opts.FollowLive || !isRelateStorageLockedErr(err) {
+		return sp, err
+	}
+
+	// Retry once if an orphaned `relate serve` just became orphaned or was still releasing flock.
+	if platform.ReapOrphanedRelateForDB(opts.DBPath) > 0 {
+		time.Sleep(200 * time.Millisecond)
+		if sp2, err2 := startServeProcessOnce(ctx, opts); err2 == nil {
+			return sp2, nil
+		} else {
+			err = err2
+		}
+	}
+	if isRelateStorageLockedErr(err) {
+		return nil, fmt.Errorf("知识图谱存储正被其他运行中的企微拾光进程占用（.relate.writer 已锁定），请先关闭重复开启的实例后重试: %w", err)
+	}
+	return nil, err
+}
+
+func startServeProcessOnce(ctx context.Context, opts serveOptions) (*serveProcess, error) {
 	if strings.TrimSpace(opts.BinPath) == "" {
 		return nil, errors.New("未找到内置 relate 二进制文件")
 	}
@@ -64,7 +105,7 @@ func startServeProcess(ctx context.Context, opts serveOptions) (*serveProcess, e
 	}
 
 	user := "wememo"
-	pass := randomSecretHex(24)
+	pass := localai.RandomHex(24)
 
 	args := []string{
 		"serve",
@@ -90,7 +131,7 @@ func startServeProcess(ctx context.Context, opts serveOptions) (*serveProcess, e
 	cmd := exec.Command(opts.BinPath, args...)
 	// Pass credentials via RELATE_AUTH env var instead of CLI flags so secrets never appear in `ps` argv.
 	cmd.Env = append(os.Environ(), "RELATE_AUTH="+user+":"+pass)
-	configureChildProc(cmd)
+	platform.ConfigureChildProc(cmd)
 	cmd.Stdout = io.Discard
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -99,7 +140,7 @@ func startServeProcess(ctx context.Context, opts serveOptions) (*serveProcess, e
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("启动 relate serve 失败: %w", err)
 	}
-	handle, _ := attachChildJob(cmd)
+	handle, _ := platform.AttachChildJob(cmd)
 
 	waitDone := make(chan struct{})
 	readyCh := make(chan struct{})
@@ -157,11 +198,11 @@ func startServeProcess(ctx context.Context, opts serveOptions) (*serveProcess, e
 
 	select {
 	case <-ctx.Done():
-		terminateChildProcess(cmd, waitDone, 2*time.Second)
+		platform.TerminateChildProcess(cmd, waitDone, 2*time.Second)
 		handle.Close()
 		return nil, ctx.Err()
 	case <-timer.C:
-		terminateChildProcess(cmd, waitDone, 2*time.Second)
+		platform.TerminateChildProcess(cmd, waitDone, 2*time.Second)
 		handle.Close()
 		mu.Lock()
 		logs := strings.Join(tailLogs, " | ")
@@ -177,7 +218,7 @@ func startServeProcess(ctx context.Context, opts serveOptions) (*serveProcess, e
 	mu.Unlock()
 
 	if (opts.EnableHTTP && hURL == "") || (opts.EnableMCP && mURL == "") {
-		terminateChildProcess(cmd, waitDone, 1*time.Second)
+		platform.TerminateChildProcess(cmd, waitDone, 1*time.Second)
 		handle.Close()
 		return nil, fmt.Errorf("relate serve 启动异常退出: %s", logs)
 	}
@@ -202,10 +243,10 @@ func (p *serveProcess) Stop(checkpoint bool) {
 		return
 	}
 	if checkpoint && p.client != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = p.client.Checkpoint(ctx)
 		cancel()
 	}
-	terminateChildProcess(p.cmd, p.waitDone, 3*time.Second)
+	platform.TerminateChildProcess(p.cmd, p.waitDone, 2*time.Second)
 	p.handle.Close()
 }

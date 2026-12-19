@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"wememo/internal/openexport"
+	"wememo/internal/kg"
 	"wememo/internal/platform"
 )
 
@@ -161,13 +162,9 @@ func TestRunHeadlessHTMLExportGeneratesViewerAndJSONL(t *testing.T) {
 
 func TestMCPTokenPersistenceAndRotation(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
-	seed := platform.AppConfig{
-		KG: &platform.KGConfig{
-			EnableMCP: true,
-		},
-	}
-	if err := platform.SaveAppConfigTo(cfgPath, seed); err != nil {
-		t.Fatalf("seed SaveAppConfigTo: %v", err)
+	cfgStore := platform.NewConfigStore(cfgPath)
+	if err := cfgStore.SaveSection("kg", kg.Config{EnableMCP: true}); err != nil {
+		t.Fatalf("seed SaveSection: %v", err)
 	}
 
 	ctrl := New(Options{
@@ -179,8 +176,11 @@ func TestMCPTokenPersistenceAndRotation(t *testing.T) {
 	})
 	t.Cleanup(ctrl.Shutdown)
 
-	loaded := platform.LoadAppConfigFrom(cfgPath)
-	firstToken := loaded.EffectiveKG().MCPToken
+	var loadedKG kg.Config
+	if ok, err := cfgStore.LoadSection("kg", &loadedKG); err != nil || !ok {
+		t.Fatalf("LoadSection kg: ok=%v err=%v", ok, err)
+	}
+	firstToken := kg.NormalizeConfig(loadedKG).MCPToken
 	if len(firstToken) != 64 {
 		t.Fatalf("expected 64-char persisted MCPToken, got %q (len=%d)", firstToken, len(firstToken))
 	}
@@ -204,8 +204,11 @@ func TestMCPTokenPersistenceAndRotation(t *testing.T) {
 	if len(st.MCPToken) != 64 || st.MCPToken == firstToken {
 		t.Fatalf("expected new 64-char rotated token != %q, got %q", firstToken, st.MCPToken)
 	}
-	reloaded := platform.LoadAppConfigFrom(cfgPath)
-	if got := reloaded.EffectiveKG().MCPToken; got != st.MCPToken {
+	var reloadedKG kg.Config
+	if ok, err := cfgStore.LoadSection("kg", &reloadedKG); err != nil || !ok {
+		t.Fatalf("LoadSection reloaded kg: ok=%v err=%v", ok, err)
+	}
+	if got := kg.NormalizeConfig(reloadedKG).MCPToken; got != st.MCPToken {
 		t.Fatalf("expected persisted rotated token %q, got %q", st.MCPToken, got)
 	}
 }

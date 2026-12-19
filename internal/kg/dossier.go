@@ -95,7 +95,7 @@ func isNightTimestamp(ts int64) bool {
 
 // loadCleanEpisodes fetches clean episodes for (year, scope) with monthly stratified sampling
 // (never dropping early months when total > 3,000) and paged vector retrieval (never exceeding HTTP cap).
-func loadCleanEpisodes(ctx context.Context, client *relateClient, selfUID, year, scope string) (*loadedEpisodeCorpus, error) {
+func loadCleanEpisodes(ctx context.Context, client graphQueryer, selfUID, year, scope string) (*loadedEpisodeCorpus, error) {
 	year = strings.TrimSpace(year)
 	scope = normalizeScope(scope, selfUID)
 	out := &loadedEpisodeCorpus{
@@ -874,7 +874,7 @@ func buildGroupBoostedKNNGraph(eps []episodeRecord, k int, minCos, grpBoost floa
 //   - Normalized stem / MD5 dedup
 func attachDossierAssets(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	eps []episodeRecord,
 	dossiers []TopicDossier,
@@ -1000,7 +1000,7 @@ func inTimeWindow(ts int64, list []int64, win int64) bool {
 
 func attachTopicDocs(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	centroid []float64,
 	activeConvs map[string]struct{},
@@ -1110,7 +1110,7 @@ func attachTopicDocs(
 
 func attachTopicImages(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	centroid []float64,
 	activeConvs map[string]struct{},
@@ -1211,7 +1211,7 @@ func attachTopicImages(
 
 func attachTopicAudioVideo(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	centroid []float64,
 	activeConvs map[string]struct{},
@@ -1288,7 +1288,7 @@ func attachTopicAudioVideo(
 // and 3-modality experts for any user-typed project or topic query.
 func queryTopicDossier(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	embedder embedderPort,
 	ds DataSource,
 	selfUID string,

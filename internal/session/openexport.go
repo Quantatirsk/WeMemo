@@ -212,10 +212,9 @@ func (c *Controller) DefaultOpenExportDir() string {
 
 // ResolveOpenExportPickerDir returns an existing parent directory for the OS folder picker.
 func (c *Controller) ResolveOpenExportPickerDir() string {
-	appCfg := c.loadAppConfig()
 	candidates := []string{
 		c.openExporter.LastDir(),
-		appCfg.LastExportDir,
+		c.configStore.GetString("lastExportDir"),
 		openexport.DefaultExportRoot(),
 		filepath.Dir(openexport.DefaultExportRoot()),
 		platform.RealUserHome(),
@@ -244,10 +243,8 @@ func (c *Controller) StartOpenExport(_ context.Context, req openexport.OpenExpor
 		req.TargetDir = c.DefaultOpenExportDir()
 	}
 
-	for _, protected := range c.eng.ProtectedRoots() {
-		if protected != "" && storage.IsWithinDir(protected, req.TargetDir) {
-			return errors.New("导出目录不能位于企微原始数据目录内部")
-		}
+	if err := storage.RejectProtectedRoots(req.TargetDir, c.eng.ProtectedRoots()); err != nil {
+		return err
 	}
 
 	initial := openexport.OpenExportProgress{
@@ -263,12 +260,10 @@ func (c *Controller) StartOpenExport(_ context.Context, req openexport.OpenExpor
 		initial,
 		c.emitOpenExportProgress,
 		func(exportCtx context.Context, report func(openexport.OpenExportProgress)) (*openexport.OpenExportManifest, string, error) {
-			return openexport.Export(exportCtx, c.eng, req, report)
+			return openexport.Export(exportCtx, NewOpenExportSource(c.eng), req, report)
 		},
 		func(outDir string) {
-			_ = c.updateAppConfig(func(cfg *platform.AppConfig) {
-				cfg.LastExportDir = outDir
-			})
+			_ = c.configStore.SetString("lastExportDir", outDir)
 		},
 	)
 }
@@ -279,43 +274,43 @@ func (c *Controller) CancelOpenExport() error {
 	return nil
 }
 
-// OpenExportedPath opens either the validated open export directory or its viewer.html in the OS shell/browser,
-// rejecting symlinks to .app bundles or files outside the export directory.
-func (c *Controller) OpenExportedPath(dir string, openViewerHTML bool) error {
+// ValidateExportDir resolves dir (defaulting to the runner's LastDir), rejects `.app` bundles
+// and symlinks outside valid export directories, and verifies either LastDir match or a regular
+// `manifest.json` with schema `wememo.open_export.v1`.
+func (r *OpenExportRunner) ValidateExportDir(dir string) (string, error) {
 	target := strings.TrimSpace(dir)
-	if target == "" {
-		target = c.openExporter.LastDir()
+	if target == "" && r != nil {
+		target = r.LastDir()
 	}
 	if target == "" {
-		return errors.New("未找到可打开的导出目录")
+		return "", errors.New("未找到可打开的导出目录")
 	}
 	absTarget, err := filepath.Abs(target)
 	if err != nil {
-		return errors.New("无效的导出目录路径")
+		return "", errors.New("无效的导出目录路径")
 	}
 	absTarget = filepath.Clean(absTarget)
 	if hasAppBundleSegment(absTarget) {
-		return errors.New("安全拦截：禁止直接打开应用程序包")
+		return "", errors.New("安全拦截：禁止直接打开应用程序包")
 	}
-
 	st, err := os.Stat(absTarget)
 	if err != nil || !st.IsDir() {
-		return errors.New("导出目录不存在")
+		return "", errors.New("导出目录不存在")
 	}
-
 	realTarget, err := filepath.EvalSymlinks(absTarget)
 	if err != nil {
-		return errors.New("无法解析导出目录路径")
+		return "", errors.New("无法解析导出目录路径")
 	}
 	realTarget = filepath.Clean(realTarget)
 	if hasAppBundleSegment(realTarget) {
-		return errors.New("安全拦截：禁止直接打开应用程序包")
+		return "", errors.New("安全拦截：禁止直接打开应用程序包")
 	}
 
-	// Verify target matches either the last completed open export dir or contains a valid wememo.open_export.v1 manifest.
 	valid := false
-	if last := c.openExporter.LastDir(); last != "" && sameResolvedDir(last, realTarget) {
-		valid = true
+	if r != nil {
+		if last := r.LastDir(); last != "" && sameResolvedDir(last, realTarget) {
+			valid = true
+		}
 	}
 	if !valid {
 		manifestPath := filepath.Join(realTarget, "manifest.json")
@@ -329,16 +324,37 @@ func (c *Controller) OpenExportedPath(dir string, openViewerHTML bool) error {
 		}
 	}
 	if !valid {
-		return errors.New("安全拦截：目标目录不是有效的企微拾光开放导出目录")
+		return "", errors.New("安全拦截：目标目录不是有效的企微拾光开放导出目录")
 	}
+	return realTarget, nil
+}
 
+// ValidateExportViewer validates dir via ValidateExportDir and confirms `viewer.html` is a regular non-symlink file.
+func (r *OpenExportRunner) ValidateExportViewer(dir string) (string, error) {
+	realDir, err := r.ValidateExportDir(dir)
+	if err != nil {
+		return "", err
+	}
+	viewerPath := filepath.Join(realDir, "viewer.html")
+	vst, verr := os.Lstat(viewerPath)
+	if verr != nil || vst.Mode()&os.ModeSymlink != 0 || !vst.Mode().IsRegular() {
+		return "", errors.New("该导出目录中未包含有效的 viewer.html")
+	}
+	return viewerPath, nil
+}
+
+// OpenExportedPath opens either the validated open export directory or its viewer.html in the OS shell/browser.
+func (c *Controller) OpenExportedPath(dir string, openViewerHTML bool) error {
 	if openViewerHTML {
-		viewerPath := filepath.Join(realTarget, "viewer.html")
-		vst, verr := os.Lstat(viewerPath)
-		if verr != nil || vst.Mode()&os.ModeSymlink != 0 || !vst.Mode().IsRegular() {
-			return errors.New("该导出目录中未包含有效的 viewer.html")
+		viewerPath, err := c.openExporter.ValidateExportViewer(dir)
+		if err != nil {
+			return err
 		}
 		return c.openPath(viewerPath)
+	}
+	realTarget, err := c.openExporter.ValidateExportDir(dir)
+	if err != nil {
+		return err
 	}
 	return c.openPath(realTarget)
 }

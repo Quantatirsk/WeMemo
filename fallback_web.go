@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -302,7 +301,7 @@ func (s *fallbackWebServer) handler() http.Handler {
 			Dir string `json:"dir"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		validTarget, verr := s.validateOpenDirTarget(s.resolveRequestedDir(req.Dir))
+		validTarget, verr := s.exporter.ValidateExportDir(s.resolveRequestedDir(req.Dir))
 		if verr != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": verr.Error()})
 			return
@@ -323,7 +322,7 @@ func (s *fallbackWebServer) handler() http.Handler {
 			Dir string `json:"dir"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		viewerPath, verr := s.validateViewerTarget(s.resolveRequestedDir(req.Dir))
+		viewerPath, verr := s.exporter.ValidateExportViewer(s.resolveRequestedDir(req.Dir))
 		if verr != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": verr.Error()})
 			return
@@ -359,84 +358,6 @@ func (s *fallbackWebServer) resolveRequestedDir(dir string) string {
 		target = s.initialTarget
 	}
 	return target
-}
-
-func (s *fallbackWebServer) validateOpenDirTarget(target string) (string, error) {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return "", fmt.Errorf("未指定导出目录")
-	}
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return "", fmt.Errorf("无效目录路径")
-	}
-	absTarget = filepath.Clean(absTarget)
-	if hasAppSegment(absTarget) {
-		return "", fmt.Errorf("拒绝打开应用程序包路径")
-	}
-	st, err := os.Stat(absTarget)
-	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("目标目录不存在")
-	}
-	realTarget, err := filepath.EvalSymlinks(absTarget)
-	if err != nil {
-		return "", fmt.Errorf("无法解析目标目录")
-	}
-	realTarget = filepath.Clean(realTarget)
-	if hasAppSegment(realTarget) {
-		return "", fmt.Errorf("拒绝打开应用程序包路径")
-	}
-	if last := strings.TrimSpace(s.exporter.LastDir()); last != "" {
-		if kabs, kerr := filepath.Abs(last); kerr == nil {
-			kreal := filepath.Clean(kabs)
-			if r, rerr := filepath.EvalSymlinks(kreal); rerr == nil {
-				kreal = filepath.Clean(r)
-			}
-			if kreal == realTarget {
-				return realTarget, nil
-			}
-		}
-	}
-	if isValidOpenExportDir(realTarget) {
-		return realTarget, nil
-	}
-	return "", fmt.Errorf("仅允许打开已验证的企微拾光离线导出目录")
-}
-
-func (s *fallbackWebServer) validateViewerTarget(target string) (string, error) {
-	realDir, err := s.validateOpenDirTarget(target)
-	if err != nil {
-		return "", err
-	}
-	viewerPath := filepath.Join(realDir, "viewer.html")
-	vst, verr := os.Lstat(viewerPath)
-	if verr != nil || vst.Mode()&os.ModeSymlink != 0 || !vst.Mode().IsRegular() {
-		return "", fmt.Errorf("导出目录中未包含有效的 viewer.html")
-	}
-	return viewerPath, nil
-}
-
-func isValidOpenExportDir(dir string) bool {
-	manifestPath := filepath.Join(dir, "manifest.json")
-	mst, err := os.Lstat(manifestPath)
-	if err != nil || mst.Mode()&os.ModeSymlink != 0 || !mst.Mode().IsRegular() {
-		return false
-	}
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return false
-	}
-	var m openexport.OpenExportManifest
-	return json.Unmarshal(raw, &m) == nil && m.Schema == "wememo.open_export.v1"
-}
-
-func hasAppSegment(path string) bool {
-	for _, seg := range strings.Split(filepath.ToSlash(path), "/") {
-		if strings.HasSuffix(strings.ToLower(seg), ".app") {
-			return true
-		}
-	}
-	return false
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -265,33 +265,20 @@ func collectMultiProfileEncryptedDBs(layout *platform.WeComLayout, primaryEncryp
 	if layout == nil {
 		return scanTargets
 	}
-	seen := make(map[string]struct{}, len(scanTargets))
+	seen := make(map[string]struct{}, len(scanTargets)+8)
 	for _, p := range scanTargets {
 		seen[p] = struct{}{}
 	}
-	for _, cand := range layout.CandidateProfiles {
-		if cand.Selected || cand.Dir == "" {
+	for _, p := range layout.CandidateDBPaths() {
+		if _, dup := seen[p]; dup {
 			continue
 		}
-		alt, aerr := platform.DiscoverWeComLayout(cand.Dir)
-		if aerr != nil || alt == nil {
+		if st, serr := os.Stat(p); serr != nil || st.IsDir() {
 			continue
 		}
-		for _, d := range alt.DBDescriptors() {
-			p := d.Path
-			if p == "" {
-				continue
-			}
-			if _, dup := seen[p]; dup {
-				continue
-			}
-			if st, serr := os.Stat(p); serr != nil || st.IsDir() {
-				continue
-			}
-			if !crypto.IsPlaintextSQLite(p) {
-				seen[p] = struct{}{}
-				scanTargets = append(scanTargets, p)
-			}
+		if !crypto.IsPlaintextSQLite(p) {
+			seen[p] = struct{}{}
+			scanTargets = append(scanTargets, p)
 		}
 	}
 	return scanTargets

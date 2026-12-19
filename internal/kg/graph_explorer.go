@@ -3,6 +3,7 @@ package kg
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -142,7 +143,7 @@ func shortNodeLabel(s string, maxRunes int) string {
 
 func buildGraphExplorer(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	selfUID string,
 	req GraphExplorerReq,
@@ -168,7 +169,7 @@ func buildGraphExplorer(
 	return buildEgoEcosystemGraph(ctx, client, ds, selfUID, limit, t0)
 }
 
-func queryLiveSchemaCounts(ctx context.Context, client *relateClient) (map[string]int, map[string]int, error) {
+func queryLiveSchemaCounts(ctx context.Context, client graphQueryer) (map[string]int, map[string]int, error) {
 	nodeLabels := []string{"Person", "Department", "Conversation", "Episode", "Asset", "DocUnit"}
 	edgeLabels := []string{
 		"IN_DEPT", "PARENT_OF", "MEMBER_OF", "PARTICIPATED_IN", "IN_CONVERSATION",
@@ -229,7 +230,7 @@ func queryLiveSchemaCounts(ctx context.Context, client *relateClient) (map[strin
 	return nodeCounts, edgeCounts, firstErr
 }
 
-func buildSchemaGraphExplorer(ctx context.Context, client *relateClient, t0 time.Time) (GraphExplorerResp, error) {
+func buildSchemaGraphExplorer(ctx context.Context, client graphQueryer, t0 time.Time) (GraphExplorerResp, error) {
 	nc, ec, err := queryLiveSchemaCounts(ctx, client)
 	if err != nil {
 		return GraphExplorerResp{}, err
@@ -348,7 +349,7 @@ func buildSchemaGraphExplorer(ctx context.Context, client *relateClient, t0 time
 
 func buildEgoEcosystemGraph(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	selfUID string,
 	limit int,
@@ -834,7 +835,7 @@ func buildEgoEcosystemGraph(
 // expandNodeNeighbors returns the 1-hop real RelateDB neighborhood around any clicked person, dept, conv, or asset node.
 func expandNodeNeighbors(
 	ctx context.Context,
-	client *relateClient,
+	client graphQueryer,
 	ds DataSource,
 	selfUID string,
 	focusNodeID string,
@@ -846,8 +847,8 @@ func expandNodeNeighbors(
 	if !ok || rawID == "" {
 		return GraphExplorerResp{View: "ego", Nodes: b.nodes, Edges: b.edges, ElapsedMs: time.Since(t0).Milliseconds()}, nil
 	}
-	if limit > 16 {
-		limit = 16
+	if limit > 24 {
+		limit = 24
 	}
 
 	switch kind {
@@ -915,7 +916,7 @@ func expandNodeNeighbors(
 			MATCH (p:Person {uid: $uid})-[:PARTICIPATED_IN]->(e:Episode)-[:IN_CONVERSATION]->(c:Conversation)
 			WHERE c.category = 'group' AND COALESCE(c.title, '') <> ''
 			RETURN c.conv_id AS cid, c.title AS title, count(DISTINCT e) AS cnt
-			ORDER BY cnt DESC LIMIT 6
+			ORDER BY cnt DESC LIMIT 10
 		`, map[string]any{"uid": rawID}); err == nil {
 			for _, r := range qr.Rows {
 				cid := asString(r["cid"])
@@ -1154,4 +1155,342 @@ func expandNodeNeighbors(
 		Edges:     b.edges,
 		ElapsedMs: time.Since(t0).Milliseconds(),
 	}, nil
+}
+
+// buildGraphEdgeDetail queries the concrete shared conversations and dialogue episodes behind a
+// graph relationship (`person ↔ person` or `person ↔ conv`) so the UI can expand the conversation
+// list inline and penetrate straight into the original chat message.
+func buildGraphEdgeDetail(
+	ctx context.Context,
+	client graphQueryer,
+	ds DataSource,
+	req GraphEdgeDetailReq,
+) (GraphEdgeDetailResp, error) {
+	t0 := time.Now()
+	srcID := strings.TrimSpace(req.SourceID)
+	dstID := strings.TrimSpace(req.TargetID)
+	limit := req.Limit
+	if limit <= 0 || limit > 60 {
+		limit = 30
+	}
+
+	resp := GraphEdgeDetailResp{
+		SourceID:      srcID,
+		TargetID:      dstID,
+		Conversations: []GraphEdgeConversation{},
+	}
+	srcKind, srcRaw, okS := strings.Cut(srcID, ":")
+	dstKind, dstRaw, okD := strings.Cut(dstID, ":")
+	if !okS || !okD || srcRaw == "" || dstRaw == "" {
+		resp.ElapsedMs = time.Since(t0).Milliseconds()
+		return resp, nil
+	}
+
+	hydrateSnippet := func(rawSnippet, cid, msgLID string) string {
+		s := strings.TrimSpace(rawSnippet)
+		if s == "" && ds != nil && cid != "" && msgLID != "" {
+			if cInt, err1 := strconv.ParseInt(cid, 10, 64); err1 == nil {
+				if mInt, err2 := strconv.ParseInt(msgLID, 10, 64); err2 == nil {
+					_, _, sn, _ := ds.LookupSnippet(cInt, mInt)
+					s = strings.TrimSpace(sn)
+				}
+			}
+		}
+		return shortNodeLabel(strings.ReplaceAll(s, "\n", " "), 96)
+	}
+
+	switch {
+	case srcKind == "person" && dstKind == "person":
+		if srcRaw == dstRaw {
+			resp.ElapsedMs = time.Since(t0).Milliseconds()
+			return resp, nil
+		}
+		params := map[string]any{"a": srcRaw, "b": dstRaw, "lim": limit}
+
+		type convAgg struct {
+			conv   GraphEdgeConversation
+			lastTS int64
+		}
+		var (
+			wg           sync.WaitGroup
+			mu           sync.Mutex
+			convAggs     []convAgg
+			epByConv     = make(map[string][]GraphEdgeEpisode, 24)
+			mentionCount int
+			replyCount   int
+			firstErr     error
+		)
+
+		// 1. All shared conversations (DM + Group) with exact episode counts and latest timestamp.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			qr, err := client.Query(ctx, `
+				MATCH (a:Person {uid: $a})-[:PARTICIPATED_IN]->(e:Episode)<-[:PARTICIPATED_IN]-(b:Person {uid: $b})
+				MATCH (e)-[:IN_CONVERSATION]->(c:Conversation)
+				WHERE NOT COALESCE(c.is_bot, false) AND COALESCE(c.category, '') IN ['dm', 'group']
+				RETURN c.conv_id AS cid, COALESCE(c.title, '') AS title, COALESCE(c.category, '') AS cat,
+				       count(DISTINCT e) AS ep_cnt, max(COALESCE(e.end_ts, e.start_ts, 0)) AS last_ts
+				ORDER BY ep_cnt DESC, last_ts DESC
+				LIMIT $lim
+			`, params)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				return
+			}
+			local := make([]convAgg, 0, len(qr.Rows))
+			for _, r := range qr.Rows {
+				cid := strings.TrimSpace(asString(r["cid"]))
+				if cid == "" {
+					continue
+				}
+				cat := strings.ToLower(strings.TrimSpace(asString(r["cat"])))
+				if cat != "dm" {
+					cat = "group"
+				}
+				title := strings.TrimSpace(asString(r["title"]))
+				if title == "" {
+					if cat == "dm" {
+						title = "私聊会话"
+					} else {
+						title = "群聊 " + cid
+					}
+				}
+				lastTS := asInt64(r["last_ts"])
+				local = append(local, convAgg{
+					lastTS: lastTS,
+					conv: GraphEdgeConversation{
+						ConvLID:      cid,
+						ConvTitle:    title,
+						Category:     cat,
+						EpisodeCount: int(asInt64(r["ep_cnt"])),
+						LastTimeText: FormatUnixBeijing(lastTS),
+					},
+				})
+			}
+			mu.Lock()
+			convAggs = local
+			mu.Unlock()
+		}()
+
+		// 2. Concrete recent shared episodes (for preview snippets & direct message jump).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			qr, err := client.Query(ctx, `
+				MATCH (a:Person {uid: $a})-[:PARTICIPATED_IN]->(e:Episode)<-[:PARTICIPATED_IN]-(b:Person {uid: $b})
+				MATCH (e)-[:IN_CONVERSATION]->(c:Conversation)
+				WHERE NOT COALESCE(c.is_bot, false) AND COALESCE(c.category, '') IN ['dm', 'group']
+				RETURN e.ep_id AS ep_id, c.conv_id AS cid,
+				       COALESCE(e.first_msg_lid, '') AS msg_lid,
+				       COALESCE(e.start_ts, 0) AS start_ts,
+				       COALESCE(e.msg_count, 0) AS msg_cnt,
+				       COALESCE(e.snippet, '') AS snippet
+				ORDER BY start_ts DESC
+				LIMIT 120
+			`, params)
+			if err != nil || qr == nil {
+				return
+			}
+			grouped := make(map[string][]GraphEdgeEpisode, 24)
+			seenEp := make(map[string]struct{}, len(qr.Rows))
+			for _, r := range qr.Rows {
+				epID := strings.TrimSpace(asString(r["ep_id"]))
+				cid := strings.TrimSpace(asString(r["cid"]))
+				if cid == "" {
+					continue
+				}
+				if epID != "" {
+					if _, dup := seenEp[epID]; dup {
+						continue
+					}
+					seenEp[epID] = struct{}{}
+				}
+				if len(grouped[cid]) >= 6 {
+					continue
+				}
+				msgLID := strings.TrimSpace(asString(r["msg_lid"]))
+				ts := asInt64(r["start_ts"])
+				grouped[cid] = append(grouped[cid], GraphEdgeEpisode{
+					EpisodeID: epID,
+					ConvLID:   cid,
+					MsgLID:    msgLID,
+					TimeText:  FormatUnixBeijing(ts),
+					MsgCount:  int(asInt64(r["msg_cnt"])),
+					Snippet:   hydrateSnippet(asString(r["snippet"]), cid, msgLID),
+				})
+			}
+			mu.Lock()
+			epByConv = grouped
+			mu.Unlock()
+		}()
+
+		// 3. Bidirectional @mention & reply counts between the pair.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if qr, err := client.Query(ctx, `
+				MATCH (a:Person {uid: $a})-[r:MENTIONED]-(b:Person {uid: $b})
+				RETURN count(r) AS cnt
+			`, params); err == nil && len(qr.Rows) > 0 {
+				mu.Lock()
+				mentionCount = int(asInt64(qr.Rows[0]["cnt"]))
+				mu.Unlock()
+			}
+			if qr, err := client.Query(ctx, `
+				MATCH (a:Person {uid: $a})-[r:REPLIED_TO]-(b:Person {uid: $b})
+				RETURN count(r) AS cnt
+			`, params); err == nil && len(qr.Rows) > 0 {
+				mu.Lock()
+				replyCount = int(asInt64(qr.Rows[0]["cnt"]))
+				mu.Unlock()
+			}
+		}()
+
+		wg.Wait()
+		if firstErr != nil {
+			return GraphEdgeDetailResp{}, firstErr
+		}
+
+		// Pin DM conversation first, then sort groups by episode count desc, latest timestamp desc.
+		sort.Slice(convAggs, func(i, j int) bool {
+			di := convAggs[i].conv.Category == "dm"
+			dj := convAggs[j].conv.Category == "dm"
+			if di != dj {
+				return di
+			}
+			if convAggs[i].conv.EpisodeCount != convAggs[j].conv.EpisodeCount {
+				return convAggs[i].conv.EpisodeCount > convAggs[j].conv.EpisodeCount
+			}
+			return convAggs[i].lastTS > convAggs[j].lastTS
+		})
+
+		// Backfill sample episodes for any shared group starved out of the global top-120 query.
+		missingCIDs := make([]string, 0, len(convAggs))
+		for _, agg := range convAggs {
+			if len(epByConv[agg.conv.ConvLID]) == 0 {
+				missingCIDs = append(missingCIDs, agg.conv.ConvLID)
+			}
+		}
+		if len(missingCIDs) > 0 {
+			for _, cid := range missingCIDs {
+				if qr, err := client.Query(ctx, `
+					MATCH (a:Person {uid: $a})-[:PARTICIPATED_IN]->(e:Episode)<-[:PARTICIPATED_IN]-(b:Person {uid: $b})
+					MATCH (e)-[:IN_CONVERSATION]->(c:Conversation {conv_id: $cid})
+					RETURN e.ep_id AS ep_id, COALESCE(e.first_msg_lid, '') AS msg_lid,
+					       COALESCE(e.start_ts, 0) AS start_ts, COALESCE(e.msg_count, 0) AS msg_cnt,
+					       COALESCE(e.snippet, '') AS snippet
+					ORDER BY start_ts DESC
+					LIMIT 3
+				`, map[string]any{"a": srcRaw, "b": dstRaw, "cid": cid}); err == nil && qr != nil {
+					for _, r := range qr.Rows {
+						msgLID := strings.TrimSpace(asString(r["msg_lid"]))
+						ts := asInt64(r["start_ts"])
+						epByConv[cid] = append(epByConv[cid], GraphEdgeEpisode{
+							EpisodeID: strings.TrimSpace(asString(r["ep_id"])),
+							ConvLID:   cid,
+							MsgLID:    msgLID,
+							TimeText:  FormatUnixBeijing(ts),
+							MsgCount:  int(asInt64(r["msg_cnt"])),
+							Snippet:   hydrateSnippet(asString(r["snippet"]), cid, msgLID),
+						})
+					}
+				}
+			}
+		}
+
+		totalEps := 0
+		out := make([]GraphEdgeConversation, 0, len(convAggs))
+		for _, agg := range convAggs {
+			c := agg.conv
+			totalEps += c.EpisodeCount
+			if eps := epByConv[c.ConvLID]; len(eps) > 0 {
+				c.Episodes = eps
+				c.LatestMsgLID = eps[0].MsgLID
+				c.SampleSnippet = eps[0].Snippet
+			}
+			out = append(out, c)
+		}
+
+		resp.TotalConversations = len(out)
+		resp.TotalEpisodes = totalEps
+		resp.MentionCount = mentionCount
+		resp.ReplyCount = replyCount
+		resp.Conversations = out
+
+	case (srcKind == "person" && dstKind == "conv") || (srcKind == "conv" && dstKind == "person"):
+		uid, cid := srcRaw, dstRaw
+		if srcKind == "conv" {
+			uid, cid = dstRaw, srcRaw
+		}
+		params := map[string]any{"uid": uid, "cid": cid}
+
+		var convTitle, convCat string
+		var totalEps int
+		var lastTS int64
+		if qr, err := client.Query(ctx, `
+			MATCH (p:Person {uid: $uid})-[:PARTICIPATED_IN]->(e:Episode)-[:IN_CONVERSATION]->(c:Conversation {conv_id: $cid})
+			RETURN COALESCE(c.title, '') AS title, COALESCE(c.category, 'group') AS cat,
+			       count(DISTINCT e) AS ep_cnt, max(COALESCE(e.end_ts, e.start_ts, 0)) AS last_ts
+		`, params); err != nil {
+			return GraphEdgeDetailResp{}, err
+		} else if len(qr.Rows) > 0 {
+			convTitle = strings.TrimSpace(asString(qr.Rows[0]["title"]))
+			convCat = strings.ToLower(strings.TrimSpace(asString(qr.Rows[0]["cat"])))
+			totalEps = int(asInt64(qr.Rows[0]["ep_cnt"]))
+			lastTS = asInt64(qr.Rows[0]["last_ts"])
+		}
+		if convTitle == "" {
+			convTitle = "会话 " + cid
+		}
+		if convCat != "dm" {
+			convCat = "group"
+		}
+
+		eps := make([]GraphEdgeEpisode, 0, 16)
+		if qr, err := client.Query(ctx, `
+			MATCH (p:Person {uid: $uid})-[:PARTICIPATED_IN]->(e:Episode)-[:IN_CONVERSATION]->(c:Conversation {conv_id: $cid})
+			RETURN e.ep_id AS ep_id, COALESCE(e.first_msg_lid, '') AS msg_lid,
+			       COALESCE(e.start_ts, 0) AS start_ts, COALESCE(e.msg_count, 0) AS msg_cnt,
+			       COALESCE(e.snippet, '') AS snippet
+			ORDER BY start_ts DESC
+			LIMIT 20
+		`, params); err == nil && qr != nil {
+			for _, r := range qr.Rows {
+				msgLID := strings.TrimSpace(asString(r["msg_lid"]))
+				ts := asInt64(r["start_ts"])
+				eps = append(eps, GraphEdgeEpisode{
+					EpisodeID: strings.TrimSpace(asString(r["ep_id"])),
+					ConvLID:   cid,
+					MsgLID:    msgLID,
+					TimeText:  FormatUnixBeijing(ts),
+					MsgCount:  int(asInt64(r["msg_cnt"])),
+					Snippet:   hydrateSnippet(asString(r["snippet"]), cid, msgLID),
+				})
+			}
+		}
+
+		convItem := GraphEdgeConversation{
+			ConvLID:      cid,
+			ConvTitle:    convTitle,
+			Category:     convCat,
+			EpisodeCount: totalEps,
+			LastTimeText: FormatUnixBeijing(lastTS),
+			Episodes:     eps,
+		}
+		if len(eps) > 0 {
+			convItem.LatestMsgLID = eps[0].MsgLID
+			convItem.SampleSnippet = eps[0].Snippet
+		}
+		resp.TotalConversations = 1
+		resp.TotalEpisodes = totalEps
+		resp.Conversations = []GraphEdgeConversation{convItem}
+	}
+
+	resp.ElapsedMs = time.Since(t0).Milliseconds()
+	return resp, nil
 }

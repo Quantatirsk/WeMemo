@@ -97,25 +97,25 @@ func TestFallbackWebServerEndpointsAndTokenAuth(t *testing.T) {
 	}
 
 	// 2d. Unexported initialTarget without manifest.json must be rejected; once manifest + regular viewer.html exist it is allowed.
-	if _, err := srv.validateOpenDirTarget(targetDir); err == nil {
-		t.Fatal("expected validateOpenDirTarget to reject unexported initialTarget without manifest.json")
+	if _, err := srv.exporter.ValidateExportDir(targetDir); err == nil {
+		t.Fatal("expected ValidateExportDir to reject unexported initialTarget without manifest.json")
 	}
 	if err := os.WriteFile(filepath.Join(targetDir, "manifest.json"), []byte(`{"schema":"wememo.open_export.v1"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.validateViewerTarget(targetDir); err == nil {
-		t.Fatal("expected validateViewerTarget to fail when viewer.html does not exist")
+	if _, err := srv.exporter.ValidateExportViewer(targetDir); err == nil {
+		t.Fatal("expected ValidateExportViewer to fail when viewer.html does not exist")
 	}
 	viewerFile := filepath.Join(targetDir, "viewer.html")
 	if err := os.WriteFile(viewerFile, []byte("<!doctype html>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gotViewer, err := srv.validateViewerTarget(targetDir)
+	gotViewer, err := srv.exporter.ValidateExportViewer(targetDir)
 	if err != nil || !strings.HasSuffix(gotViewer, "viewer.html") {
-		t.Fatalf("validateViewerTarget valid dir failed: got=%q err=%v", gotViewer, err)
+		t.Fatalf("ValidateExportViewer valid dir failed: got=%q err=%v", gotViewer, err)
 	}
 
-	// 2e. Symlink viewer.html must be rejected.
+	// 2e. Symlink viewer.html must be rejected even inside a valid export directory.
 	linkDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(linkDir, "manifest.json"), []byte(`{"schema":"wememo.open_export.v1"}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -123,8 +123,8 @@ func TestFallbackWebServerEndpointsAndTokenAuth(t *testing.T) {
 	if err := os.Symlink(viewerFile, filepath.Join(linkDir, "viewer.html")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.validateViewerTarget(linkDir); err == nil {
-		t.Fatal("expected validateViewerTarget to reject symlink viewer.html")
+	if _, err := srv.exporter.ValidateExportViewer(linkDir); err == nil {
+		t.Fatal("expected ValidateExportViewer to reject symlink viewer.html")
 	}
 
 	// 3. /icon.png serves embedded PNG icon.

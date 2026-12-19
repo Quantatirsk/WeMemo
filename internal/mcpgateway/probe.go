@@ -1,4 +1,4 @@
-package kg
+package mcpgateway
 
 import (
 	"bytes"
@@ -7,18 +7,34 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// probeMCPServer runs a live Streamable HTTP MCP JSON-RPC `initialize` + `tools/list` probe
-// against the local hardened read-only RelateDB MCP proxy.
-func probeMCPServer(ctx context.Context, mcpURL, bearerToken string) MCPProbeResp {
+// ToolInfo describes one tool advertised by the local read-only MCP endpoint.
+type ToolInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// ProbeResp reports live Streamable HTTP MCP handshake & tool discovery results.
+type ProbeResp struct {
+	Reachable bool       `json:"reachable"`
+	URL       string     `json:"url"`
+	ReadOnly  bool       `json:"readOnly"`
+	LatencyMs int64      `json:"latencyMs"`
+	Tools     []ToolInfo `json:"tools"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// ProbeServer runs a live Streamable HTTP MCP JSON-RPC `initialize` + `tools/list` probe.
+func ProbeServer(ctx context.Context, mcpURL, bearerToken string) ProbeResp {
 	mcpURL = strings.TrimRight(strings.TrimSpace(mcpURL), "/")
 	if mcpURL == "" {
-		return MCPProbeResp{
+		return ProbeResp{
 			ReadOnly: true,
-			Tools:    []MCPToolInfo{},
+			Tools:    []ToolInfo{},
 			Error:    "外部只读 MCP 服务未启动，请先开启「外部只读 MCP」开关并保存配置",
 		}
 	}
@@ -92,11 +108,11 @@ func probeMCPServer(ctx context.Context, mcpURL, bearerToken string) MCPProbeRes
 		},
 	}, "")
 	if err != nil {
-		return MCPProbeResp{
+		return ProbeResp{
 			URL:       mcpURL,
 			ReadOnly:  true,
 			LatencyMs: time.Since(t0).Milliseconds(),
-			Tools:     []MCPToolInfo{},
+			Tools:     []ToolInfo{},
 			Error:     err.Error(),
 		}
 	}
@@ -109,21 +125,21 @@ func probeMCPServer(ctx context.Context, mcpURL, bearerToken string) MCPProbeRes
 	}, sid)
 	lat := time.Since(t0).Milliseconds()
 	if err != nil {
-		return MCPProbeResp{
+		return ProbeResp{
 			URL:       mcpURL,
 			ReadOnly:  true,
 			LatencyMs: lat,
-			Tools:     []MCPToolInfo{},
+			Tools:     []ToolInfo{},
 			Error:     err.Error(),
 		}
 	}
 
-	tools := make([]MCPToolInfo, 0)
+	tools := make([]ToolInfo, 0)
 	if result, ok := toolsRes["result"].(map[string]any); ok {
 		if arr, ok := result["tools"].([]any); ok {
 			for _, item := range arr {
 				if mp, ok := item.(map[string]any); ok {
-					tools = append(tools, MCPToolInfo{
+					tools = append(tools, ToolInfo{
 						Name:        asString(mp["name"]),
 						Description: truncateRunes(asString(mp["description"]), 140),
 					})
@@ -132,7 +148,7 @@ func probeMCPServer(ctx context.Context, mcpURL, bearerToken string) MCPProbeRes
 		}
 	}
 
-	return MCPProbeResp{
+	return ProbeResp{
 		Reachable: true,
 		URL:       mcpURL,
 		ReadOnly:  true,
@@ -150,7 +166,6 @@ func parseMCPRPCBody(raw []byte) (map[string]any, error) {
 	if err := json.Unmarshal(trimmed, &direct); err == nil {
 		return direct, nil
 	}
-	// Support SSE framing (`data: {...}`) used by Streamable HTTP MCP servers.
 	for _, line := range strings.Split(string(trimmed), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "data:") {
@@ -165,4 +180,66 @@ func parseMCPRPCBody(raw []byte) (map[string]any, error) {
 		}
 	}
 	return nil, fmt.Errorf("无法解析 MCP 响应: %s", truncateRunes(string(trimmed), 120))
+}
+
+func asString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case json.Number:
+		return t.String()
+	case float64:
+		if t == float64(int64(t)) {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	default:
+		return ""
+	}
+}
+
+func asInt(v any) int {
+	switch t := v.(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	case json.Number:
+		n, _ := t.Int64()
+		return int(n)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(t))
+		return n
+	default:
+		return 0
+	}
+}
+
+func asBool(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		b, _ := strconv.ParseBool(strings.TrimSpace(t))
+		return b
+	default:
+		return false
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
 }

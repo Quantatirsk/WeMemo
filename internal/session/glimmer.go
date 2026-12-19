@@ -5,9 +5,68 @@ import (
 	"strings"
 	"time"
 
+	"wememo/internal/engine"
 	"wememo/internal/glimmer"
 	"wememo/internal/kg"
 )
+
+// BuildGlimmerBase builds or loads the cached full-history Glimmer v5 BaseStore from an Engine's
+// consumer-agnostic archive snapshot and org directory.
+func BuildGlimmerBase(eng *engine.Engine, cachePath string, force bool) (*glimmer.BaseStore, error) {
+	snap, err := eng.ArchiveDBSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cachePath) == "" {
+		cachePath = glimmer.DefaultBaseCachePath()
+	}
+	fingerprint := glimmer.ComputeDBFingerprint(snap.FingerprintPaths...)
+	if snap.HasDirectory {
+		dir := eng.ArchiveDirectory()
+		convs := make([]glimmer.CorpusConversation, len(dir.Conversations))
+		for i, c := range dir.Conversations {
+			convs[i] = glimmer.CorpusConversation{
+				LID:        c.LID,
+				RID:        c.RID,
+				ConvType:   c.ConvType,
+				Title:      c.Title,
+				MemberUIDs: c.MemberUIDs,
+			}
+		}
+		return glimmer.LoadOrBuildBaseStoreWithDirectory(cachePath, fingerprint, snap.InfoDB, glimmer.CorpusDirectory{
+			SelfUID:       dir.SelfUID,
+			UserNames:     dir.UserNames,
+			UserDepts:     dir.UserDepts,
+			UserL2Depts:   dir.UserL2Depts,
+			Conversations: convs,
+		}, force)
+	}
+	return glimmer.LoadOrBuildBaseStore(cachePath, fingerprint, snap.InfoDB, snap.SessionDB, snap.SelfUID, force)
+}
+
+func (c *Controller) getGlimmerBase(force bool) (*glimmer.BaseStore, error) {
+	epoch := c.eng.StateEpoch()
+	c.glimmerMu.Lock()
+	cached := c.glimmerBase
+	cachedEpoch := c.glimmerEpoch
+	cachePath := c.glimmerCachePath
+	c.glimmerMu.Unlock()
+
+	if !force && cached != nil && cachedEpoch == epoch {
+		return cached, nil
+	}
+	store, err := BuildGlimmerBase(c.eng, cachePath, force)
+	if err != nil {
+		return nil, err
+	}
+	c.glimmerMu.Lock()
+	if c.eng.StateEpoch() == epoch {
+		c.glimmerBase = store
+		c.glimmerEpoch = epoch
+	}
+	c.glimmerMu.Unlock()
+	return store, nil
+}
 
 func (c *Controller) cancelGlimmerEnrich() {
 	if c == nil {
@@ -53,7 +112,7 @@ func (c *Controller) GetGlimmerArchive(ctx context.Context, scope string, forceR
 	if c == nil || c.eng == nil {
 		return glimmer.Archive{Version: glimmer.ArchiveVersion, HasData: false, Scope: "all"}
 	}
-	base, err := c.eng.GetGlimmerBase(forceRefresh)
+	base, err := c.getGlimmerBase(forceRefresh)
 	if err != nil || base == nil {
 		return glimmer.Archive{
 			Version: glimmer.ArchiveVersion,
